@@ -1,0 +1,19 @@
+{
+  "name": "Turni Gloria",
+  "short_name": "Turni",
+  "description": "Calendario personale dei turni",
+  "lang": "it",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f5f9",
+  "theme_color": "#5267d8",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

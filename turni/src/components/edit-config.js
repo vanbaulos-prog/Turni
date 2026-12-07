@@ -1,0 +1,238 @@
+import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
+
+export function createEditController(state, saveState, showCalendar) {
+  let editDateKey = null;
+  let editSelected = null;
+
+  function hideSections() {
+    document.getElementById('editSetup').style.display = 'none';
+    document.getElementById('editEntry').style.display = 'none';
+    document.getElementById('editDone').style.display = 'none';
+  }
+
+  function showChoices() {
+    const container = document.getElementById('editChoices');
+    container.innerHTML = '';
+
+    state.shiftTypes.forEach(type => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'shift-choice';
+      if (type.id === editSelected) button.classList.add('selected');
+      button.innerHTML = `<strong>${escapeHtml(type.code)}</strong><small>${escapeHtml(type.description)}</small>`;
+      button.addEventListener('click', () => {
+        editSelected = type.id;
+        showChoices();
+      });
+      container.appendChild(button);
+    });
+  }
+
+  document.getElementById('openEdit').addEventListener('click', () => {
+    hideSections();
+    document.getElementById('calendarPanel').classList.remove('active');
+    document.getElementById('editPanel').classList.add('active');
+    document.getElementById('editSetup').style.display = 'block';
+    document.getElementById('editDate').value = state.selectedKey;
+  });
+
+  document.getElementById('cancelEdit').addEventListener('click', showCalendar);
+
+  document.getElementById('loadEdit').addEventListener('click', () => {
+    const date = document.getElementById('editDate').value;
+
+    if (!date) {
+      alert('Seleziona una data.');
+      return;
+    }
+
+    if (!state.shifts[date]) {
+      alert('Per questa data non risulta inserito nessun turno.');
+      return;
+    }
+
+    editDateKey = date;
+    editSelected = state.shifts[date];
+
+    document.getElementById('editSetup').style.display = 'none';
+    document.getElementById('editEntry').style.display = 'block';
+    document.getElementById('editDateTitle').textContent = formatDate(date);
+
+    const currentType = state.shiftTypes.find(type => type.id === state.shifts[date]);
+    document.getElementById('currentShift').textContent = currentType
+      ? `Turno attuale: ${currentType.code} – ${currentType.description}`
+      : 'Turno attuale non disponibile';
+
+    showChoices();
+  });
+
+  document.getElementById('backEdit').addEventListener('click', () => {
+    hideSections();
+    document.getElementById('editSetup').style.display = 'block';
+  });
+
+  document.getElementById('saveEdit').addEventListener('click', () => {
+    if (!editSelected) {
+      alert('Seleziona il nuovo turno.');
+      return;
+    }
+
+    state.shifts[editDateKey] = editSelected;
+    saveState(state);
+
+    const date = parseKey(editDateKey);
+    state.shownYear = date.getFullYear();
+    state.shownMonth = date.getMonth();
+    state.selectedKey = editDateKey;
+
+    hideSections();
+    document.getElementById('editDone').style.display = 'block';
+  });
+
+  document.getElementById('returnAfterEdit').addEventListener('click', showCalendar);
+}
+
+export function createConfigController(state, saveState, showCalendar) {
+  let editingTypeId = null;
+
+  function resetForm() {
+    editingTypeId = null;
+    document.getElementById('configFormTitle').textContent = 'Aggiungi un turno';
+    document.getElementById('saveType').textContent = 'Aggiungi turno';
+    document.getElementById('typeCode').value = '';
+    document.getElementById('typeDescription').value = '';
+    document.getElementById('typeColor').value = '#f5d76e';
+  }
+
+  function getType(id) {
+    return state.shiftTypes.find(type => type.id === id);
+  }
+
+  function renderList() {
+    const container = document.getElementById('configList');
+    container.innerHTML = '';
+
+    if (state.shiftTypes.length === 0) {
+      container.innerHTML = '<div class="empty-message">Non hai ancora configurato nessun turno.</div>';
+      return;
+    }
+
+    state.shiftTypes.forEach(type => {
+      const item = document.createElement('div');
+      item.className = 'config-item';
+
+      const color = document.createElement('div');
+      color.className = 'config-color';
+      color.style.background = type.color;
+
+      const info = document.createElement('div');
+      info.className = 'config-info';
+      info.innerHTML = `<strong>${escapeHtml(type.code)}</strong><small>${escapeHtml(type.description)}</small>`;
+
+      const actions = document.createElement('div');
+      actions.className = 'config-actions';
+
+      const editButton = document.createElement('button');
+      editButton.type = 'button';
+      editButton.className = 'secondary-btn';
+      editButton.textContent = 'Modifica';
+      editButton.addEventListener('click', () => editType(type.id));
+
+      const deleteButton = document.createElement('button');
+      deleteButton.type = 'button';
+      deleteButton.className = 'danger-btn';
+      deleteButton.textContent = 'Elimina';
+      deleteButton.addEventListener('click', () => deleteType(type.id));
+
+      actions.append(editButton, deleteButton);
+      item.append(color, info, actions);
+      container.appendChild(item);
+    });
+  }
+
+  function editType(id) {
+    const type = getType(id);
+    if (!type) return;
+
+    editingTypeId = id;
+    document.getElementById('configFormTitle').textContent = 'Modifica turno';
+    document.getElementById('saveType').textContent = 'Salva modifiche';
+    document.getElementById('typeCode').value = type.code;
+    document.getElementById('typeDescription').value = type.description;
+    document.getElementById('typeColor').value = type.color;
+    document.getElementById('typeCode').focus();
+  }
+
+  function deleteType(id) {
+    const type = getType(id);
+    if (!type) return;
+
+    if (Object.values(state.shifts).includes(id)) {
+      alert(`Il turno "${type.code}" è già utilizzato nel calendario. Non puoi eliminarlo finché è presente in almeno una giornata.`);
+      return;
+    }
+
+    if (!confirm(`Vuoi eliminare il turno "${type.code}"?`)) return;
+
+    state.shiftTypes = state.shiftTypes.filter(item => item.id !== id);
+    saveState(state);
+    renderList();
+    resetForm();
+  }
+
+  document.getElementById('openConfig').addEventListener('click', () => {
+    document.querySelectorAll('.panel').forEach(panel => panel.classList.remove('active'));
+    document.getElementById('configPanel').classList.add('active');
+    resetForm();
+    renderList();
+  });
+
+  document.getElementById('cancelConfig').addEventListener('click', showCalendar);
+
+  document.getElementById('saveType').addEventListener('click', () => {
+    const code = document.getElementById('typeCode').value.trim();
+    const description = document.getElementById('typeDescription').value.trim();
+    const color = document.getElementById('typeColor').value;
+
+    if (!code) {
+      alert('Inserisci la sigla del turno.');
+      document.getElementById('typeCode').focus();
+      return;
+    }
+
+    if (!description) {
+      alert('Inserisci una descrizione per il turno.');
+      document.getElementById('typeDescription').focus();
+      return;
+    }
+
+    const duplicate = state.shiftTypes.find(type =>
+      type.code.toLowerCase() === code.toLowerCase() && type.id !== editingTypeId
+    );
+
+    if (duplicate) {
+      alert('Esiste già un turno con questa sigla.');
+      return;
+    }
+
+    if (editingTypeId) {
+      const type = getType(editingTypeId);
+      if (!type) return;
+      type.code = code;
+      type.description = description;
+      type.color = color;
+    } else {
+      state.shiftTypes.push({
+        id: `custom-${Date.now()}`,
+        code,
+        description,
+        color
+      });
+    }
+
+    saveState(state);
+    renderList();
+    resetForm();
+    alert('Tipologia di turno salvata correttamente.');
+  });
+}
