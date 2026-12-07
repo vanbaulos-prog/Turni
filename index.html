@@ -55,31 +55,10 @@
     <section id="manualPanel" class="panel" aria-label="Inserimento nuovi turni">
       <div class="card" id="manualSetup">
         <h2>Inserisci nuovi turni</h2>
-        <p class="panel-intro">Scegli se inserire turni per l'intera giornata oppure turni con una fascia oraria.</p>
-        <div class="field">
-          <label>Tipo di inserimento</label>
-          <div class="insertion-mode">
-            <label><input type="radio" name="insertionMode" value="all-day" checked> Intera giornata</label>
-            <label><input type="radio" name="insertionMode" value="timed"> Data e orario</label>
-          </div>
-        </div>
+        <p class="panel-intro">Scegli la data dalla quale vuoi iniziare. Inserirai un turno per ogni giorno fino alla fine del mese.</p>
         <div class="field">
           <label for="startDate">Data di inizio</label>
           <input type="date" id="startDate">
-        </div>
-        <div class="field timed-fields" id="timedFields" style="display:none">
-          <label for="endDate">Data di fine</label>
-          <input type="date" id="endDate">
-          <div class="time-fields">
-            <div>
-              <label for="startTime">Ora di inizio</label>
-              <input type="time" id="startTime">
-            </div>
-            <div>
-              <label for="endTime">Ora di fine</label>
-              <input type="time" id="endTime">
-            </div>
-          </div>
         </div>
         <div class="panel-buttons">
           <button class="secondary-btn" id="cancelManual" type="button">Annulla</button>
@@ -91,12 +70,30 @@
         <h2 id="manualDateTitle">Inserimento turno</h2>
         <p class="panel-intro" id="manualDateSubtitle"></p>
         <div class="progress"><div class="progress-bar" id="manualProgress"></div></div>
+        <div class="field">
+          <label>Tipo di turno</label>
+          <div class="insertion-mode">
+            <label><input type="radio" name="manualInsertionMode" value="all-day" checked> Intera giornata</label>
+            <label><input type="radio" name="manualInsertionMode" value="timed"> Da ora a ora</label>
+          </div>
+        </div>
+        <div class="time-fields" id="manualTimedFields" style="display:none">
+          <div>
+            <label for="startTime">Ora di inizio</label>
+            <input type="time" id="startTime" value="08:00">
+          </div>
+          <div>
+            <label for="endTime">Ora di fine</label>
+            <input type="time" id="endTime" value="16:00">
+          </div>
+        </div>
         <div id="manualChoices" class="shift-choices"></div>
         <div class="panel-buttons">
           <button class="secondary-btn" id="manualBack" type="button">Indietro</button>
           <button class="primary-btn" id="manualNext" type="button">Avanti</button>
         </div>
         <button class="outline-btn finish-wide" id="finishManual" type="button">Completa inserimento</button>
+        <button class="secondary-btn finish-wide" id="exitManual" type="button">Esci senza salvare</button>
       </div>
 
       <div class="card success" id="manualFinish" style="display:none">
