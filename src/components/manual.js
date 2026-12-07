@@ -31,6 +31,46 @@ export function createManualController(state, saveState, showCalendar) {
     });
   }
 
+  function renderDayEntries(key) {
+    const container = document.getElementById('manualDayEntries');
+    container.innerHTML = '';
+
+    const entry = manualEntries[key];
+    const entries = typeof entry === 'string'
+      ? [{ kind: 'all-day', typeId: entry }]
+      : Array.isArray(entry) ? entry : [];
+
+    entries.forEach((item, index) => {
+      const type = state.shiftTypes.find(shiftType => shiftType.id === item.typeId);
+      if (!type) return;
+
+      const row = document.createElement('div');
+      row.className = 'manual-day-entry';
+
+      const description = document.createElement('span');
+      description.textContent = item.kind === 'timed'
+        ? `${type.code} – ${type.description} (${item.startTime}-${item.endTime})`
+        : `${type.code} – ${type.description} (intera giornata)`;
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger-btn';
+      remove.textContent = 'Rimuovi';
+      remove.addEventListener('click', () => {
+        if (typeof manualEntries[key] === 'string') {
+          delete manualEntries[key];
+        } else {
+          manualEntries[key] = manualEntries[key].filter((_item, itemIndex) => itemIndex !== index);
+          if (manualEntries[key].length === 0) delete manualEntries[key];
+        }
+        renderDayEntries(key);
+      });
+
+      row.append(description, remove);
+      container.appendChild(row);
+    });
+  }
+
   function showDay() {
     hideSections();
     document.getElementById('manualEntry').style.display = 'block';
@@ -46,21 +86,15 @@ export function createManualController(state, saveState, showCalendar) {
     const key = keyOf(currentDate);
     const existingEntry = manualEntries[key];
 
-    if (Array.isArray(existingEntry)) {
-      insertionMode = 'timed';
-      manualSelected = existingEntry[0].typeId;
-      document.getElementById('startTime').value = existingEntry[0].startTime;
-      document.getElementById('endTime').value = existingEntry[0].endTime;
-      document.querySelector('input[name="manualInsertionMode"][value="timed"]').checked = true;
-      document.getElementById('manualTimedFields').style.display = 'block';
-    } else {
-      insertionMode = 'all-day';
-      manualSelected = existingEntry || null;
-      document.getElementById('startTime').value = '08:00';
-      document.getElementById('endTime').value = '16:00';
-      document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
-      document.getElementById('manualTimedFields').style.display = 'none';
-    }
+    insertionMode = 'all-day';
+    manualSelected = null;
+    document.getElementById('startTime').value = '08:00';
+    document.getElementById('endTime').value = '16:00';
+    document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
+    document.getElementById('manualTimedFields').style.display = 'none';
+
+    renderDayEntries(key);
+    if (existingEntry) document.getElementById('manualDayEntries').hidden = false;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
     const totalDays = endDay - manualStart.getDate() + 1;
@@ -70,13 +104,13 @@ export function createManualController(state, saveState, showCalendar) {
     document.getElementById('manualProgress').style.width = `${((manualIndex + 1) / totalDays) * 100}%`;
 
     showChoices(manualSelected);
-    document.getElementById('manualBack').disabled = manualIndex === 0;
+    document.getElementById('manualBack').disabled = false;
     document.getElementById('manualBack').textContent = 'Indietro';
     document.getElementById('manualNext').textContent = manualIndex === totalDays - 1 ? 'Termina' : 'Avanti';
   }
 
   function saveCurrentDay() {
-    if (!manualSelected) return false;
+    if (!manualSelected) return true;
 
     const currentDate = new Date(
       manualStart.getFullYear(),
@@ -99,29 +133,56 @@ export function createManualController(state, saveState, showCalendar) {
         return false;
       }
 
-      manualEntries[key] = [{
+      const existing = manualEntries[key];
+      if (typeof existing === 'string') {
+        alert('Per questo giorno è già previsto un turno intera giornata. Rimuovilo prima di aggiungere turni a orario.');
+        return false;
+      }
+
+      const timedEntry = {
         kind: 'timed',
         typeId: manualSelected,
         startTime,
         endTime
-      }];
+      };
+
+      const alreadyAdded = Array.isArray(existing) && existing.some(entry =>
+        entry.typeId === timedEntry.typeId &&
+        entry.startTime === timedEntry.startTime &&
+        entry.endTime === timedEntry.endTime
+      );
+
+      if (!alreadyAdded) {
+        manualEntries[key] = Array.isArray(existing) ? [...existing, timedEntry] : [timedEntry];
+      }
     } else {
       manualEntries[key] = manualSelected;
     }
 
+    renderDayEntries(key);
     return true;
   }
 
   function completeManual() {
-    for (const date of Object.keys(manualEntries)) {
-      if (state.shifts[date]) {
-        alert(`Il giorno ${formatDate(date)} ha già un turno inserito. Non puoi inserirne un altro nello stesso giorno.`);
-        return;
-      }
+    const blockedAllDay = Object.entries(manualEntries).some(([date, entry]) =>
+      typeof entry !== 'string' && typeof state.shifts[date] === 'string'
+    );
+
+    if (blockedAllDay) {
+      alert('Un turno intera giornata già esistente blocca l’aggiunta di turni a orario nello stesso giorno.');
+      return;
     }
 
     Object.entries(manualEntries).forEach(([date, entry]) => {
-      state.shifts[date] = entry;
+      if (typeof entry === 'string') {
+        state.shifts[date] = entry;
+        return;
+      }
+
+      const existing = state.shifts[date];
+      state.shifts[date] = Array.isArray(existing)
+        ? [...existing, ...entry]
+        : entry;
     });
 
     saveState(state);
@@ -181,11 +242,6 @@ export function createManualController(state, saveState, showCalendar) {
   });
 
   document.getElementById('manualNext').addEventListener('click', () => {
-    if (!manualSelected) {
-      alert('Seleziona un turno prima di proseguire.');
-      return;
-    }
-
     if (!saveCurrentDay()) return;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
@@ -199,13 +255,30 @@ export function createManualController(state, saveState, showCalendar) {
     }
   });
 
+  document.getElementById('addManualEntry').addEventListener('click', () => {
+    if (!manualSelected) {
+      alert('Seleziona un turno prima di aggiungerlo.');
+      return;
+    }
+
+    if (saveCurrentDay()) {
+      manualSelected = null;
+      showChoices(null);
+      alert('Turno aggiunto a questo giorno.');
+    }
+  });
+
   document.getElementById('manualBack').addEventListener('click', () => {
     if (!saveCurrentDay()) return;
 
     if (manualIndex > 0) {
       manualIndex--;
       showDay();
+      return;
     }
+
+    hideSections();
+    document.getElementById('manualSetup').style.display = 'block';
   });
 
   document.getElementById('finishManual').addEventListener('click', () => {

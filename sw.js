@@ -1,4 +1,4 @@
-const CACHE_NAME = 'turni-gloria-v5';
+const CACHE_NAME = 'turni-gloria-v7';
 const APP_SHELL = [
   './',
   './index.html',

@@ -157,6 +157,34 @@
   margin-bottom: 7px;
 }
 
+.manual-day-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.manual-day-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 9px;
+  background: #f7f8fb;
+}
+
+.manual-day-entry span {
+  font-size: 13px;
+}
+
+.manual-day-entry button {
+  flex-shrink: 0;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+
 .finish-wide {
   width: 100%;
   margin-top: 10px;

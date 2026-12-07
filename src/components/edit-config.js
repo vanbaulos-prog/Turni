@@ -3,6 +3,34 @@ import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
 export function createEditController(state, saveState, showCalendar) {
   let editDateKey = null;
   let editSelected = null;
+  let editEntryIndex = 0;
+
+  function renderTimedEntries(currentShift) {
+    const container = document.getElementById('editTimedEntries');
+    container.innerHTML = '';
+
+    if (!Array.isArray(currentShift)) {
+      container.style.display = 'none';
+      return;
+    }
+
+    container.style.display = 'flex';
+    currentShift.forEach((entry, index) => {
+      const type = state.shiftTypes.find(shiftType => shiftType.id === entry.typeId);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'outline-btn';
+      button.textContent = `${type ? type.code : entry.typeId} – ${entry.startTime}-${entry.endTime}`;
+      if (index === editEntryIndex) button.className = 'primary-btn';
+      button.addEventListener('click', () => {
+        editEntryIndex = index;
+        editSelected = entry.typeId;
+        renderTimedEntries(currentShift);
+        showChoices();
+      });
+      container.appendChild(button);
+    });
+  }
 
   function hideSections() {
     document.getElementById('editSetup').style.display = 'none';
@@ -52,6 +80,7 @@ export function createEditController(state, saveState, showCalendar) {
     }
 
     editDateKey = date;
+    editEntryIndex = 0;
     editSelected = Array.isArray(state.shifts[date])
       ? state.shifts[date][0].typeId
       : state.shifts[date];
@@ -67,6 +96,7 @@ export function createEditController(state, saveState, showCalendar) {
       ? `Turno attuale: ${currentType.code} – ${currentType.description}`
       : 'Turno attuale non disponibile';
 
+    renderTimedEntries(currentShift);
     showChoices();
   });
 
@@ -83,10 +113,10 @@ export function createEditController(state, saveState, showCalendar) {
 
     const currentShift = state.shifts[editDateKey];
     if (Array.isArray(currentShift)) {
-      state.shifts[editDateKey] = currentShift.map(entry => ({
-        ...entry,
-        typeId: editSelected
-      }));
+      state.shifts[editDateKey] = currentShift.map((entry, index) => index === editEntryIndex
+        ? { ...entry, typeId: editSelected }
+        : entry
+      );
     } else {
       state.shifts[editDateKey] = editSelected;
     }
