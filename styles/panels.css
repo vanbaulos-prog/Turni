@@ -1,0 +1,129 @@
+.shift-choices {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+  margin: 18px 0;
+}
+
+.shift-choice {
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  padding: 13px 8px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.shift-choice.selected {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+
+.shift-choice strong {
+  display: block;
+  margin-bottom: 5px;
+}
+
+.shift-choice small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.progress {
+  height: 7px;
+  background: #e9ebf2;
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 12px 0 18px;
+}
+
+.progress-bar {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width .2s;
+}
+
+.success {
+  text-align: center;
+  padding: 20px 5px;
+}
+
+.success-icon {
+  font-size: 42px;
+  margin-bottom: 12px;
+}
+
+.success p {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.config-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 16px 0;
+}
+
+.config-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 11px;
+}
+
+.config-color {
+  width: 15px;
+  height: 38px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.config-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.config-info strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.config-info small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.config-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.config-actions button {
+  padding: 8px 9px;
+  font-size: 12px;
+}
+
+.form-divider {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 20px 0;
+}
+
+.empty-message {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 12px;
+  text-align: center;
+  background: #f7f8fb;
+  border-radius: 9px;
+}
+
+.finish-wide {
+  width: 100%;
+  margin-top: 10px;
+}

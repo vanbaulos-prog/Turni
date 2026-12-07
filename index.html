@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#5267d8">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Turni Gloria">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon.svg">
+  <title>Turni Gloria - Calendario</title>
+  <link rel="stylesheet" href="./styles/base.css">
+  <link rel="stylesheet" href="./styles/calendar.css">
+  <link rel="stylesheet" href="./styles/panels.css">
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>Calendario turni</h1>
+      <div class="subtitle">Gestione turnistica personale</div>
+    </header>
+
+    <section id="calendarPanel" class="panel active" aria-label="Calendario turni">
+      <div class="card">
+        <div class="actions">
+          <button class="primary-btn" id="openManual" type="button">＋ Inserisci nuovi turni</button>
+          <button class="secondary-btn" id="openEdit" type="button">✎ Modifica turni</button>
+          <button class="outline-btn" id="openConfig" type="button">⚙ Configura turnistica</button>
+        </div>
+
+        <div class="month-header">
+          <button class="nav-btn" id="prev" type="button" aria-label="Mese precedente">‹</button>
+          <div class="month-title" id="monthTitle"></div>
+          <button class="nav-btn" id="next" type="button" aria-label="Mese successivo">›</button>
+        </div>
+
+        <div class="calendar" id="calendar" role="grid" aria-label="Calendario mensile">
+          <div class="weekday">Lun</div>
+          <div class="weekday">Mar</div>
+          <div class="weekday">Mer</div>
+          <div class="weekday">Gio</div>
+          <div class="weekday">Ven</div>
+          <div class="weekday">Sab</div>
+          <div class="weekday">Dom</div>
+        </div>
+
+        <div class="day-detail" id="dayDetail">
+          Seleziona un giorno per visualizzare il turno.
+        </div>
+      </div>
+    </section>
+
+    <section id="manualPanel" class="panel" aria-label="Inserimento nuovi turni">
+      <div class="card" id="manualSetup">
+        <h2>Inserisci nuovi turni</h2>
+        <p class="panel-intro">Scegli la data dalla quale vuoi iniziare. Inserirai un turno per ogni giorno fino alla fine del mese.</p>
+        <div class="field">
+          <label for="startDate">Data di inizio</label>
+          <input type="date" id="startDate">
+        </div>
+        <div class="panel-buttons">
+          <button class="secondary-btn" id="cancelManual" type="button">Annulla</button>
+          <button class="primary-btn" id="startManual" type="button">Inizia</button>
+        </div>
+      </div>
+
+      <div class="card" id="manualEntry" style="display:none">
+        <h2 id="manualDateTitle">Inserimento turno</h2>
+        <p class="panel-intro" id="manualDateSubtitle"></p>
+        <div class="progress"><div class="progress-bar" id="manualProgress"></div></div>
+        <div id="manualChoices" class="shift-choices"></div>
+        <div class="panel-buttons">
+          <button class="secondary-btn" id="manualBack" type="button">Indietro</button>
+          <button class="primary-btn" id="manualNext" type="button">Avanti</button>
+        </div>
+        <button class="outline-btn finish-wide" id="finishManual" type="button">Completa inserimento</button>
+      </div>
+
+      <div class="card success" id="manualFinish" style="display:none">
+        <div class="success-icon">✓</div>
+        <h2>Inserimento completato!</h2>
+        <p>I turni sono stati salvati correttamente.</p>
+        <button class="primary-btn" id="returnCalendarBtn" type="button">Torna al calendario</button>
+      </div>
+    </section>
+
+    <section id="editPanel" class="panel" aria-label="Modifica turno">
+      <div class="card" id="editSetup">
+        <h2>Modifica turni</h2>
+        <p class="panel-intro">Seleziona il giorno del quale vuoi modificare il turno.</p>
+        <div class="field">
+          <label for="editDate">Data</label>
+          <input type="date" id="editDate">
+        </div>
+        <div class="panel-buttons">
+          <button class="secondary-btn" id="cancelEdit" type="button">Annulla</button>
+          <button class="primary-btn" id="loadEdit" type="button">Continua</button>
+        </div>
+      </div>
+
+      <div class="card" id="editEntry" style="display:none">
+        <h2 id="editDateTitle">Modifica turno</h2>
+        <p class="panel-intro" id="currentShift"></p>
+        <div id="editChoices" class="shift-choices"></div>
+        <div class="panel-buttons">
+          <button class="secondary-btn" id="backEdit" type="button">Indietro</button>
+          <button class="primary-btn" id="saveEdit" type="button">Salva modifica</button>
+        </div>
+      </div>
+
+      <div class="card success" id="editDone" style="display:none">
+        <div class="success-icon">✓</div>
+        <h2>Turno modificato!</h2>
+        <p>La modifica è stata salvata correttamente.</p>
+        <button class="primary-btn" id="returnAfterEdit" type="button">Torna al calendario</button>
+      </div>
+    </section>
+
+    <section id="configPanel" class="panel" aria-label="Configurazione turnistica">
+      <div class="card">
+        <h2>Configura turnistica</h2>
+        <p class="panel-intro">Crea le tipologie di turno che utilizzi. Per ognuna puoi scegliere una sigla, una descrizione libera e un colore.</p>
+        <div id="configList" class="config-list"></div>
+        <hr class="form-divider">
+        <h2 id="configFormTitle">Aggiungi un turno</h2>
+        <div class="field">
+          <label for="typeCode">Sigla del turno</label>
+          <input type="text" id="typeCode" maxlength="12" placeholder="Es. M2">
+        </div>
+        <div class="field">
+          <label for="typeDescription">Descrizione</label>
+          <input type="text" id="typeDescription" maxlength="80" placeholder="Es. Mattina 06:00 - 14:00">
+        </div>
+        <div class="field">
+          <label for="typeColor">Colore del turno</label>
+          <input type="color" id="typeColor" value="#f5d76e">
+        </div>
+        <div class="panel-buttons">
+          <button class="secondary-btn" id="cancelConfig" type="button">Torna al calendario</button>
+          <button class="primary-btn" id="saveType" type="button">Aggiungi turno</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
