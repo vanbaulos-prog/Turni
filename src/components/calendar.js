@@ -4,6 +4,24 @@ function getType(state, id) {
   return state.shiftTypes.find(type => type.id === id);
 }
 
+function getShiftEntries(state, key) {
+  const shift = state.shifts[key];
+
+  if (!shift) return [];
+
+  if (typeof shift === 'string') {
+    const type = getType(state, shift);
+    return type ? [{ kind: 'all-day', typeId: type.id }] : [];
+  }
+
+  if (!Array.isArray(shift)) return [];
+
+  return shift.map(entry => ({
+    ...entry,
+    typeId: entry.typeId || entry
+  }));
+}
+
 export function renderCalendar(state) {
   document.getElementById('monthTitle').textContent = `${months[state.shownMonth]} ${state.shownYear}`;
 
@@ -35,7 +53,8 @@ export function renderCalendar(state) {
   for (let day = 1; day <= daysInMonth; day++) {
     const date = new Date(state.shownYear, state.shownMonth, day);
     const key = keyOf(date);
-    const type = getType(state, state.shifts[key]);
+    const entries = getShiftEntries(state, key);
+    const type = entries.length > 0 ? getType(state, entries[0].typeId) : null;
 
     const cell = document.createElement('button');
     cell.type = 'button';
@@ -50,14 +69,19 @@ export function renderCalendar(state) {
     number.textContent = String(day);
     cell.appendChild(number);
 
-    if (type) {
+    entries.forEach(entry => {
+      const type = getType(state, entry.typeId);
+      if (!type) return;
+
       const label = document.createElement('span');
       label.className = 'shift-label';
-      label.textContent = type.code;
+      label.textContent = entry.kind === 'timed'
+        ? `${type.code} ${entry.startTime}-${entry.endTime}`
+        : type.code;
       label.style.background = type.color;
       label.style.color = getContrastColor(type.color);
       cell.appendChild(label);
-    }
+    });
 
     cell.addEventListener('click', () => {
       state.selectedKey = key;
@@ -72,9 +96,9 @@ export function renderCalendar(state) {
 
 export function updateDayDetail(state) {
   const detail = document.getElementById('dayDetail');
-  const type = getType(state, state.shifts[state.selectedKey]);
+  const entries = getShiftEntries(state, state.selectedKey);
 
-  if (!type) {
+  if (entries.length === 0) {
     detail.innerHTML = `
       <strong>${formatDate(state.selectedKey)}</strong>
       <span class="day-detail-description">Nessun turno inserito.</span>
@@ -82,12 +106,26 @@ export function updateDayDetail(state) {
     return;
   }
 
+  const details = entries.map(entry => {
+    const type = getType(state, entry.typeId);
+    if (!type) return '';
+
+    const time = entry.kind === 'timed'
+      ? `<div class="day-detail-description">${escapeHtml(entry.startTime)} – ${escapeHtml(entry.endTime)}</div>`
+      : '';
+
+    return `
+      <span class="shift-label" style="background:${type.color};color:${getContrastColor(type.color)}">
+        ${escapeHtml(type.code)}
+      </span>
+      <div class="day-detail-description">${escapeHtml(type.description)}</div>
+      ${time}
+    `;
+  }).join('');
+
   detail.innerHTML = `
     <strong>${formatDate(state.selectedKey)}</strong>
-    <span class="shift-label" style="background:${type.color};color:${getContrastColor(type.color)}">
-      ${escapeHtml(type.code)}
-    </span>
-    <div class="day-detail-description">${escapeHtml(type.description)}</div>
+    ${details}
   `;
 }
 

@@ -123,6 +123,40 @@
   border-radius: 9px;
 }
 
+.insertion-mode {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+}
+
+.insertion-mode label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: white;
+}
+
+.insertion-mode input {
+  width: auto;
+}
+
+.time-fields {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+  margin-top: 12px;
+}
+
+.time-fields label {
+  display: block;
+  margin-bottom: 7px;
+}
+
 .finish-wide {
   width: 100%;
   margin-top: 10px;

@@ -52,13 +52,17 @@ export function createEditController(state, saveState, showCalendar) {
     }
 
     editDateKey = date;
-    editSelected = state.shifts[date];
+    editSelected = Array.isArray(state.shifts[date])
+      ? state.shifts[date][0].typeId
+      : state.shifts[date];
 
     document.getElementById('editSetup').style.display = 'none';
     document.getElementById('editEntry').style.display = 'block';
     document.getElementById('editDateTitle').textContent = formatDate(date);
 
-    const currentType = state.shiftTypes.find(type => type.id === state.shifts[date]);
+    const currentShift = state.shifts[date];
+    const currentTypeId = Array.isArray(currentShift) ? currentShift[0].typeId : currentShift;
+    const currentType = state.shiftTypes.find(type => type.id === currentTypeId);
     document.getElementById('currentShift').textContent = currentType
       ? `Turno attuale: ${currentType.code} – ${currentType.description}`
       : 'Turno attuale non disponibile';
@@ -77,7 +81,15 @@ export function createEditController(state, saveState, showCalendar) {
       return;
     }
 
-    state.shifts[editDateKey] = editSelected;
+    const currentShift = state.shifts[editDateKey];
+    if (Array.isArray(currentShift)) {
+      state.shifts[editDateKey] = currentShift.map(entry => ({
+        ...entry,
+        typeId: editSelected
+      }));
+    } else {
+      state.shifts[editDateKey] = editSelected;
+    }
     saveState(state);
 
     const date = parseKey(editDateKey);
@@ -167,7 +179,13 @@ export function createConfigController(state, saveState, showCalendar) {
     const type = getType(id);
     if (!type) return;
 
-    if (Object.values(state.shifts).includes(id)) {
+    const typeIsUsed = Object.values(state.shifts).some(shift => {
+      if (typeof shift === 'string') return shift === id;
+      if (Array.isArray(shift)) return shift.some(entry => entry.typeId === id);
+      return false;
+    });
+
+    if (typeIsUsed) {
       alert(`Il turno "${type.code}" è già utilizzato nel calendario. Non puoi eliminarlo finché è presente in almeno una giornata.`);
       return;
     }
