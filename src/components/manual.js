@@ -92,6 +92,7 @@ export function createManualController(state, saveState, showCalendar) {
     document.getElementById('endTime').value = '16:00';
     document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
     document.getElementById('manualTimedFields').style.display = 'none';
+    document.getElementById('addManualEntry').style.display = 'none';
 
     renderDayEntries(key);
     if (existingEntry) document.getElementById('manualDayEntries').hidden = false;
@@ -210,12 +211,14 @@ export function createManualController(state, saveState, showCalendar) {
     insertionMode = 'all-day';
     document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
     document.getElementById('manualTimedFields').style.display = 'none';
+    document.getElementById('addManualEntry').style.display = 'none';
   }
 
   document.querySelectorAll('input[name="manualInsertionMode"]').forEach(radio => {
     radio.addEventListener('change', event => {
       insertionMode = event.target.value;
       document.getElementById('manualTimedFields').style.display = insertionMode === 'timed' ? 'block' : 'none';
+      document.getElementById('addManualEntry').style.display = insertionMode === 'timed' ? 'block' : 'none';
     });
   });
 
