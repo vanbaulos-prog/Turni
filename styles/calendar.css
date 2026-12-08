@@ -30,7 +30,7 @@
   min-height: 76px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: white;
+  background: var(--surface);
   padding: 7px 4px;
   text-align: center;
   cursor: pointer;
@@ -54,14 +54,17 @@
   border-radius: 6px;
   font-size: 11px;
   font-weight: 700;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 
 .day-detail {
   margin-top: 16px;
   padding: 14px;
   border-radius: 12px;
-  background: #f7f8fb;
+  background: var(--soft-alt);
 }
 
 .day-detail strong {

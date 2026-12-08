@@ -73,9 +73,11 @@ export function renderCalendar(state) {
       const type = getType(state, entry.typeId);
       if (!type) return;
 
+      const shortCode = type.code.slice(0, 3);
       const label = document.createElement('span');
       label.className = 'shift-label';
-      label.textContent = entry.kind === 'timed'
+      label.textContent = shortCode;
+      label.title = entry.kind === 'timed'
         ? `${type.code} ${entry.startTime}-${entry.endTime}`
         : type.code;
       label.style.background = type.color;
@@ -140,6 +142,10 @@ export function changeMonth(state, amount) {
     state.shownYear++;
   }
 
-  state.selectedKey = keyOf(new Date(state.shownYear, state.shownMonth, 1));
+  const today = new Date();
+  const targetIsTodayMonth = state.shownYear === today.getFullYear()
+    && state.shownMonth === today.getMonth();
+  const selectedDay = targetIsTodayMonth ? today.getDate() : 1;
+  state.selectedKey = keyOf(new Date(state.shownYear, state.shownMonth, selectedDay));
   renderCalendar(state);
 }

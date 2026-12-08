@@ -49,12 +49,17 @@ const initialShifts = {
 };
 
 export function createInitialState() {
+  const today = new Date();
+  const year = today.getFullYear();
+  const month = String(today.getMonth() + 1).padStart(2, '0');
+  const day = String(today.getDate()).padStart(2, '0');
+
   return {
     shiftTypes: [],
     shifts: {},
-    shownYear: 2026,
-    shownMonth: 11,
-    selectedKey: '2026-12-01'
+    shownYear: year,
+    shownMonth: today.getMonth(),
+    selectedKey: `${year}-${month}-${day}`
   };
 }
 
