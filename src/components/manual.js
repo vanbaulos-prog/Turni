@@ -15,6 +15,10 @@ export function createManualController(state, saveState, showCalendar) {
     return Array.isArray(entries) ? entries : [];
   }
 
+  function activeShiftTypes() {
+    return state.shiftTypes.filter(type => type.archived !== true);
+  }
+
   function shiftsIncludingDraft() {
     const shifts = { ...state.shifts };
     for (const [date, entries] of Object.entries(manualEntries)) {
@@ -68,7 +72,7 @@ export function createManualController(state, saveState, showCalendar) {
     const container = document.getElementById('manualChoices');
     container.innerHTML = '';
 
-    state.shiftTypes.forEach(type => {
+    activeShiftTypes().forEach(type => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'shift-choice';
@@ -301,8 +305,8 @@ export function createManualController(state, saveState, showCalendar) {
       return;
     }
 
-    if (state.shiftTypes.length === 0) {
-      await dialog.warning({ title: 'Tipologie mancanti', message: 'Prima devi configurare almeno un tipo di turno.' });
+    if (activeShiftTypes().length === 0) {
+      await dialog.warning({ title: 'Tipologie attive mancanti', message: 'Non ci sono tipologie attive da assegnare. Riattiva una tipologia archiviata o configurane una nuova.' });
       return;
     }
 

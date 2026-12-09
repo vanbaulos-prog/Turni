@@ -75,12 +75,18 @@ export function createEditController(state, saveState, showCalendar) {
     const container = document.getElementById('editChoices');
     container.innerHTML = '';
 
-    state.shiftTypes.forEach(type => {
+    const selectedType = state.shiftTypes.find(type => type.id === editSelected);
+    const availableTypes = state.shiftTypes.filter(type => type.archived !== true);
+    if (selectedType?.archived === true) availableTypes.unshift(selectedType);
+
+    availableTypes.forEach(type => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'shift-choice';
       if (type.id === editSelected) button.classList.add('selected');
-      button.innerHTML = `<strong>${escapeHtml(type.code)}</strong><small>${escapeHtml(type.description)}</small>`;
+      const archivedCurrent = type.archived === true && type.id === editSelected;
+      button.innerHTML = `<strong>${escapeHtml(type.code)}</strong><small>${escapeHtml(type.description)}</small>${archivedCurrent ? '<small>Archiviata · tipologia attuale</small>' : ''}`;
+      button.disabled = archivedCurrent;
       button.addEventListener('click', () => {
         editSelected = type.id;
         showChoices();
@@ -323,18 +329,68 @@ export function createConfigController(state, saveState, showCalendar) {
     return state.shiftTypes.find(type => type.id === id);
   }
 
-  function renderList() {
-    const container = document.getElementById('configList');
-    container.innerHTML = '';
+  function isUsed(id) {
+    return Object.values(state.shifts).some(entries =>
+      Array.isArray(entries) && entries.some(entry => entry?.typeId === id)
+    );
+  }
 
-    if (state.shiftTypes.length === 0) {
-      container.innerHTML = '<div class="empty-message">Non hai ancora configurato nessun turno.</div>';
+  function createTypeId() {
+    const existingIds = new Set(state.shiftTypes.map(type => type.id));
+    const base = `custom-${Date.now().toString(36)}`;
+    let id = base;
+    let suffix = 1;
+    while (existingIds.has(id)) id = `${base}-${suffix++}`;
+    return id;
+  }
+
+  async function persistTypes(nextTypes, { errorTitle, successTitle, successMessage, operation = 'Modifica' }) {
+    const previousTypes = state.shiftTypes;
+    state.shiftTypes = nextTypes;
+
+    let result;
+    try {
+      result = await saveState(state);
+    } catch (error) {
+      state.shiftTypes = previousTypes;
+      await dialog.error({ title: errorTitle, message: `${operation} non salvata: ${error?.message || String(error)}` });
+      return false;
+    }
+
+    if (!result?.ok) {
+      state.shiftTypes = previousTypes;
+      await dialog.error({
+        title: errorTitle,
+        message: `${operation} non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}`
+      });
+      return false;
+    }
+
+    if (result.warning) {
+      await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
+    }
+    renderList();
+    resetForm();
+    if (successMessage) await dialog.success({ title: successTitle, message: successMessage });
+    return true;
+  }
+
+  function appendTypeGroup(container, title, types, archived) {
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    container.appendChild(heading);
+
+    if (types.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-message';
+      empty.textContent = archived ? 'Nessuna tipologia archiviata.' : 'Nessuna tipologia attiva.';
+      container.appendChild(empty);
       return;
     }
 
-    state.shiftTypes.forEach(type => {
+    types.forEach(type => {
       const item = document.createElement('div');
-      item.className = 'config-item';
+      item.className = archived ? 'config-item config-item--archived' : 'config-item';
 
       const color = document.createElement('div');
       color.className = 'config-color';
@@ -347,27 +403,56 @@ export function createConfigController(state, saveState, showCalendar) {
       const actions = document.createElement('div');
       actions.className = 'config-actions';
 
-      const editButton = document.createElement('button');
-      editButton.type = 'button';
-      editButton.className = 'secondary-btn';
-      editButton.textContent = 'Modifica';
-      editButton.addEventListener('click', () => editType(type.id));
+      if (archived) {
+        const reactivateButton = document.createElement('button');
+        reactivateButton.type = 'button';
+        reactivateButton.className = 'secondary-btn';
+        reactivateButton.textContent = 'Riattiva';
+        reactivateButton.addEventListener('click', () => reactivateType(type.id));
+        actions.appendChild(reactivateButton);
+      } else {
+        const editButton = document.createElement('button');
+        editButton.type = 'button';
+        editButton.className = 'secondary-btn';
+        editButton.textContent = 'Modifica';
+        editButton.addEventListener('click', () => editType(type.id));
 
-      const deleteButton = document.createElement('button');
-      deleteButton.type = 'button';
-      deleteButton.className = 'danger-btn';
-      deleteButton.textContent = 'Elimina';
-      deleteButton.addEventListener('click', async () => await deleteType(type.id));
+        actions.appendChild(editButton);
 
-      actions.append(editButton, deleteButton);
+        if (isUsed(type.id)) {
+          const archiveButton = document.createElement('button');
+          archiveButton.type = 'button';
+          archiveButton.className = 'outline-btn';
+          archiveButton.textContent = 'Archivia';
+          archiveButton.addEventListener('click', () => archiveType(type.id));
+          actions.appendChild(archiveButton);
+        } else {
+          const deleteButton = document.createElement('button');
+          deleteButton.type = 'button';
+          deleteButton.className = 'danger-btn';
+          deleteButton.textContent = 'Elimina';
+          deleteButton.addEventListener('click', () => deleteUnusedType(type.id));
+          actions.appendChild(deleteButton);
+        }
+      }
+
       item.append(color, info, actions);
       container.appendChild(item);
     });
   }
 
+  function renderList() {
+    const container = document.getElementById('configList');
+    container.innerHTML = '';
+    const activeTypes = state.shiftTypes.filter(type => type.archived !== true);
+    const archivedTypes = state.shiftTypes.filter(type => type.archived === true);
+    appendTypeGroup(container, 'Tipologie attive', activeTypes, false);
+    appendTypeGroup(container, 'Tipologie archiviate', archivedTypes, true);
+  }
+
   function editType(id) {
     const type = getType(id);
-    if (!type) return;
+    if (!type || type.archived === true) return;
 
     editingTypeId = id;
     document.getElementById('configFormTitle').textContent = 'Modifica turno';
@@ -378,36 +463,94 @@ export function createConfigController(state, saveState, showCalendar) {
     document.getElementById('typeCode').focus();
   }
 
-  async function deleteType(id) {
+  async function archiveType(id) {
     const type = getType(id);
-    if (!type) return;
+    if (!type || type.archived === true) return;
 
-    const typeIsUsed = Object.values(state.shifts).some(entries =>
-      Array.isArray(entries) && entries.some(entry => entry.typeId === id)
-    );
-
-    if (typeIsUsed) {
-      await dialog.warning({ title: 'Tipologia in uso', message: `Il turno "${type.code}" è già utilizzato nel calendario. Non puoi eliminarlo finché è presente in almeno una giornata.` });
-      return;
-    }
-
-    const confirmed = await dialog.danger({
-      title: 'Conferma eliminazione',
-      message: `Vuoi eliminare il turno "${type.code}"?`
+    const confirmed = await dialog.confirm({
+      title: 'Archivia tipologia',
+      message: `La tipologia "${type.code}" non sarà disponibile per i nuovi inserimenti. I turni esistenti resteranno invariati. Vuoi continuare?`,
+      primaryText: 'Archivia'
     });
     if (!confirmed) return;
 
-    const previousTypes = state.shiftTypes;
-    state.shiftTypes = state.shiftTypes.filter(item => item.id !== id);
-    const result = await saveState(state);
-    if (!result.ok) {
-      state.shiftTypes = previousTypes;
-      await dialog.error({ title: 'Eliminazione non salvata', message: `Eliminazione non salvata: ${result.error.message}` });
+    const nextTypes = state.shiftTypes.map(item => item.id === id ? { ...item, archived: true } : { ...item });
+    await persistTypes(nextTypes, {
+      errorTitle: 'Archiviazione non riuscita',
+      successTitle: 'Tipologia archiviata',
+      successMessage: `La tipologia "${type.code}" è stata archiviata. I turni storici sono rimasti invariati.`
+    });
+  }
+
+  async function getUnusedActiveType(id) {
+    const type = getType(id);
+    if (!type || type.archived === true) {
+      await dialog.warning({ title: 'Tipologia non disponibile', message: 'La tipologia attiva non è più presente. Aggiorna l’elenco e riprova.' });
+      return null;
+    }
+    if (state.shiftTypes.filter(item => item.id === id).length !== 1) {
+      await dialog.warning({ title: 'Identificativo non univoco', message: 'Non è possibile identificare la tipologia in modo sicuro. Nessun dato è stato modificato.' });
+      return null;
+    }
+    if (isUsed(id)) {
+      await dialog.warning({
+        title: 'Tipologia già utilizzata',
+        message: `La tipologia "${type.code}" è associata ad almeno un turno e non può essere eliminata definitivamente. Puoi archiviarla per conservarla nello storico.`
+      });
+      return null;
+    }
+    return type;
+  }
+
+  async function deleteUnusedType(id) {
+    const type = await getUnusedActiveType(id);
+    if (!type) return;
+
+    const confirmed = await dialog.danger({
+      title: 'Elimina tipologia',
+      message: `La tipologia "${type.code}" non è mai stata utilizzata. Vuoi eliminarla definitivamente?`,
+      primaryText: 'Elimina'
+    });
+    if (!confirmed) return;
+
+    const currentType = await getUnusedActiveType(id);
+    if (!currentType) return;
+
+    const nextTypes = state.shiftTypes
+      .filter(item => item.id !== id)
+      .map(item => ({ ...item }));
+    await persistTypes(nextTypes, {
+      operation: 'Eliminazione',
+      errorTitle: 'Eliminazione non salvata',
+      successTitle: 'Tipologia eliminata',
+      successMessage: `La tipologia "${currentType.code}" è stata eliminata definitivamente.`
+    });
+  }
+
+  async function reactivateType(id) {
+    const type = getType(id);
+    if (!type || type.archived !== true) return;
+
+    const duplicate = state.shiftTypes.find(item =>
+      item.id !== id && item.archived !== true && item.code.toLowerCase() === type.code.toLowerCase()
+    );
+    if (duplicate) {
+      await dialog.warning({
+        title: 'Sigla già attiva',
+        message: `Non è possibile riattivare "${type.code}" perché una tipologia attiva usa già questa sigla.`
+      });
       return;
     }
-    if (result.warning) await dialog.warning({ title: 'Eliminazione salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
-    renderList();
-    resetForm();
+
+    const nextTypes = state.shiftTypes.map(item => item.id === id
+      ? { ...item, archived: false }
+      : { ...item }
+    );
+    await persistTypes(nextTypes, {
+      errorTitle: 'Riattivazione non riuscita',
+      successTitle: 'Tipologia riattivata',
+      successMessage: `La tipologia "${type.code}" è di nuovo disponibile per i nuovi inserimenti.`
+    });
   }
 
   document.getElementById('openConfig').addEventListener('click', () => {
@@ -437,7 +580,7 @@ export function createConfigController(state, saveState, showCalendar) {
     }
 
     const duplicate = state.shiftTypes.find(type =>
-      type.code.toLowerCase() === code.toLowerCase() && type.id !== editingTypeId
+      type.archived !== true && type.code.toLowerCase() === code.toLowerCase() && type.id !== editingTypeId
     );
 
     if (duplicate) {
@@ -445,32 +588,54 @@ export function createConfigController(state, saveState, showCalendar) {
       return;
     }
 
-    const previousTypes = state.shiftTypes.map(type => ({ ...type }));
+    let nextTypes;
+    let successTitle = 'Tipologia salvata';
+    let successMessage = 'Tipologia di turno salvata correttamente.';
     if (editingTypeId) {
       const type = getType(editingTypeId);
-      if (!type) return;
-      type.code = code;
-      type.description = description;
-      type.color = color;
+      if (!type || type.archived === true) {
+        await dialog.warning({ title: 'Tipologia non disponibile', message: 'La tipologia non è più attiva. Riattivala prima di modificarla.' });
+        return;
+      }
+
+      const changed = type.code !== code || type.description !== description || type.color !== color;
+      if (!changed) {
+        await dialog.info({ title: 'Nessuna modifica', message: 'I dati della tipologia sono già aggiornati.' });
+        return;
+      }
+
+      if (isUsed(type.id)) {
+        const confirmed = await dialog.confirm({
+          title: 'Crea una nuova versione',
+          message: `La tipologia "${type.code}" è già utilizzata. La versione attuale verrà archiviata e i turni esistenti conserveranno i dati originali. Verrà creata una nuova versione attiva con i dati inseriti.`,
+          primaryText: 'Crea versione'
+        });
+        if (!confirmed) return;
+
+        nextTypes = state.shiftTypes.map(item => item.id === type.id
+          ? { ...item, archived: true }
+          : { ...item }
+        );
+        nextTypes.push({ ...type, id: createTypeId(), code, description, color, archived: false });
+        successTitle = 'Nuova versione creata';
+        successMessage = `La vecchia versione di "${type.code}" è stata archiviata; i turni storici non sono stati modificati.`;
+      } else {
+        nextTypes = state.shiftTypes.map(item => item.id === type.id
+          ? { ...item, code, description, color }
+          : { ...item }
+        );
+      }
     } else {
-      state.shiftTypes.push({
-        id: `custom-${Date.now()}`,
+      nextTypes = state.shiftTypes.map(type => ({ ...type }));
+      nextTypes.push({
+        id: createTypeId(),
         code,
         description,
-        color
+        color,
+        archived: false
       });
     }
 
-    const result = await saveState(state);
-    if (!result.ok) {
-      state.shiftTypes = previousTypes;
-      renderList();
-      await dialog.error({ title: 'Tipologia non salvata', message: `Tipologia non salvata: ${result.error.message}` });
-      return;
-    }
-    if (result.warning) await dialog.warning({ title: 'Tipologia salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
-    renderList();
-    resetForm();
-    await dialog.success({ title: 'Tipologia salvata', message: 'Tipologia di turno salvata correttamente.' });
+    await persistTypes(nextTypes, { errorTitle: 'Tipologia non salvata', successTitle, successMessage });
   });
 }

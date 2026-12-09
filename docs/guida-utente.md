@@ -58,9 +58,9 @@ Il turno viene salvato quando completi l’inserimento. Se usi **Completa inseri
 5. Per inserire un altro turno orario nello stesso giorno, ripeti la scelta di orari e tipologia e premi di nuovo il pulsante.
 6. Premi **Avanti** o completa l’inserimento per salvare.
 
-Attualmente l’ora di fine deve essere successiva all’ora di inizio nella stessa giornata. Un turno che termina dopo la mezzanotte non è ancora supportato. La stessa voce oraria, con identica tipologia e orari, non viene aggiunta due volte nella bozza.
+Se l’ora di fine è precedente a quella di inizio, il turno termina il giorno successivo. Orari uguali e durate pari o superiori a 24 ore non sono validi.
 
-Un turno **Intera giornata** non può convivere nello stesso giorno con turni **Da ora a ora**. L’app segnala il conflitto e non salva la bozza. Sono invece ammessi più turni orari nello stesso giorno; non è ancora attivo un controllo generale che impedisca intervalli sovrapposti.
+È possibile inserire più turni orari nella stessa giornata se i loro intervalli non si sovrappongono. I turni consecutivi sono consentiti. Un turno **Intera giornata** non può convivere con un altro turno nella stessa data. L’app controlla anche i conflitti con turni notturni che attraversano le date adiacenti e conserva la bozza se rileva un conflitto.
 
 ## 4. Gestione delle tipologie
 
@@ -77,15 +77,23 @@ Una tipologia descrive una categoria di turno. È composta da:
 3. Scegli il colore.
 4. Premi **Aggiungi turno**.
 
-Sigla e descrizione sono obbligatorie. La sigla può avere al massimo 12 caratteri e non può duplicare, ignorando maiuscole e minuscole, una sigla già presente. La descrizione può avere al massimo 80 caratteri.
+Sigla e descrizione sono obbligatorie. La sigla può avere al massimo 12 caratteri e non può duplicare, ignorando maiuscole e minuscole, quella di un’altra tipologia attiva. Le tipologie archiviate possono avere la stessa sigla. La descrizione può avere al massimo 80 caratteri.
 
-### Modificare o eliminare una tipologia
+### Modificare, archiviare o riattivare una tipologia
 
-Nell’elenco delle tipologie premi **Modifica** per caricare sigla, descrizione e colore nel modulo. Dopo aver apportato le modifiche, premi **Salva modifiche**.
+Nell’elenco delle tipologie attive premi **Modifica** per caricare sigla, descrizione e colore nel modulo. Se la tipologia non è mai stata usata nei turni, la modifica mantiene lo stesso ID. Se è già stata usata, l’app chiede conferma, archivia la versione esistente e crea una nuova versione attiva. I turni salvati continuano a usare la versione originale, con sigla, descrizione e colore invariati.
 
-Puoi eliminare una tipologia solo se non è usata da alcun turno salvato. L’app chiede conferma prima di eliminarla. Per tornare al calendario premi **Torna al calendario**.
+Una tipologia attiva mai usata in un turno mostra **Modifica** ed **Elimina**. L’eliminazione definitiva richiede conferma. Una tipologia associata anche a un solo turno non può essere eliminata: mostra **Modifica** e **Archivia**. Archiviandola, non sarà più disponibile per i nuovi inserimenti, ma resterà visibile nei turni storici.
 
-La schermata **Modifica turni** consente di cambiare la tipologia associata a una voce già salvata. Se in una giornata ci sono più turni, seleziona prima la voce da modificare e poi scegli la nuova tipologia. Per ora questa schermata non permette di cambiare gli orari o eliminare una singola voce.
+Le tipologie archiviate appaiono in una sezione separata e possono essere riportate tra quelle attive con **Riattiva**. La riattivazione non è consentita se esiste già una tipologia attiva con la stessa sigla. Le tipologie archiviate non si possono eliminare né modificare direttamente.
+
+Le tipologie archiviate non compaiono nelle nuove assegnazioni. Se un turno storico usa una tipologia archiviata, la schermata **Modifica turni** la mostra come tipologia corrente e consente di modificare gli orari senza cambiare l’associazione. Per assegnare un’altra tipologia, scegli una voce attiva.
+
+### Modificare o eliminare un singolo turno
+
+Apri **Modifica turni**, seleziona la giornata e poi il turno desiderato. Per i turni orari puoi cambiare inizio e fine; l’app controlla la validità dell’intervallo e impedisce sovrapposizioni. Premi **Salva modifica** per applicare le modifiche.
+
+Per rimuovere soltanto la voce selezionata, premi **Elimina turno selezionato** e conferma. Gli altri turni della giornata restano invariati. Se era l’unico turno, la giornata viene rimossa dai dati. Annullando la conferma non viene salvato nulla.
 
 ## 5. Salvataggio dei dati
 
@@ -101,35 +109,27 @@ Se compare un messaggio che segnala un problema di caricamento, salvataggio o da
 
 Sì, puoi inserire più turni con orari. Non puoi combinare turni orari e turni per l’intera giornata nella stessa data.
 
-### Posso correggere un turno già salvato?
+### Posso correggere o eliminare un turno già salvato?
 
-Puoi cambiarne la tipologia dalla schermata **Modifica turni**. Non puoi ancora modificarne gli orari né eliminare una singola voce.
+Sì. Dalla schermata **Modifica turni** seleziona la giornata e il turno. Puoi cambiare tipologia e, per i turni orari, gli orari; puoi anche eliminare la singola voce dopo aver confermato.
 
 ### Posso inserire un turno che finisce il giorno dopo?
 
-Non al momento. L’inserimento attuale richiede che l’orario di fine sia successivo a quello di inizio nella stessa giornata.
+Sì. Se l’ora di fine è precedente all’ora di inizio, Turni considera la fine nel giorno successivo. La durata deve restare inferiore a 24 ore.
 
 ### Posso usare Turni su un altro dispositivo?
 
 Il calendario viene conservato nel browser del dispositivo corrente e non si sincronizza automaticamente. Un altro dispositivo o browser avrà una propria copia.
 
-### Perché non riesco a eliminare una tipologia?
+### Posso eliminare una tipologia?
 
-Una tipologia usata da almeno un turno salvato non può essere eliminata. Modifica prima i turni che la usano; quando non è più associata al calendario, puoi eliminarla.
+Puoi eliminare definitivamente una tipologia attiva solo se non è mai stata usata. Se è stata assegnata ad almeno un turno, puoi archiviarla: resterà disponibile per lo storico e potrai riattivarla in seguito.
 
 ### Perché vedo un avviso dopo un salvataggio?
 
 L’app può aver salvato i dati in un archivio alternativo o aver rilevato un problema con una copia di recupero. Leggi il messaggio mostrato. Se segnala dati discordanti o operazioni bloccate, evita di cancellare i dati del browser.
 
-## 7. Funzionalità in sviluppo
-
-Le funzionalità seguenti fanno parte del piano di sviluppo, ma non sono ancora disponibili:
-
-- modificare gli orari di un turno già salvato;
-- eliminare una singola voce di turno;
-- inserire turni che attraversano la mezzanotte;
-- impedire automaticamente le sovrapposizioni tra intervalli orari.
-
-## Cronologia aggiornamenti
+## 7. Cronologia aggiornamenti
 
 - **9 dicembre 2026** — Prima stesura: calendario, inserimento, tipologie, salvataggio e limiti attuali documentati sulla base del comportamento verificato nell’applicazione.
+- **9 dicembre 2026** — Aggiornata la guida per la modifica e cancellazione dei singoli turni, i turni notturni e il controllo delle sovrapposizioni; aggiunte le istruzioni per archiviare, riattivare e versionare le tipologie.
