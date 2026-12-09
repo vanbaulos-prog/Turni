@@ -1,4 +1,5 @@
 import { createInitialState, loadState, saveState } from './services/storage.js';
+import { normalizeShifts } from './services/shift-utils.js';
 import { renderCalendar, changeMonth } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
@@ -44,6 +45,82 @@ function showCalendar() {
   renderCalendar(state);
 }
 
+function blockApp(message) {
+  document.querySelectorAll('.app button, .app input').forEach(control => {
+    control.disabled = true;
+  });
+  const detail = document.getElementById('dayDetail');
+  if (detail) detail.textContent = message;
+  alert(message);
+}
+
+function describeAnomalies(anomalies) {
+  const details = anomalies.slice(0, 10).map(item => {
+    const location = item.date
+      ? `${item.date}${item.index === null ? '' : `, voce ${item.index + 1}`}`
+      : 'Mappa turni';
+    return `• ${location}: ${item.reason}`;
+  });
+  const remaining = anomalies.length - details.length;
+  if (remaining > 0) details.push(`… e altre ${remaining} anomalie.`);
+  return `La normalizzazione ha rilevato ${anomalies.length} anomalie. Nessun turno è stato modificato o migrato. Le operazioni sono state bloccate per proteggere i dati.\n\n${details.join('\n')}`;
+}
+
+async function normalizeLoadedShifts() {
+  const originalShifts = state.shifts;
+  let normalized;
+  try {
+    normalized = normalizeShifts(originalShifts);
+  } catch (error) {
+    blockApp(`Impossibile verificare i turni per la migrazione. I dati originali sono rimasti intatti. ${error.message}`);
+    return false;
+  }
+
+  if (normalized.anomalies.length > 0) {
+    blockApp(describeAnomalies(normalized.anomalies));
+    return false;
+  }
+
+  // An empty array contains no shift; omit its date key from the canonical map.
+  for (const [date, entries] of Object.entries(normalized.shifts)) {
+    if (entries.length === 0) delete normalized.shifts[date];
+  }
+
+  let originalSnapshot;
+  let normalizedSnapshot;
+  try {
+    originalSnapshot = JSON.stringify(originalShifts);
+    normalizedSnapshot = JSON.stringify(normalized.shifts);
+  } catch (error) {
+    blockApp(`Impossibile confrontare i dati originali con quelli normalizzati. Nessun dato è stato migrato. ${error.message}`);
+    return false;
+  }
+
+  if (originalSnapshot === normalizedSnapshot) return true;
+
+  state.shifts = normalized.shifts;
+  let result;
+  try {
+    result = await saveState(state);
+  } catch (error) {
+    state.shifts = originalShifts;
+    blockApp(`Migrazione non salvata. I dati originali sono stati ripristinati e l'app è bloccata. ${error.message}`);
+    return false;
+  }
+
+  if (!result?.ok) {
+    state.shifts = originalShifts;
+    blockApp(`Migrazione non salvata. I dati originali sono stati ripristinati e l'app è bloccata. ${result?.error?.message || 'Esito del salvataggio non valido.'}`);
+    return false;
+  }
+
+  if (result.warning) {
+    console.warn('Turni normalizzati e salvati con un avviso:', result.warning);
+    alert(`Turni normalizzati e salvati in ${result.backend}, con un avviso: ${result.warning}`);
+  }
+  return true;
+}
+
 async function initializeApp() {
   initializeTheme();
   setupThemeToggle();
@@ -55,9 +132,11 @@ async function initializeApp() {
     }
   } catch (error) {
     console.error('Caricamento dati non riuscito:', error);
-    alert(`Impossibile caricare i turni salvati. I dati non sono stati modificati. ${error.message}`);
+    blockApp(`Impossibile caricare i turni salvati. I dati non sono stati modificati. ${error.message}`);
     return;
   }
+
+  if (!await normalizeLoadedShifts()) return;
 
   createManualController(state, saveState, showCalendar);
   createEditController(state, saveState, showCalendar);
