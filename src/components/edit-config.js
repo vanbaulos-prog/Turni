@@ -43,6 +43,7 @@ export function createEditController(state, saveState, showCalendar) {
     const fields = document.getElementById('editTimedFields');
     const isTimed = entry?.kind === 'timed';
     fields.hidden = !isTimed;
+    document.getElementById('deleteSelectedShift').hidden = !entry;
     if (!isTimed) return;
 
     document.getElementById('editStartTime').value = entry.startTime || '';
@@ -133,6 +134,93 @@ export function createEditController(state, saveState, showCalendar) {
   document.getElementById('backEdit').addEventListener('click', () => {
     hideSections();
     document.getElementById('editSetup').style.display = 'block';
+  });
+
+  async function getSelectedEntryForDeletion() {
+    const entries = state.shifts[editDateKey];
+    if (!editDateKey || !Array.isArray(entries) || entries.length === 0) {
+      await dialog.warning({ title: 'Giornata non disponibile', message: 'Per questa data non risulta più presente alcun turno.' });
+      return null;
+    }
+
+    const index = entries.findIndex(entry => entry?.id === editEntryId);
+    if (index < 0) {
+      await dialog.warning({ title: 'Turno non disponibile', message: 'Il turno selezionato non è più presente. Ricarica la giornata e riprova.' });
+      return null;
+    }
+    if (typeof editEntryId !== 'string' || !editEntryId.trim()) {
+      await dialog.warning({ title: 'Identificativo non valido', message: 'Non è possibile identificare il turno in modo sicuro. Nessun dato è stato modificato.' });
+      return null;
+    }
+
+    const matchingIds = Object.values(state.shifts)
+      .flatMap(dayEntries => Array.isArray(dayEntries) ? dayEntries : [])
+      .filter(entry => entry?.id === editEntryId);
+    if (matchingIds.length !== 1) {
+      await dialog.warning({ title: 'Identificativo non univoco', message: 'Non è possibile identificare il turno in modo sicuro. Nessun dato è stato modificato.' });
+      return null;
+    }
+
+    return { entries, index, entry: entries[index] };
+  }
+
+  document.getElementById('deleteSelectedShift').addEventListener('click', async () => {
+    const selected = await getSelectedEntryForDeletion();
+    if (!selected) return;
+
+    const type = state.shiftTypes.find(item => item.id === selected.entry.typeId);
+    const typeName = type ? `${type.code} – ${type.description}` : selected.entry.typeId;
+    const shiftTime = selected.entry.kind === 'timed'
+      ? `, ${selected.entry.startTime}–${selected.entry.endTime}`
+      : ', intera giornata';
+    const confirmed = await dialog.danger({
+      title: 'Conferma eliminazione turno',
+      message: `Vuoi eliminare il turno ${typeName}${shiftTime} del ${formatDate(editDateKey)}?`
+    });
+    if (!confirmed) return;
+
+    const current = await getSelectedEntryForDeletion();
+    if (!current) return;
+
+    const originalShifts = state.shifts;
+    const hadDate = Object.prototype.hasOwnProperty.call(originalShifts, editDateKey);
+    const originalEntries = current.entries;
+    const nextEntries = [...current.entries];
+    nextEntries.splice(current.index, 1);
+
+    if (nextEntries.length === 0) delete state.shifts[editDateKey];
+    else state.shifts[editDateKey] = nextEntries;
+
+    let result;
+    try {
+      result = await saveState(state);
+    } catch (error) {
+      if (hadDate) state.shifts[editDateKey] = originalEntries;
+      else delete state.shifts[editDateKey];
+      await dialog.error({ title: 'Eliminazione non salvata', message: `Il turno non è stato eliminato: ${error?.message || String(error)}` });
+      return;
+    }
+
+    if (!result?.ok) {
+      if (hadDate) state.shifts[editDateKey] = originalEntries;
+      else delete state.shifts[editDateKey];
+      await dialog.error({
+        title: 'Eliminazione non salvata',
+        message: `Il turno non è stato eliminato: ${result?.error?.message || 'esito del salvataggio non valido.'}`
+      });
+      return;
+    }
+
+    const deletedDate = parseKey(editDateKey);
+    state.shownYear = deletedDate.getFullYear();
+    state.shownMonth = deletedDate.getMonth();
+    state.selectedKey = editDateKey;
+
+    if (result.warning) {
+      await dialog.warning({ title: 'Eliminazione salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
+    }
+    await dialog.success({ title: 'Turno eliminato', message: 'Il turno selezionato è stato eliminato correttamente.' });
+    showCalendar();
   });
 
   document.getElementById('saveEdit').addEventListener('click', async () => {
