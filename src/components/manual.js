@@ -252,10 +252,24 @@ export function createManualController(state, saveState, showCalendar) {
       state.shifts[date] = [...existingEntries, ...entries];
     });
 
-    const result = await saveState(state);
-    if (!result.ok) {
+    let result;
+    try {
+      result = await saveState(state);
+    } catch (error) {
       state.shifts = previousShifts;
-      await dialog.error({ title: 'Salvataggio non riuscito', message: `Turni non salvati: ${result.error.message}` });
+      await dialog.error({
+        title: 'Salvataggio non riuscito',
+        message: `Turni non salvati: ${error?.message || String(error)}`
+      });
+      return;
+    }
+
+    if (!result?.ok) {
+      state.shifts = previousShifts;
+      await dialog.error({
+        title: 'Salvataggio non riuscito',
+        message: `Turni non salvati: ${result?.error?.message || 'esito del salvataggio non valido.'}`
+      });
       return;
     }
     if (result.warning) await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
