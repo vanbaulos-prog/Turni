@@ -1,5 +1,6 @@
 import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
+import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 
 export function createEditController(state, saveState, showCalendar) {
   let editDateKey = null;
@@ -30,10 +31,36 @@ export function createEditController(state, saveState, showCalendar) {
       button.addEventListener('click', () => {
         editEntryId = entry.id;
         editSelected = entry.typeId;
+        populateEditFields(entry);
         renderShiftEntries(currentShift);
         showChoices();
       });
       container.appendChild(button);
+    });
+  }
+
+  function populateEditFields(entry) {
+    const fields = document.getElementById('editTimedFields');
+    const isTimed = entry?.kind === 'timed';
+    fields.hidden = !isTimed;
+    if (!isTimed) return;
+
+    document.getElementById('editStartTime').value = entry.startTime || '';
+    document.getElementById('editEndTime').value = entry.endTime || '';
+  }
+
+  async function showIntervalWarning(result) {
+    await dialog.warning({
+      title: 'Orario non valido',
+      message: result.error || 'L’intervallo del turno non è valido.'
+    });
+  }
+
+  async function showConflictWarning(result) {
+    const dates = [...new Set(result.conflicts.map(conflict => conflict.date))];
+    await dialog.warning({
+      title: 'Conflitto tra turni',
+      message: `Il nuovo intervallo si sovrappone a un altro turno${dates.length ? ` nelle giornate ${dates.join(', ')}` : ''}. Nessun dato è stato modificato.`
     });
   }
 
@@ -88,6 +115,7 @@ export function createEditController(state, saveState, showCalendar) {
     editDateKey = date;
     editEntryId = currentShift[0].id;
     editSelected = currentShift[0].typeId;
+    populateEditFields(currentShift[0]);
 
     document.getElementById('editSetup').style.display = 'none';
     document.getElementById('editEntry').style.display = 'block';
@@ -123,14 +151,58 @@ export function createEditController(state, saveState, showCalendar) {
       await dialog.warning({ title: 'Turno non disponibile', message: 'Il turno selezionato non è più disponibile. Ricarica la giornata e riprova.' });
       return;
     }
-    state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex
-      ? { ...entry, typeId: editSelected }
-      : entry
-    );
-    const result = await saveState(state);
-    if (!result.ok) {
+
+    const matchingIds = Object.values(state.shifts)
+      .flatMap(entries => Array.isArray(entries) ? entries : [])
+      .filter(entry => entry?.id === editEntryId);
+    if (matchingIds.length !== 1) {
+      await dialog.warning({ title: 'Identificativo non univoco', message: 'Non è possibile identificare il turno in modo sicuro. Nessun dato è stato modificato.' });
+      return;
+    }
+
+    const selectedEntry = currentShift[selectedIndex];
+    if (selectedEntry.kind !== 'all-day' && selectedEntry.kind !== 'timed') {
+      await dialog.warning({ title: 'Turno non valido', message: 'La voce selezionata non ha un formato canonico valido.' });
+      return;
+    }
+
+    const candidate = { ...selectedEntry, typeId: editSelected };
+    if (candidate.kind === 'timed') {
+      candidate.startTime = document.getElementById('editStartTime').value;
+      candidate.endTime = document.getElementById('editEndTime').value;
+      delete candidate.endDate;
+    }
+
+    const interval = getShiftInterval(editDateKey, candidate);
+    if (!interval.valid) {
+      await showIntervalWarning(interval);
+      return;
+    }
+
+    if (candidate.kind === 'timed' && interval.endDate !== editDateKey) {
+      candidate.endDate = interval.endDate;
+    }
+
+    const validation = findShiftConflicts(state.shifts, editDateKey, candidate, { excludeId: editEntryId });
+    if (!validation.valid) {
+      if (validation.error) await showIntervalWarning(validation);
+      else await showConflictWarning(validation);
+      return;
+    }
+
+    const originalEntries = currentShift;
+    state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex ? candidate : entry);
+    let result;
+    try {
+      result = await saveState(state);
+    } catch (error) {
       state.shifts[editDateKey] = currentShift;
-      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result.error.message}` });
+      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${error.message}` });
+      return;
+    }
+    if (!result?.ok) {
+      state.shifts[editDateKey] = originalEntries;
+      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}` });
       return;
     }
     if (result.warning) await dialog.warning({ title: 'Modifica salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
