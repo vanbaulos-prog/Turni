@@ -1,10 +1,17 @@
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
+function utcDate(year, monthIndex, day) {
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, monthIndex, day);
+  return date;
+}
+
 function validDate(value) {
   if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
   const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
+  const date = utcDate(year, month - 1, day);
   return date.getUTCFullYear() === year
     && date.getUTCMonth() === month - 1
     && date.getUTCDate() === day;
@@ -13,12 +20,110 @@ function validDate(value) {
 function nextDate(value) {
   if (!validDate(value)) return null;
   const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day + 1));
+  const date = utcDate(year, month - 1, day + 1);
   return [
-    date.getUTCFullYear(),
+    String(date.getUTCFullYear()).padStart(4, '0'),
     String(date.getUTCMonth() + 1).padStart(2, '0'),
     String(date.getUTCDate()).padStart(2, '0')
   ].join('-');
+}
+
+function dateStart(value) {
+  if (!validDate(value)) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  return utcDate(year, month - 1, day).getTime();
+}
+
+function timeInMinutes(value) {
+  return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+}
+
+/**
+ * Returns a validated half-open UTC interval for a canonical shift entry.
+ * A timed entry without endDate rolls into the next day only when endTime is
+ * earlier than startTime. The input entry is never changed.
+ */
+export function getShiftInterval(date, entry) {
+  const startOfDate = dateStart(date);
+  if (startOfDate === null) return { valid: false, error: 'Data iniziale non valida.' };
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { valid: false, error: 'Turno non valido.' };
+  }
+
+  if (entry.kind === 'all-day') {
+    return {
+      valid: true,
+      kind: 'all-day',
+      start: startOfDate,
+      end: startOfDate + 86400000,
+      endDate: nextDate(date)
+    };
+  }
+
+  if (entry.kind !== 'timed') return { valid: false, error: 'Tipo di turno non riconosciuto.' };
+  if (!TIME_RE.test(entry.startTime || '') || !TIME_RE.test(entry.endTime || '')) {
+    return { valid: false, error: 'Orari assenti o non validi.' };
+  }
+
+  const startMinutes = timeInMinutes(entry.startTime);
+  const endMinutes = timeInMinutes(entry.endTime);
+  if (startMinutes === endMinutes) {
+    return { valid: false, error: 'Gli orari uguali non definiscono un intervallo valido.' };
+  }
+
+  const inferredEndDate = entry.endTime < entry.startTime ? nextDate(date) : date;
+  const endDate = entry.endDate === undefined ? inferredEndDate : entry.endDate;
+  const endOfDate = dateStart(endDate);
+  if (endOfDate === null) return { valid: false, error: 'Data finale non valida.' };
+  if (endDate < date) return { valid: false, error: 'La data finale precede quella iniziale.' };
+  if (entry.endDate !== undefined && entry.endTime < entry.startTime && endDate !== inferredEndDate) {
+    return { valid: false, error: 'Un orario finale precedente deve terminare il giorno successivo.' };
+  }
+
+  const start = startOfDate + startMinutes * 60000;
+  const end = endOfDate + endMinutes * 60000;
+  const duration = end - start;
+  if (duration <= 0) return { valid: false, error: 'La durata del turno deve essere maggiore di zero.' };
+  if (duration >= 86400000) return { valid: false, error: 'La durata del turno deve essere inferiore a 24 ore.' };
+
+  return { valid: true, kind: 'timed', start, end, endDate };
+}
+
+function intervalsOverlap(first, second) {
+  return first.start < second.end && second.start < first.end;
+}
+
+/**
+ * Finds existing entries that overlap a candidate shift. Existing entries are
+ * only read; historical overlaps are neither changed nor reported unless they
+ * also conflict with the candidate. Pass excludeId when editing an existing
+ * entry so it is not compared with itself.
+ */
+export function findShiftConflicts(shifts, date, candidate, { excludeId } = {}) {
+  const candidateInterval = getShiftInterval(date, candidate);
+  if (!candidateInterval.valid) {
+    return { valid: false, error: candidateInterval.error, interval: null, conflicts: [] };
+  }
+
+  const conflicts = [];
+  if (!shifts || typeof shifts !== 'object' || Array.isArray(shifts)) {
+    return { valid: false, error: 'Mappa turni non valida.', interval: candidateInterval, conflicts };
+  }
+
+  for (const [existingDate, value] of Object.entries(shifts)) {
+    const entries = Array.isArray(value) ? value : [];
+    entries.forEach((entry, index) => {
+      if (!entry || (excludeId !== undefined && entry.id === excludeId)) return;
+      if (entry.kind !== 'all-day' && entry.kind !== 'timed') return;
+
+      const interval = getShiftInterval(existingDate, entry);
+      if (interval.valid && intervalsOverlap(candidateInterval, interval)) {
+        conflicts.push({ date: existingDate, index, entry });
+      }
+    });
+  }
+
+  return { valid: conflicts.length === 0, error: null, interval: candidateInterval, conflicts };
 }
 
 function anomaly(date, index, reason, value) {
