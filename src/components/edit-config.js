@@ -3,29 +3,33 @@ import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
 export function createEditController(state, saveState, showCalendar) {
   let editDateKey = null;
   let editSelected = null;
-  let editEntryIndex = 0;
+  let editEntryId = null;
 
-  function renderTimedEntries(currentShift) {
+  function renderShiftEntries(currentShift) {
     const container = document.getElementById('editTimedEntries');
     container.innerHTML = '';
 
-    if (!Array.isArray(currentShift)) {
+    if (!Array.isArray(currentShift) || currentShift.length === 0) {
       container.style.display = 'none';
       return;
     }
 
     container.style.display = 'flex';
-    currentShift.forEach((entry, index) => {
+    currentShift.forEach(entry => {
+      if (entry.kind !== 'all-day' && entry.kind !== 'timed') return;
       const type = state.shiftTypes.find(shiftType => shiftType.id === entry.typeId);
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'outline-btn';
-      button.textContent = `${type ? type.code : entry.typeId} – ${entry.startTime}-${entry.endTime}`;
-      if (index === editEntryIndex) button.className = 'primary-btn';
+      const code = type ? type.code : entry.typeId;
+      button.textContent = entry.kind === 'timed'
+        ? `${code} – ${entry.startTime}-${entry.endTime}`
+        : `${code} – Intera giornata`;
+      if (entry.id === editEntryId) button.className = 'primary-btn';
       button.addEventListener('click', () => {
-        editEntryIndex = index;
+        editEntryId = entry.id;
         editSelected = entry.typeId;
-        renderTimedEntries(currentShift);
+        renderShiftEntries(currentShift);
         showChoices();
       });
       container.appendChild(button);
@@ -74,29 +78,26 @@ export function createEditController(state, saveState, showCalendar) {
       return;
     }
 
-    if (!state.shifts[date]) {
+    const currentShift = state.shifts[date];
+    if (!Array.isArray(currentShift) || currentShift.length === 0) {
       alert('Per questa data non risulta inserito nessun turno.');
       return;
     }
 
     editDateKey = date;
-    editEntryIndex = 0;
-    editSelected = Array.isArray(state.shifts[date])
-      ? state.shifts[date][0].typeId
-      : state.shifts[date];
+    editEntryId = currentShift[0].id;
+    editSelected = currentShift[0].typeId;
 
     document.getElementById('editSetup').style.display = 'none';
     document.getElementById('editEntry').style.display = 'block';
     document.getElementById('editDateTitle').textContent = formatDate(date);
 
-    const currentShift = state.shifts[date];
-    const currentTypeId = Array.isArray(currentShift) ? currentShift[0].typeId : currentShift;
-    const currentType = state.shiftTypes.find(type => type.id === currentTypeId);
+    const currentType = state.shiftTypes.find(type => type.id === currentShift[0].typeId);
     document.getElementById('currentShift').textContent = currentType
       ? `Turno attuale: ${currentType.code} – ${currentType.description}`
       : 'Turno attuale non disponibile';
 
-    renderTimedEntries(currentShift);
+    renderShiftEntries(currentShift);
     showChoices();
   });
 
@@ -112,14 +113,19 @@ export function createEditController(state, saveState, showCalendar) {
     }
 
     const currentShift = state.shifts[editDateKey];
-    if (Array.isArray(currentShift)) {
-      state.shifts[editDateKey] = currentShift.map((entry, index) => index === editEntryIndex
-        ? { ...entry, typeId: editSelected }
-        : entry
-      );
-    } else {
-      state.shifts[editDateKey] = editSelected;
+    if (!Array.isArray(currentShift) || currentShift.length === 0) {
+      alert('Per questa data non risulta inserito nessun turno.');
+      return;
     }
+    const selectedIndex = currentShift.findIndex(entry => entry.id === editEntryId);
+    if (selectedIndex < 0) {
+      alert('Il turno selezionato non è più disponibile. Ricarica la giornata e riprova.');
+      return;
+    }
+    state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex
+      ? { ...entry, typeId: editSelected }
+      : entry
+    );
     const result = await saveState(state);
     if (!result.ok) {
       state.shifts[editDateKey] = currentShift;
@@ -215,11 +221,9 @@ export function createConfigController(state, saveState, showCalendar) {
     const type = getType(id);
     if (!type) return;
 
-    const typeIsUsed = Object.values(state.shifts).some(shift => {
-      if (typeof shift === 'string') return shift === id;
-      if (Array.isArray(shift)) return shift.some(entry => entry.typeId === id);
-      return false;
-    });
+    const typeIsUsed = Object.values(state.shifts).some(entries =>
+      Array.isArray(entries) && entries.some(entry => entry.typeId === id)
+    );
 
     if (typeIsUsed) {
       alert(`Il turno "${type.code}" è già utilizzato nel calendario. Non puoi eliminarlo finché è presente in almeno una giornata.`);

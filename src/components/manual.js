@@ -6,6 +6,30 @@ export function createManualController(state, saveState, showCalendar) {
   let manualEntries = {};
   let manualSelected = null;
   let insertionMode = 'all-day';
+  let generatedIdSequence = 0;
+
+  function entriesForDate(shifts, key) {
+    const entries = shifts[key];
+    return Array.isArray(entries) ? entries : [];
+  }
+
+  function createEntryId() {
+    const usedIds = new Set();
+    for (const entries of [...Object.values(state.shifts), ...Object.values(manualEntries)]) {
+      if (!Array.isArray(entries)) continue;
+      entries.forEach(entry => {
+        if (typeof entry?.id === 'string') usedIds.add(entry.id);
+      });
+    }
+
+    let id;
+    do {
+      id = typeof globalThis.crypto?.randomUUID === 'function'
+        ? globalThis.crypto.randomUUID()
+        : `shift-${Date.now().toString(36)}-${generatedIdSequence++}-${Math.random().toString(36).slice(2)}`;
+    } while (usedIds.has(id));
+    return id;
+  }
 
   function hideSections() {
     document.getElementById('manualSetup').style.display = 'none';
@@ -35,10 +59,7 @@ export function createManualController(state, saveState, showCalendar) {
     const container = document.getElementById('manualDayEntries');
     container.innerHTML = '';
 
-    const entry = manualEntries[key];
-    const entries = typeof entry === 'string'
-      ? [{ kind: 'all-day', typeId: entry }]
-      : Array.isArray(entry) ? entry : [];
+    const entries = entriesForDate(manualEntries, key);
 
     entries.forEach((item, index) => {
       const type = state.shiftTypes.find(shiftType => shiftType.id === item.typeId);
@@ -57,12 +78,8 @@ export function createManualController(state, saveState, showCalendar) {
       remove.className = 'danger-btn';
       remove.textContent = 'Rimuovi';
       remove.addEventListener('click', () => {
-        if (typeof manualEntries[key] === 'string') {
-          delete manualEntries[key];
-        } else {
-          manualEntries[key] = manualEntries[key].filter((_item, itemIndex) => itemIndex !== index);
-          if (manualEntries[key].length === 0) delete manualEntries[key];
-        }
+        manualEntries[key] = manualEntries[key].filter((_item, itemIndex) => itemIndex !== index);
+        if (manualEntries[key].length === 0) delete manualEntries[key];
         renderDayEntries(key);
       });
 
@@ -84,7 +101,7 @@ export function createManualController(state, saveState, showCalendar) {
       manualStart.getDate() + manualIndex
     );
     const key = keyOf(currentDate);
-    const existingEntry = manualEntries[key];
+    const existingEntries = entriesForDate(manualEntries, key);
 
     insertionMode = 'all-day';
     manualSelected = null;
@@ -95,7 +112,7 @@ export function createManualController(state, saveState, showCalendar) {
     document.getElementById('addManualEntry').style.display = 'none';
 
     renderDayEntries(key);
-    if (existingEntry) document.getElementById('manualDayEntries').hidden = false;
+    if (existingEntries.length > 0) document.getElementById('manualDayEntries').hidden = false;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
     const totalDays = endDay - manualStart.getDate() + 1;
@@ -134,9 +151,11 @@ export function createManualController(state, saveState, showCalendar) {
         return false;
       }
 
-      const existing = manualEntries[key];
-      if (typeof existing === 'string') {
-        alert('Per questo giorno è già previsto un turno intera giornata. Rimuovilo prima di aggiungere turni a orario.');
+      const savedEntries = entriesForDate(state.shifts, key);
+      const draftEntries = entriesForDate(manualEntries, key);
+      if (savedEntries.some(entry => entry.kind === 'all-day')
+        || draftEntries.some(entry => entry.kind === 'all-day')) {
+        alert('Non puoi aggiungere un turno a orario: per questa giornata è già presente un turno intera giornata.');
         return false;
       }
 
@@ -147,17 +166,29 @@ export function createManualController(state, saveState, showCalendar) {
         endTime
       };
 
-      const alreadyAdded = Array.isArray(existing) && existing.some(entry =>
+      const alreadyAdded = draftEntries.some(entry =>
         entry.typeId === timedEntry.typeId &&
         entry.startTime === timedEntry.startTime &&
         entry.endTime === timedEntry.endTime
       );
 
       if (!alreadyAdded) {
-        manualEntries[key] = Array.isArray(existing) ? [...existing, timedEntry] : [timedEntry];
+        manualEntries[key] = [...draftEntries, { ...timedEntry, id: createEntryId() }];
       }
     } else {
-      manualEntries[key] = manualSelected;
+      const savedEntries = entriesForDate(state.shifts, key);
+      const draftEntries = entriesForDate(manualEntries, key);
+      if (savedEntries.some(entry => entry.kind === 'timed')
+        || draftEntries.some(entry => entry.kind === 'timed')) {
+        alert('Non puoi aggiungere un turno intera giornata: per questa giornata sono già presenti turni a orario.');
+        return false;
+      }
+
+      manualEntries[key] = [...draftEntries, {
+        id: createEntryId(),
+        kind: 'all-day',
+        typeId: manualSelected
+      }];
     }
 
     renderDayEntries(key);
@@ -165,26 +196,37 @@ export function createManualController(state, saveState, showCalendar) {
   }
 
   async function completeManual() {
-    const blockedAllDay = Object.entries(manualEntries).some(([date, entry]) =>
-      typeof entry !== 'string' && typeof state.shifts[date] === 'string'
-    );
+    const existingIds = new Set(Object.values(state.shifts)
+      .flatMap(entries => Array.isArray(entries) ? entries : [])
+      .map(entry => entry.id));
+    const pendingIds = new Set();
 
-    if (blockedAllDay) {
-      alert('Un turno intera giornata già esistente blocca l’aggiunta di turni a orario nello stesso giorno.');
-      return;
-    }
+    for (const [date, pendingEntries] of Object.entries(manualEntries)) {
+      const existingEntries = entriesForDate(state.shifts, date);
+      const pendingAllDay = pendingEntries.some(entry => entry.kind === 'all-day');
+      const pendingTimed = pendingEntries.some(entry => entry.kind === 'timed');
+      const existingAllDay = existingEntries.some(entry => entry.kind === 'all-day');
+      const existingTimed = existingEntries.some(entry => entry.kind === 'timed');
 
-    const previousShifts = { ...state.shifts };
-    Object.entries(manualEntries).forEach(([date, entry]) => {
-      if (typeof entry === 'string') {
-        state.shifts[date] = entry;
+      if ((pendingAllDay && (pendingTimed || existingTimed))
+        || (pendingTimed && existingAllDay)) {
+        alert(`Conflitto nella giornata ${date}: un turno intera giornata non può convivere con altri turni. Nessun dato salvato è stato modificato.`);
         return;
       }
 
-      const existing = state.shifts[date];
-      state.shifts[date] = Array.isArray(existing)
-        ? [...existing, ...entry]
-        : entry;
+      for (const entry of pendingEntries) {
+        if (existingIds.has(entry.id) || pendingIds.has(entry.id)) {
+          alert(`Conflitto nell'identificativo di un turno della giornata ${date}. Nessun dato salvato è stato modificato.`);
+          return;
+        }
+        pendingIds.add(entry.id);
+      }
+    }
+
+    const previousShifts = { ...state.shifts };
+    Object.entries(manualEntries).forEach(([date, entries]) => {
+      const existingEntries = entriesForDate(state.shifts, date);
+      state.shifts[date] = [...existingEntries, ...entries];
     });
 
     const result = await saveState(state);

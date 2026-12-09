@@ -5,21 +5,8 @@ function getType(state, id) {
 }
 
 function getShiftEntries(state, key) {
-  const shift = state.shifts[key];
-
-  if (!shift) return [];
-
-  if (typeof shift === 'string') {
-    const type = getType(state, shift);
-    return type ? [{ kind: 'all-day', typeId: type.id }] : [];
-  }
-
-  if (!Array.isArray(shift)) return [];
-
-  return shift.map(entry => ({
-    ...entry,
-    typeId: entry.typeId || entry
-  }));
+  const entries = state.shifts[key];
+  return Array.isArray(entries) ? entries : [];
 }
 
 export function renderCalendar(state) {
@@ -54,7 +41,6 @@ export function renderCalendar(state) {
     const date = new Date(state.shownYear, state.shownMonth, day);
     const key = keyOf(date);
     const entries = getShiftEntries(state, key);
-    const type = entries.length > 0 ? getType(state, entries[0].typeId) : null;
 
     const cell = document.createElement('button');
     cell.type = 'button';
@@ -70,6 +56,7 @@ export function renderCalendar(state) {
     cell.appendChild(number);
 
     entries.forEach(entry => {
+      if (entry.kind !== 'all-day' && entry.kind !== 'timed') return;
       const type = getType(state, entry.typeId);
       if (!type) return;
 
@@ -109,6 +96,7 @@ export function updateDayDetail(state) {
   }
 
   const details = entries.map(entry => {
+    if (entry.kind !== 'all-day' && entry.kind !== 'timed') return '';
     const type = getType(state, entry.typeId);
     if (!type) return '';
 
