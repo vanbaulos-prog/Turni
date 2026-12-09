@@ -1,5 +1,6 @@
 import { formatDate, keyOf, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
+import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 
 export function createManualController(state, saveState, showCalendar) {
   let manualStart = null;
@@ -12,6 +13,31 @@ export function createManualController(state, saveState, showCalendar) {
   function entriesForDate(shifts, key) {
     const entries = shifts[key];
     return Array.isArray(entries) ? entries : [];
+  }
+
+  function shiftsIncludingDraft() {
+    const shifts = { ...state.shifts };
+    for (const [date, entries] of Object.entries(manualEntries)) {
+      shifts[date] = [...entriesForDate(shifts, date), ...entries];
+    }
+    return shifts;
+  }
+
+  async function showShiftValidationWarning(result, date) {
+    if (result.error) {
+      await dialog.warning({
+        title: 'Turno non valido',
+        message: `Il turno della giornata ${date} non è valido: ${result.error}`
+      });
+      return;
+    }
+
+    const conflictingDates = [...new Set(result.conflicts.map(conflict => conflict.date))];
+    const locations = conflictingDates.length > 0 ? conflictingDates.join(', ') : date;
+    await dialog.warning({
+      title: 'Conflitto tra turni',
+      message: `Il turno della giornata ${date} si sovrappone a un turno già salvato o presente nella bozza (${locations}). Nessun dato salvato è stato modificato.`
+    });
   }
 
   function createEntryId() {
@@ -147,48 +173,41 @@ export function createManualController(state, saveState, showCalendar) {
         return false;
       }
 
-      if (endTime <= startTime) {
-        await dialog.warning({ title: 'Orario non valido', message: 'L’ora di fine deve essere successiva all’ora di inizio.' });
-        return false;
-      }
-
-      const savedEntries = entriesForDate(state.shifts, key);
-      const draftEntries = entriesForDate(manualEntries, key);
-      if (savedEntries.some(entry => entry.kind === 'all-day')
-        || draftEntries.some(entry => entry.kind === 'all-day')) {
-        await dialog.warning({ title: 'Conflitto tra turni', message: 'Non puoi aggiungere un turno a orario: per questa giornata è già presente un turno intera giornata.' });
-        return false;
-      }
-
       const timedEntry = {
         kind: 'timed',
         typeId: manualSelected,
         startTime,
         endTime
       };
-
-      const alreadyAdded = draftEntries.some(entry =>
-        entry.typeId === timedEntry.typeId &&
-        entry.startTime === timedEntry.startTime &&
-        entry.endTime === timedEntry.endTime
-      );
-
-      if (!alreadyAdded) {
-        manualEntries[key] = [...draftEntries, { ...timedEntry, id: createEntryId() }];
-      }
-    } else {
-      const savedEntries = entriesForDate(state.shifts, key);
-      const draftEntries = entriesForDate(manualEntries, key);
-      if (savedEntries.some(entry => entry.kind === 'timed')
-        || draftEntries.some(entry => entry.kind === 'timed')) {
-        await dialog.warning({ title: 'Conflitto tra turni', message: 'Non puoi aggiungere un turno intera giornata: per questa giornata sono già presenti turni a orario.' });
+      const interval = getShiftInterval(key, timedEntry);
+      if (!interval.valid) {
+        await showShiftValidationWarning({ error: interval.error }, key);
         return false;
       }
 
-      manualEntries[key] = [...draftEntries, {
-        id: createEntryId(),
+      const validation = findShiftConflicts(shiftsIncludingDraft(), key, timedEntry);
+      if (!validation.valid) {
+        await showShiftValidationWarning(validation, key);
+        return false;
+      }
+
+      const entry = { ...timedEntry, id: createEntryId() };
+      if (interval.endDate !== key) entry.endDate = interval.endDate;
+      manualEntries[key] = [...entriesForDate(manualEntries, key), entry];
+    } else {
+      const allDayEntry = {
         kind: 'all-day',
         typeId: manualSelected
+      };
+      const validation = findShiftConflicts(shiftsIncludingDraft(), key, allDayEntry);
+      if (!validation.valid) {
+        await showShiftValidationWarning(validation, key);
+        return false;
+      }
+
+      manualEntries[key] = [...entriesForDate(manualEntries, key), {
+        ...allDayEntry,
+        id: createEntryId()
       }];
     }
 
@@ -203,24 +222,23 @@ export function createManualController(state, saveState, showCalendar) {
     const pendingIds = new Set();
 
     for (const [date, pendingEntries] of Object.entries(manualEntries)) {
-      const existingEntries = entriesForDate(state.shifts, date);
-      const pendingAllDay = pendingEntries.some(entry => entry.kind === 'all-day');
-      const pendingTimed = pendingEntries.some(entry => entry.kind === 'timed');
-      const existingAllDay = existingEntries.some(entry => entry.kind === 'all-day');
-      const existingTimed = existingEntries.some(entry => entry.kind === 'timed');
-
-      if ((pendingAllDay && (pendingTimed || existingTimed))
-        || (pendingTimed && existingAllDay)) {
-        await dialog.warning({ title: 'Conflitto tra turni', message: `Conflitto nella giornata ${date}: un turno intera giornata non può convivere con altri turni. Nessun dato salvato è stato modificato.` });
-        return;
-      }
-
       for (const entry of pendingEntries) {
         if (existingIds.has(entry.id) || pendingIds.has(entry.id)) {
           await dialog.warning({ title: 'Conflitto nei dati', message: `Conflitto nell'identificativo di un turno della giornata ${date}. Nessun dato salvato è stato modificato.` });
           return;
         }
         pendingIds.add(entry.id);
+      }
+    }
+
+    const combinedShifts = shiftsIncludingDraft();
+    for (const [date, pendingEntries] of Object.entries(manualEntries)) {
+      for (const entry of pendingEntries) {
+        const validation = findShiftConflicts(combinedShifts, date, entry, { excludeId: entry.id });
+        if (!validation.valid) {
+          await showShiftValidationWarning(validation, date);
+          return;
+        }
       }
     }
 
