@@ -47,7 +47,17 @@ function showCalendar() {
 async function initializeApp() {
   initializeTheme();
   setupThemeToggle();
-  await loadState(state);
+  try {
+    const result = await loadState(state);
+    if (result.warning) {
+      console.warn('Caricamento dati con avviso:', result.warning);
+      alert(result.warning);
+    }
+  } catch (error) {
+    console.error('Caricamento dati non riuscito:', error);
+    alert(`Impossibile caricare i turni salvati. I dati non sono stati modificati. ${error.message}`);
+    return;
+  }
 
   createManualController(state, saveState, showCalendar);
   createEditController(state, saveState, showCalendar);

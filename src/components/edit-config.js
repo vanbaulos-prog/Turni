@@ -105,7 +105,7 @@ export function createEditController(state, saveState, showCalendar) {
     document.getElementById('editSetup').style.display = 'block';
   });
 
-  document.getElementById('saveEdit').addEventListener('click', () => {
+  document.getElementById('saveEdit').addEventListener('click', async () => {
     if (!editSelected) {
       alert('Seleziona il nuovo turno.');
       return;
@@ -120,7 +120,13 @@ export function createEditController(state, saveState, showCalendar) {
     } else {
       state.shifts[editDateKey] = editSelected;
     }
-    saveState(state);
+    const result = await saveState(state);
+    if (!result.ok) {
+      state.shifts[editDateKey] = currentShift;
+      alert(`Modifica non salvata: ${result.error.message}`);
+      return;
+    }
+    if (result.warning) alert(`Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
 
     const date = parseKey(editDateKey);
     state.shownYear = date.getFullYear();
@@ -205,7 +211,7 @@ export function createConfigController(state, saveState, showCalendar) {
     document.getElementById('typeCode').focus();
   }
 
-  function deleteType(id) {
+  async function deleteType(id) {
     const type = getType(id);
     if (!type) return;
 
@@ -222,8 +228,15 @@ export function createConfigController(state, saveState, showCalendar) {
 
     if (!confirm(`Vuoi eliminare il turno "${type.code}"?`)) return;
 
+    const previousTypes = state.shiftTypes;
     state.shiftTypes = state.shiftTypes.filter(item => item.id !== id);
-    saveState(state);
+    const result = await saveState(state);
+    if (!result.ok) {
+      state.shiftTypes = previousTypes;
+      alert(`Eliminazione non salvata: ${result.error.message}`);
+      return;
+    }
+    if (result.warning) alert(`Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
     renderList();
     resetForm();
   }
@@ -237,7 +250,7 @@ export function createConfigController(state, saveState, showCalendar) {
 
   document.getElementById('cancelConfig').addEventListener('click', showCalendar);
 
-  document.getElementById('saveType').addEventListener('click', () => {
+  document.getElementById('saveType').addEventListener('click', async () => {
     const code = document.getElementById('typeCode').value.trim();
     const description = document.getElementById('typeDescription').value.trim();
     const color = document.getElementById('typeColor').value;
@@ -263,6 +276,7 @@ export function createConfigController(state, saveState, showCalendar) {
       return;
     }
 
+    const previousTypes = state.shiftTypes.map(type => ({ ...type }));
     if (editingTypeId) {
       const type = getType(editingTypeId);
       if (!type) return;
@@ -278,7 +292,14 @@ export function createConfigController(state, saveState, showCalendar) {
       });
     }
 
-    saveState(state);
+    const result = await saveState(state);
+    if (!result.ok) {
+      state.shiftTypes = previousTypes;
+      renderList();
+      alert(`Tipologia non salvata: ${result.error.message}`);
+      return;
+    }
+    if (result.warning) alert(`Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
     renderList();
     resetForm();
     alert('Tipologia di turno salvata correttamente.');

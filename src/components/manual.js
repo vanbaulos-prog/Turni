@@ -164,7 +164,7 @@ export function createManualController(state, saveState, showCalendar) {
     return true;
   }
 
-  function completeManual() {
+  async function completeManual() {
     const blockedAllDay = Object.entries(manualEntries).some(([date, entry]) =>
       typeof entry !== 'string' && typeof state.shifts[date] === 'string'
     );
@@ -174,6 +174,7 @@ export function createManualController(state, saveState, showCalendar) {
       return;
     }
 
+    const previousShifts = { ...state.shifts };
     Object.entries(manualEntries).forEach(([date, entry]) => {
       if (typeof entry === 'string') {
         state.shifts[date] = entry;
@@ -186,7 +187,13 @@ export function createManualController(state, saveState, showCalendar) {
         : entry;
     });
 
-    saveState(state);
+    const result = await saveState(state);
+    if (!result.ok) {
+      state.shifts = previousShifts;
+      alert(`Turni non salvati: ${result.error.message}`);
+      return;
+    }
+    if (result.warning) alert(`Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
 
     const lastDate = Object.keys(manualEntries).sort().pop();
     if (lastDate) {
@@ -244,7 +251,7 @@ export function createManualController(state, saveState, showCalendar) {
     showDay();
   });
 
-  document.getElementById('manualNext').addEventListener('click', () => {
+  document.getElementById('manualNext').addEventListener('click', async () => {
     if (!saveCurrentDay()) return;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
@@ -254,7 +261,7 @@ export function createManualController(state, saveState, showCalendar) {
       manualIndex++;
       showDay();
     } else {
-      completeManual();
+      await completeManual();
     }
   });
 
@@ -284,7 +291,7 @@ export function createManualController(state, saveState, showCalendar) {
     document.getElementById('manualSetup').style.display = 'block';
   });
 
-  document.getElementById('finishManual').addEventListener('click', () => {
+  document.getElementById('finishManual').addEventListener('click', async () => {
     if (!saveCurrentDay()) return;
 
     if (Object.keys(manualEntries).length === 0) {
@@ -293,7 +300,7 @@ export function createManualController(state, saveState, showCalendar) {
     }
 
     if (confirm('Vuoi salvare i turni inseriti finora?')) {
-      completeManual();
+      await completeManual();
     }
   });
 
