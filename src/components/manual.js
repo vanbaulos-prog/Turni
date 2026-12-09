@@ -1,4 +1,5 @@
 import { formatDate, keyOf, parseKey, escapeHtml } from '../services/date-utils.js';
+import { dialog } from './dialog.js';
 
 export function createManualController(state, saveState, showCalendar) {
   let manualStart = null;
@@ -127,7 +128,7 @@ export function createManualController(state, saveState, showCalendar) {
     document.getElementById('manualNext').textContent = manualIndex === totalDays - 1 ? 'Termina' : 'Avanti';
   }
 
-  function saveCurrentDay() {
+  async function saveCurrentDay() {
     if (!manualSelected) return true;
 
     const currentDate = new Date(
@@ -142,12 +143,12 @@ export function createManualController(state, saveState, showCalendar) {
       const endTime = document.getElementById('endTime').value;
 
       if (!startTime || !endTime) {
-        alert('Inserisci sia l’ora di inizio sia l’ora di fine.');
+        await dialog.warning({ title: 'Orari mancanti', message: 'Inserisci sia l’ora di inizio sia l’ora di fine.' });
         return false;
       }
 
       if (endTime <= startTime) {
-        alert('L’ora di fine deve essere successiva all’ora di inizio.');
+        await dialog.warning({ title: 'Orario non valido', message: 'L’ora di fine deve essere successiva all’ora di inizio.' });
         return false;
       }
 
@@ -155,7 +156,7 @@ export function createManualController(state, saveState, showCalendar) {
       const draftEntries = entriesForDate(manualEntries, key);
       if (savedEntries.some(entry => entry.kind === 'all-day')
         || draftEntries.some(entry => entry.kind === 'all-day')) {
-        alert('Non puoi aggiungere un turno a orario: per questa giornata è già presente un turno intera giornata.');
+        await dialog.warning({ title: 'Conflitto tra turni', message: 'Non puoi aggiungere un turno a orario: per questa giornata è già presente un turno intera giornata.' });
         return false;
       }
 
@@ -180,7 +181,7 @@ export function createManualController(state, saveState, showCalendar) {
       const draftEntries = entriesForDate(manualEntries, key);
       if (savedEntries.some(entry => entry.kind === 'timed')
         || draftEntries.some(entry => entry.kind === 'timed')) {
-        alert('Non puoi aggiungere un turno intera giornata: per questa giornata sono già presenti turni a orario.');
+        await dialog.warning({ title: 'Conflitto tra turni', message: 'Non puoi aggiungere un turno intera giornata: per questa giornata sono già presenti turni a orario.' });
         return false;
       }
 
@@ -210,13 +211,13 @@ export function createManualController(state, saveState, showCalendar) {
 
       if ((pendingAllDay && (pendingTimed || existingTimed))
         || (pendingTimed && existingAllDay)) {
-        alert(`Conflitto nella giornata ${date}: un turno intera giornata non può convivere con altri turni. Nessun dato salvato è stato modificato.`);
+        await dialog.warning({ title: 'Conflitto tra turni', message: `Conflitto nella giornata ${date}: un turno intera giornata non può convivere con altri turni. Nessun dato salvato è stato modificato.` });
         return;
       }
 
       for (const entry of pendingEntries) {
         if (existingIds.has(entry.id) || pendingIds.has(entry.id)) {
-          alert(`Conflitto nell'identificativo di un turno della giornata ${date}. Nessun dato salvato è stato modificato.`);
+          await dialog.warning({ title: 'Conflitto nei dati', message: `Conflitto nell'identificativo di un turno della giornata ${date}. Nessun dato salvato è stato modificato.` });
           return;
         }
         pendingIds.add(entry.id);
@@ -232,10 +233,10 @@ export function createManualController(state, saveState, showCalendar) {
     const result = await saveState(state);
     if (!result.ok) {
       state.shifts = previousShifts;
-      alert(`Turni non salvati: ${result.error.message}`);
+      await dialog.error({ title: 'Salvataggio non riuscito', message: `Turni non salvati: ${result.error.message}` });
       return;
     }
-    if (result.warning) alert(`Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
+    if (result.warning) await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
 
     const lastDate = Object.keys(manualEntries).sort().pop();
     if (lastDate) {
@@ -274,16 +275,16 @@ export function createManualController(state, saveState, showCalendar) {
   document.getElementById('openManual').addEventListener('click', open);
   document.getElementById('cancelManual').addEventListener('click', showCalendar);
 
-  document.getElementById('startManual').addEventListener('click', () => {
+  document.getElementById('startManual').addEventListener('click', async () => {
     const value = document.getElementById('startDate').value;
 
     if (!value) {
-      alert('Seleziona una data di inizio.');
+      await dialog.warning({ title: 'Data mancante', message: 'Seleziona una data di inizio.' });
       return;
     }
 
     if (state.shiftTypes.length === 0) {
-      alert('Prima devi configurare almeno un tipo di turno.');
+      await dialog.warning({ title: 'Tipologie mancanti', message: 'Prima devi configurare almeno un tipo di turno.' });
       return;
     }
 
@@ -294,7 +295,7 @@ export function createManualController(state, saveState, showCalendar) {
   });
 
   document.getElementById('manualNext').addEventListener('click', async () => {
-    if (!saveCurrentDay()) return;
+    if (!await saveCurrentDay()) return;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
     const totalDays = endDay - manualStart.getDate() + 1;
@@ -307,21 +308,21 @@ export function createManualController(state, saveState, showCalendar) {
     }
   });
 
-  document.getElementById('addManualEntry').addEventListener('click', () => {
+  document.getElementById('addManualEntry').addEventListener('click', async () => {
     if (!manualSelected) {
-      alert('Seleziona un turno prima di aggiungerlo.');
+      await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona un turno prima di aggiungerlo.' });
       return;
     }
 
-    if (saveCurrentDay()) {
+    if (await saveCurrentDay()) {
       manualSelected = null;
       showChoices(null);
-      alert('Turno aggiunto a questo giorno.');
+      await dialog.success({ title: 'Turno aggiunto', message: 'Turno aggiunto a questo giorno.' });
     }
   });
 
-  document.getElementById('manualBack').addEventListener('click', () => {
-    if (!saveCurrentDay()) return;
+  document.getElementById('manualBack').addEventListener('click', async () => {
+    if (!await saveCurrentDay()) return;
 
     if (manualIndex > 0) {
       manualIndex--;
@@ -334,20 +335,22 @@ export function createManualController(state, saveState, showCalendar) {
   });
 
   document.getElementById('finishManual').addEventListener('click', async () => {
-    if (!saveCurrentDay()) return;
+    if (!await saveCurrentDay()) return;
 
     if (Object.keys(manualEntries).length === 0) {
-      alert('Non hai ancora inserito nessun turno.');
+      await dialog.warning({ title: 'Nessun turno inserito', message: 'Non hai ancora inserito nessun turno.' });
       return;
     }
 
-    if (confirm('Vuoi salvare i turni inseriti finora?')) {
+    const confirmed = await dialog.confirm({ title: 'Salvare i turni?', message: 'Vuoi salvare i turni inseriti finora?' });
+    if (confirmed) {
       await completeManual();
     }
   });
 
-  document.getElementById('exitManual').addEventListener('click', () => {
-    if (confirm('Uscendo dall’inserimento le modifiche non saranno salvate. Vuoi uscire comunque?')) {
+  document.getElementById('exitManual').addEventListener('click', async () => {
+    const confirmed = await dialog.confirm({ title: 'Uscire senza salvare?', message: 'Uscendo dall’inserimento le modifiche non saranno salvate. Vuoi uscire comunque?' });
+    if (confirmed) {
       manualEntries = {};
       showCalendar();
     }

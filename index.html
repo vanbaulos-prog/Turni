@@ -14,8 +14,19 @@
   <link rel="stylesheet" href="./styles/base.css">
   <link rel="stylesheet" href="./styles/calendar.css">
   <link rel="stylesheet" href="./styles/panels.css">
+  <link rel="stylesheet" href="./styles/dialog.css">
 </head>
 <body>
+  <dialog class="app-dialog app-dialog--info" id="appDialog"
+    aria-labelledby="appDialogTitle" aria-describedby="appDialogMessage" aria-modal="true">
+    <div class="dialog-heading">
+      <span class="dialog-icon" id="appDialogIcon" aria-hidden="true"></span>
+      <h2 class="dialog-title" id="appDialogTitle">Informazione</h2>
+    </div>
+    <p class="dialog-message" id="appDialogMessage"></p>
+    <div class="dialog-actions" id="appDialogActions"></div>
+  </dialog>
+
   <main class="app">
     <header>
       <div>
@@ -169,6 +180,7 @@
     </section>
   </main>
 
+  <script type="module" src="./src/components/dialog.js"></script>
   <script type="module" src="./src/app.js"></script>
 </body>
 </html>

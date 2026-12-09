@@ -1,5 +1,6 @@
 import { createInitialState, loadState, saveState } from './services/storage.js';
 import { normalizeShifts } from './services/shift-utils.js';
+import { dialog } from './components/dialog.js';
 import { renderCalendar, changeMonth } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
@@ -45,13 +46,13 @@ function showCalendar() {
   renderCalendar(state);
 }
 
-function blockApp(message) {
+async function blockApp(message) {
   document.querySelectorAll('.app button, .app input').forEach(control => {
     control.disabled = true;
   });
   const detail = document.getElementById('dayDetail');
   if (detail) detail.textContent = message;
-  alert(message);
+  await dialog.error({ title: 'Operazioni bloccate', message });
 }
 
 function describeAnomalies(anomalies) {
@@ -72,12 +73,12 @@ async function normalizeLoadedShifts() {
   try {
     normalized = normalizeShifts(originalShifts);
   } catch (error) {
-    blockApp(`Impossibile verificare i turni per la migrazione. I dati originali sono rimasti intatti. ${error.message}`);
+    await blockApp(`Impossibile verificare i turni per la migrazione. I dati originali sono rimasti intatti. ${error.message}`);
     return false;
   }
 
   if (normalized.anomalies.length > 0) {
-    blockApp(describeAnomalies(normalized.anomalies));
+    await blockApp(describeAnomalies(normalized.anomalies));
     return false;
   }
 
@@ -92,7 +93,7 @@ async function normalizeLoadedShifts() {
     originalSnapshot = JSON.stringify(originalShifts);
     normalizedSnapshot = JSON.stringify(normalized.shifts);
   } catch (error) {
-    blockApp(`Impossibile confrontare i dati originali con quelli normalizzati. Nessun dato è stato migrato. ${error.message}`);
+    await blockApp(`Impossibile confrontare i dati originali con quelli normalizzati. Nessun dato è stato migrato. ${error.message}`);
     return false;
   }
 
@@ -104,19 +105,22 @@ async function normalizeLoadedShifts() {
     result = await saveState(state);
   } catch (error) {
     state.shifts = originalShifts;
-    blockApp(`Migrazione non salvata. I dati originali sono stati ripristinati e l'app è bloccata. ${error.message}`);
+    await blockApp(`Migrazione non salvata. I dati originali sono stati ripristinati e l'app è bloccata. ${error.message}`);
     return false;
   }
 
   if (!result?.ok) {
     state.shifts = originalShifts;
-    blockApp(`Migrazione non salvata. I dati originali sono stati ripristinati e l'app è bloccata. ${result?.error?.message || 'Esito del salvataggio non valido.'}`);
+    await blockApp(`Migrazione non salvata. I dati originali sono stati ripristinati e l'app è bloccata. ${result?.error?.message || 'Esito del salvataggio non valido.'}`);
     return false;
   }
 
   if (result.warning) {
     console.warn('Turni normalizzati e salvati con un avviso:', result.warning);
-    alert(`Turni normalizzati e salvati in ${result.backend}, con un avviso: ${result.warning}`);
+    await dialog.warning({
+      title: 'Migrazione completata con avviso',
+      message: `Turni normalizzati e salvati in ${result.backend}, con un avviso: ${result.warning}`
+    });
   }
   return true;
 }
@@ -128,11 +132,11 @@ async function initializeApp() {
     const result = await loadState(state);
     if (result.warning) {
       console.warn('Caricamento dati con avviso:', result.warning);
-      alert(result.warning);
+      await dialog.warning({ title: 'Avviso durante il caricamento', message: result.warning });
     }
   } catch (error) {
     console.error('Caricamento dati non riuscito:', error);
-    blockApp(`Impossibile caricare i turni salvati. I dati non sono stati modificati. ${error.message}`);
+    await blockApp(`Impossibile caricare i turni salvati. I dati non sono stati modificati. ${error.message}`);
     return;
   }
 

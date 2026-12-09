@@ -1,4 +1,5 @@
 import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
+import { dialog } from './dialog.js';
 
 export function createEditController(state, saveState, showCalendar) {
   let editDateKey = null;
@@ -70,17 +71,17 @@ export function createEditController(state, saveState, showCalendar) {
 
   document.getElementById('cancelEdit').addEventListener('click', showCalendar);
 
-  document.getElementById('loadEdit').addEventListener('click', () => {
+  document.getElementById('loadEdit').addEventListener('click', async () => {
     const date = document.getElementById('editDate').value;
 
     if (!date) {
-      alert('Seleziona una data.');
+      await dialog.warning({ title: 'Data mancante', message: 'Seleziona una data.' });
       return;
     }
 
     const currentShift = state.shifts[date];
     if (!Array.isArray(currentShift) || currentShift.length === 0) {
-      alert('Per questa data non risulta inserito nessun turno.');
+      await dialog.warning({ title: 'Nessun turno trovato', message: 'Per questa data non risulta inserito nessun turno.' });
       return;
     }
 
@@ -108,18 +109,18 @@ export function createEditController(state, saveState, showCalendar) {
 
   document.getElementById('saveEdit').addEventListener('click', async () => {
     if (!editSelected) {
-      alert('Seleziona il nuovo turno.');
+      await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona il nuovo turno.' });
       return;
     }
 
     const currentShift = state.shifts[editDateKey];
     if (!Array.isArray(currentShift) || currentShift.length === 0) {
-      alert('Per questa data non risulta inserito nessun turno.');
+      await dialog.warning({ title: 'Nessun turno trovato', message: 'Per questa data non risulta inserito nessun turno.' });
       return;
     }
     const selectedIndex = currentShift.findIndex(entry => entry.id === editEntryId);
     if (selectedIndex < 0) {
-      alert('Il turno selezionato non è più disponibile. Ricarica la giornata e riprova.');
+      await dialog.warning({ title: 'Turno non disponibile', message: 'Il turno selezionato non è più disponibile. Ricarica la giornata e riprova.' });
       return;
     }
     state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex
@@ -129,10 +130,10 @@ export function createEditController(state, saveState, showCalendar) {
     const result = await saveState(state);
     if (!result.ok) {
       state.shifts[editDateKey] = currentShift;
-      alert(`Modifica non salvata: ${result.error.message}`);
+      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result.error.message}` });
       return;
     }
-    if (result.warning) alert(`Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
+    if (result.warning) await dialog.warning({ title: 'Modifica salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
 
     const date = parseKey(editDateKey);
     state.shownYear = date.getFullYear();
@@ -196,7 +197,7 @@ export function createConfigController(state, saveState, showCalendar) {
       deleteButton.type = 'button';
       deleteButton.className = 'danger-btn';
       deleteButton.textContent = 'Elimina';
-      deleteButton.addEventListener('click', () => deleteType(type.id));
+      deleteButton.addEventListener('click', async () => await deleteType(type.id));
 
       actions.append(editButton, deleteButton);
       item.append(color, info, actions);
@@ -226,21 +227,25 @@ export function createConfigController(state, saveState, showCalendar) {
     );
 
     if (typeIsUsed) {
-      alert(`Il turno "${type.code}" è già utilizzato nel calendario. Non puoi eliminarlo finché è presente in almeno una giornata.`);
+      await dialog.warning({ title: 'Tipologia in uso', message: `Il turno "${type.code}" è già utilizzato nel calendario. Non puoi eliminarlo finché è presente in almeno una giornata.` });
       return;
     }
 
-    if (!confirm(`Vuoi eliminare il turno "${type.code}"?`)) return;
+    const confirmed = await dialog.danger({
+      title: 'Conferma eliminazione',
+      message: `Vuoi eliminare il turno "${type.code}"?`
+    });
+    if (!confirmed) return;
 
     const previousTypes = state.shiftTypes;
     state.shiftTypes = state.shiftTypes.filter(item => item.id !== id);
     const result = await saveState(state);
     if (!result.ok) {
       state.shiftTypes = previousTypes;
-      alert(`Eliminazione non salvata: ${result.error.message}`);
+      await dialog.error({ title: 'Eliminazione non salvata', message: `Eliminazione non salvata: ${result.error.message}` });
       return;
     }
-    if (result.warning) alert(`Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
+    if (result.warning) await dialog.warning({ title: 'Eliminazione salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
     renderList();
     resetForm();
   }
@@ -260,13 +265,13 @@ export function createConfigController(state, saveState, showCalendar) {
     const color = document.getElementById('typeColor').value;
 
     if (!code) {
-      alert('Inserisci la sigla del turno.');
+      await dialog.warning({ title: 'Sigla mancante', message: 'Inserisci la sigla del turno.' });
       document.getElementById('typeCode').focus();
       return;
     }
 
     if (!description) {
-      alert('Inserisci una descrizione per il turno.');
+      await dialog.warning({ title: 'Descrizione mancante', message: 'Inserisci una descrizione per il turno.' });
       document.getElementById('typeDescription').focus();
       return;
     }
@@ -276,7 +281,7 @@ export function createConfigController(state, saveState, showCalendar) {
     );
 
     if (duplicate) {
-      alert('Esiste già un turno con questa sigla.');
+      await dialog.warning({ title: 'Sigla già utilizzata', message: 'Esiste già un turno con questa sigla.' });
       return;
     }
 
@@ -300,12 +305,12 @@ export function createConfigController(state, saveState, showCalendar) {
     if (!result.ok) {
       state.shiftTypes = previousTypes;
       renderList();
-      alert(`Tipologia non salvata: ${result.error.message}`);
+      await dialog.error({ title: 'Tipologia non salvata', message: `Tipologia non salvata: ${result.error.message}` });
       return;
     }
-    if (result.warning) alert(`Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}`);
+    if (result.warning) await dialog.warning({ title: 'Tipologia salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
     renderList();
     resetForm();
-    alert('Tipologia di turno salvata correttamente.');
+    await dialog.success({ title: 'Tipologia salvata', message: 'Tipologia di turno salvata correttamente.' });
   });
 }
