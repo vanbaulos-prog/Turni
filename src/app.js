@@ -9,7 +9,13 @@ const state = createInitialState();
 const THEME_KEY = 'gloriaCalendarTheme';
 
 function initializeTheme() {
-  const savedTheme = localStorage.getItem(THEME_KEY);
+  let savedTheme = null;
+  try {
+    savedTheme = localStorage.getItem(THEME_KEY);
+  } catch (error) {
+    console.warn('Preferenza del tema non leggibile; verrà usato il tema di sistema.', error);
+  }
+
   const theme = savedTheme === 'dark' || savedTheme === 'light'
     ? savedTheme
     : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -31,8 +37,12 @@ function applyTheme(theme) {
 function setupThemeToggle() {
   document.getElementById('themeToggle').addEventListener('click', () => {
     const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem(THEME_KEY, theme);
     applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch (error) {
+      console.warn('Preferenza del tema non salvata; il tema resta applicato fino alla chiusura della pagina.', error);
+    }
   });
 }
 
