@@ -1,7 +1,11 @@
 import { formatDate, getContrastColor, keyOf, months, escapeHtml } from '../services/date-utils.js';
 
 function getType(state, id) {
-  return state.shiftTypes.find(type => type.id === id);
+  return state.shiftTypes.find(type => type && typeof type === 'object' && !Array.isArray(type) && type.id === id);
+}
+
+function validColor(value) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 }
 
 function getShiftEntries(state, key) {
@@ -60,15 +64,18 @@ export function renderCalendar(state) {
       const type = getType(state, entry.typeId);
       if (!type) return;
 
-      const shortCode = type.code.slice(0, 3);
+      const code = typeof type.code === 'string' && type.code.trim() ? type.code : entry.typeId;
+      const shortCode = code.slice(0, 3);
       const label = document.createElement('span');
       label.className = 'shift-label';
       label.textContent = shortCode;
       label.title = entry.kind === 'timed'
-        ? `${type.code} ${entry.startTime}-${entry.endTime}`
-        : type.code;
-      label.style.background = type.color;
-      label.style.color = getContrastColor(type.color);
+        ? `${code} ${entry.startTime}-${entry.endTime}`
+        : code;
+      if (validColor(type.color)) {
+        label.style.background = type.color;
+        label.style.color = getContrastColor(type.color);
+      }
       cell.appendChild(label);
     });
 
@@ -100,15 +107,18 @@ export function updateDayDetail(state) {
     const type = getType(state, entry.typeId);
     if (!type) return '';
 
+    const code = typeof type.code === 'string' && type.code.trim() ? type.code : entry.typeId;
+    const description = typeof type.description === 'string' ? type.description : 'Descrizione non disponibile.';
+
     const time = entry.kind === 'timed'
       ? `<div class="day-detail-description">${escapeHtml(entry.startTime)} – ${escapeHtml(entry.endTime)}</div>`
       : '';
 
     return `
-      <span class="shift-label" style="background:${type.color};color:${getContrastColor(type.color)}">
-        ${escapeHtml(type.code)}
+      <span class="shift-label"${validColor(type.color) ? ` style="background:${type.color};color:${getContrastColor(type.color)}"` : ''}>
+        ${escapeHtml(code)}
       </span>
-      <div class="day-detail-description">${escapeHtml(type.description)}</div>
+      <div class="day-detail-description">${escapeHtml(description)}</div>
       ${time}
     `;
   }).join('');

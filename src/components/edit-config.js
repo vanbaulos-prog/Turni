@@ -1,6 +1,15 @@
 import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
+import { findActiveTypeCodeDuplicate, isUsableTypeRecord, isValidTypeColor } from '../services/type-utils.js';
+
+function isTypeRecord(type) {
+  return type !== null && typeof type === 'object' && !Array.isArray(type);
+}
+
+function copyTypeRecord(type) {
+  return isTypeRecord(type) ? { ...type } : type;
+}
 
 export function createEditController(state, saveState, showCalendar) {
   let editDateKey = null;
@@ -19,11 +28,11 @@ export function createEditController(state, saveState, showCalendar) {
     container.style.display = 'flex';
     currentShift.forEach(entry => {
       if (entry.kind !== 'all-day' && entry.kind !== 'timed') return;
-      const type = state.shiftTypes.find(shiftType => shiftType.id === entry.typeId);
+      const type = state.shiftTypes.find(shiftType => isTypeRecord(shiftType) && shiftType.id === entry.typeId);
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'outline-btn';
-      const code = type ? type.code : entry.typeId;
+      const code = typeof type?.code === 'string' ? type.code : entry.typeId;
       button.textContent = entry.kind === 'timed'
         ? `${code} – ${entry.startTime}-${entry.endTime}`
         : `${code} – Intera giornata`;
@@ -75,9 +84,9 @@ export function createEditController(state, saveState, showCalendar) {
     const container = document.getElementById('editChoices');
     container.innerHTML = '';
 
-    const selectedType = state.shiftTypes.find(type => type.id === editSelected);
-    const availableTypes = state.shiftTypes.filter(type => type.archived !== true);
-    if (selectedType?.archived === true) availableTypes.unshift(selectedType);
+    const selectedType = state.shiftTypes.find(type => isTypeRecord(type) && type.id === editSelected);
+    const availableTypes = state.shiftTypes.filter(type => isUsableTypeRecord(type) && type.archived !== true);
+    if (isUsableTypeRecord(selectedType) && selectedType.archived === true) availableTypes.unshift(selectedType);
 
     availableTypes.forEach(type => {
       const button = document.createElement('button');
@@ -128,9 +137,9 @@ export function createEditController(state, saveState, showCalendar) {
     document.getElementById('editEntry').style.display = 'block';
     document.getElementById('editDateTitle').textContent = formatDate(date);
 
-    const currentType = state.shiftTypes.find(type => type.id === currentShift[0].typeId);
+    const currentType = state.shiftTypes.find(type => isTypeRecord(type) && type.id === currentShift[0].typeId);
     document.getElementById('currentShift').textContent = currentType
-      ? `Turno attuale: ${currentType.code} – ${currentType.description}`
+      ? `Turno attuale: ${typeof currentType.code === 'string' ? currentType.code : currentShift[0].typeId} – ${typeof currentType.description === 'string' ? currentType.description : 'descrizione non valida'}`
       : 'Turno attuale non disponibile';
 
     renderShiftEntries(currentShift);
@@ -174,7 +183,7 @@ export function createEditController(state, saveState, showCalendar) {
     const selected = await getSelectedEntryForDeletion();
     if (!selected) return;
 
-    const type = state.shiftTypes.find(item => item.id === selected.entry.typeId);
+    const type = state.shiftTypes.find(item => isTypeRecord(item) && item.id === selected.entry.typeId);
     const typeName = type ? `${type.code} – ${type.description}` : selected.entry.typeId;
     const shiftTime = selected.entry.kind === 'timed'
       ? `, ${selected.entry.startTime}–${selected.entry.endTime}`
@@ -326,7 +335,11 @@ export function createConfigController(state, saveState, showCalendar) {
   }
 
   function getType(id) {
-    return state.shiftTypes.find(type => type.id === id);
+    return state.shiftTypes.find(type => isTypeRecord(type) && type.id === id);
+  }
+
+  function hasUniqueTypeId(id) {
+    return typeof id === 'string' && state.shiftTypes.filter(type => isTypeRecord(type) && type.id === id).length === 1;
   }
 
   function isUsed(id) {
@@ -336,7 +349,7 @@ export function createConfigController(state, saveState, showCalendar) {
   }
 
   function createTypeId() {
-    const existingIds = new Set(state.shiftTypes.map(type => type.id));
+    const existingIds = new Set(state.shiftTypes.filter(isTypeRecord).map(type => type.id));
     const base = `custom-${Date.now().toString(36)}`;
     let id = base;
     let suffix = 1;
@@ -392,18 +405,30 @@ export function createConfigController(state, saveState, showCalendar) {
       const item = document.createElement('div');
       item.className = archived ? 'config-item config-item--archived' : 'config-item';
 
+      const usable = isUsableTypeRecord(type) && hasUniqueTypeId(type.id);
+      const code = typeof type?.code === 'string' ? type.code : 'Record tipologia non valido';
+      const description = typeof type?.description === 'string' ? type.description : 'Dati incompleti';
+
       const color = document.createElement('div');
       color.className = 'config-color';
-      color.style.background = type.color;
+      if (isValidTypeColor(type?.color)) color.style.background = type.color;
 
       const info = document.createElement('div');
       info.className = 'config-info';
-      info.innerHTML = `<strong>${escapeHtml(type.code)}</strong><small>${escapeHtml(type.description)}</small>`;
+      const codeText = document.createElement('strong');
+      codeText.textContent = code;
+      const descriptionText = document.createElement('small');
+      descriptionText.textContent = description;
+      info.append(codeText, descriptionText);
 
       const actions = document.createElement('div');
       actions.className = 'config-actions';
 
-      if (archived) {
+      if (!usable) {
+        const status = document.createElement('small');
+        status.textContent = 'Azioni non disponibili: record incompleto o identificativo non univoco.';
+        actions.appendChild(status);
+      } else if (archived) {
         const reactivateButton = document.createElement('button');
         reactivateButton.type = 'button';
         reactivateButton.className = 'secondary-btn';
@@ -444,15 +469,15 @@ export function createConfigController(state, saveState, showCalendar) {
   function renderList() {
     const container = document.getElementById('configList');
     container.innerHTML = '';
-    const activeTypes = state.shiftTypes.filter(type => type.archived !== true);
-    const archivedTypes = state.shiftTypes.filter(type => type.archived === true);
+    const activeTypes = state.shiftTypes.filter(type => !isTypeRecord(type) || type.archived !== true);
+    const archivedTypes = state.shiftTypes.filter(type => isTypeRecord(type) && type.archived === true);
     appendTypeGroup(container, 'Tipologie attive', activeTypes, false);
     appendTypeGroup(container, 'Tipologie archiviate', archivedTypes, true);
   }
 
   function editType(id) {
     const type = getType(id);
-    if (!type || type.archived === true) return;
+    if (!isUsableTypeRecord(type) || !hasUniqueTypeId(id) || type.archived === true) return;
 
     editingTypeId = id;
     document.getElementById('configFormTitle').textContent = 'Modifica turno';
@@ -465,7 +490,7 @@ export function createConfigController(state, saveState, showCalendar) {
 
   async function archiveType(id) {
     const type = getType(id);
-    if (!type || type.archived === true) return;
+    if (!isUsableTypeRecord(type) || !hasUniqueTypeId(id) || type.archived === true) return;
 
     const confirmed = await dialog.confirm({
       title: 'Archivia tipologia',
@@ -474,7 +499,10 @@ export function createConfigController(state, saveState, showCalendar) {
     });
     if (!confirmed) return;
 
-    const nextTypes = state.shiftTypes.map(item => item.id === id ? { ...item, archived: true } : { ...item });
+    const nextTypes = state.shiftTypes.map(item => item?.id === id
+      ? { ...item, archived: true }
+      : copyTypeRecord(item)
+    );
     await persistTypes(nextTypes, {
       errorTitle: 'Archiviazione non riuscita',
       successTitle: 'Tipologia archiviata',
@@ -488,7 +516,7 @@ export function createConfigController(state, saveState, showCalendar) {
       await dialog.warning({ title: 'Tipologia non disponibile', message: 'La tipologia attiva non è più presente. Aggiorna l’elenco e riprova.' });
       return null;
     }
-    if (state.shiftTypes.filter(item => item.id === id).length !== 1) {
+    if (state.shiftTypes.filter(item => isTypeRecord(item) && item.id === id).length !== 1) {
       await dialog.warning({ title: 'Identificativo non univoco', message: 'Non è possibile identificare la tipologia in modo sicuro. Nessun dato è stato modificato.' });
       return null;
     }
@@ -517,8 +545,8 @@ export function createConfigController(state, saveState, showCalendar) {
     if (!currentType) return;
 
     const nextTypes = state.shiftTypes
-      .filter(item => item.id !== id)
-      .map(item => ({ ...item }));
+      .filter(item => item?.id !== id)
+      .map(copyTypeRecord);
     await persistTypes(nextTypes, {
       operation: 'Eliminazione',
       errorTitle: 'Eliminazione non salvata',
@@ -529,11 +557,9 @@ export function createConfigController(state, saveState, showCalendar) {
 
   async function reactivateType(id) {
     const type = getType(id);
-    if (!type || type.archived !== true) return;
+    if (!isUsableTypeRecord(type) || !hasUniqueTypeId(id) || type.archived !== true) return;
 
-    const duplicate = state.shiftTypes.find(item =>
-      item.id !== id && item.archived !== true && item.code.toLowerCase() === type.code.toLowerCase()
-    );
+    const duplicate = findActiveTypeCodeDuplicate(state.shiftTypes, type.code, id);
     if (duplicate) {
       await dialog.warning({
         title: 'Sigla già attiva',
@@ -542,9 +568,9 @@ export function createConfigController(state, saveState, showCalendar) {
       return;
     }
 
-    const nextTypes = state.shiftTypes.map(item => item.id === id
+    const nextTypes = state.shiftTypes.map(item => item?.id === id
       ? { ...item, archived: false }
-      : { ...item }
+      : copyTypeRecord(item)
     );
     await persistTypes(nextTypes, {
       errorTitle: 'Riattivazione non riuscita',
@@ -579,9 +605,7 @@ export function createConfigController(state, saveState, showCalendar) {
       return;
     }
 
-    const duplicate = state.shiftTypes.find(type =>
-      type.archived !== true && type.code.toLowerCase() === code.toLowerCase() && type.id !== editingTypeId
-    );
+    const duplicate = findActiveTypeCodeDuplicate(state.shiftTypes, code, editingTypeId);
 
     if (duplicate) {
       await dialog.warning({ title: 'Sigla già utilizzata', message: 'Esiste già un turno con questa sigla.' });
@@ -593,7 +617,7 @@ export function createConfigController(state, saveState, showCalendar) {
     let successMessage = 'Tipologia di turno salvata correttamente.';
     if (editingTypeId) {
       const type = getType(editingTypeId);
-      if (!type || type.archived === true) {
+      if (!isUsableTypeRecord(type) || !hasUniqueTypeId(type.id) || type.archived === true) {
         await dialog.warning({ title: 'Tipologia non disponibile', message: 'La tipologia non è più attiva. Riattivala prima di modificarla.' });
         return;
       }
@@ -612,21 +636,21 @@ export function createConfigController(state, saveState, showCalendar) {
         });
         if (!confirmed) return;
 
-        nextTypes = state.shiftTypes.map(item => item.id === type.id
+        nextTypes = state.shiftTypes.map(item => item?.id === type.id
           ? { ...item, archived: true }
-          : { ...item }
+          : copyTypeRecord(item)
         );
         nextTypes.push({ ...type, id: createTypeId(), code, description, color, archived: false });
         successTitle = 'Nuova versione creata';
         successMessage = `La vecchia versione di "${type.code}" è stata archiviata; i turni storici non sono stati modificati.`;
       } else {
-        nextTypes = state.shiftTypes.map(item => item.id === type.id
+        nextTypes = state.shiftTypes.map(item => item?.id === type.id
           ? { ...item, code, description, color }
-          : { ...item }
+          : copyTypeRecord(item)
         );
       }
     } else {
-      nextTypes = state.shiftTypes.map(type => ({ ...type }));
+      nextTypes = state.shiftTypes.map(copyTypeRecord);
       nextTypes.push({
         id: createTypeId(),
         code,

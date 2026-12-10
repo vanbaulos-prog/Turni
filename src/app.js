@@ -1,5 +1,6 @@
 import { createInitialState, loadState, saveState } from './services/storage.js';
 import { normalizeShifts } from './services/shift-utils.js';
+import { diagnoseTypeData } from './services/type-diagnostics.js';
 import { dialog } from './components/dialog.js';
 import { renderCalendar, changeMonth } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
@@ -151,6 +152,42 @@ async function initializeApp() {
   }
 
   if (!await normalizeLoadedShifts()) return;
+
+  try {
+    const anomalies = diagnoseTypeData(state.shiftTypes, state.shifts);
+    if (anomalies.length > 0) {
+      const categories = new Map();
+      const categoryLabels = {
+        'invalid-types-collection': 'Elenco tipologie non valido',
+        'invalid-type-record': 'Record tipologia non valido',
+        'invalid-type-id': 'ID mancanti o non validi',
+        'duplicate-type-id': 'ID duplicati',
+        'invalid-type-code': 'Sigle mancanti o non valide',
+        'duplicate-active-type-code': 'Sigle attive duplicate',
+        'invalid-type-description': 'Descrizioni mancanti o non valide',
+        'invalid-type-color': 'Colori non validi',
+        'invalid-type-archived': 'Stati archivio non validi',
+        'invalid-shifts-map': 'Mappa turni non valida',
+        'invalid-type-reference': 'Riferimenti typeId non validi',
+        'orphan-type-reference': 'Riferimenti typeId senza tipologia',
+        'ambiguous-type-reference': 'Riferimenti typeId ambigui'
+      };
+      anomalies.forEach(anomaly => categories.set(
+        anomaly.code,
+        (categories.get(anomaly.code) || 0) + 1
+      ));
+      const summary = [...categories]
+        .map(([category, count]) => `${categoryLabels[category] || category}: ${count}`)
+        .join('\n');
+      await dialog.warning({
+        title: 'Anomalie nelle tipologie',
+        message: `Sono state rilevate ${anomalies.length} anomalie nelle tipologie o nei riferimenti dei turni. I dati non sono stati modificati; lo storico resta consultabile.\n\n${summary}`
+      });
+    }
+  } catch (error) {
+    // Diagnostics are best-effort: they must never prevent access to loaded data.
+    console.warn('Diagnostica delle tipologie non completata:', error);
+  }
 
   createManualController(state, saveState, showCalendar);
   createEditController(state, saveState, showCalendar);

@@ -1,6 +1,7 @@
 import { formatDate, keyOf, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
+import { getUsableActiveTypes } from '../services/type-utils.js';
 
 export function createManualController(state, saveState, showCalendar) {
   let manualStart = null;
@@ -16,7 +17,7 @@ export function createManualController(state, saveState, showCalendar) {
   }
 
   function activeShiftTypes() {
-    return state.shiftTypes.filter(type => type.archived !== true);
+    return getUsableActiveTypes(state.shiftTypes);
   }
 
   function shiftsIncludingDraft() {
@@ -93,16 +94,21 @@ export function createManualController(state, saveState, showCalendar) {
     const entries = entriesForDate(manualEntries, key);
 
     entries.forEach((item, index) => {
-      const type = state.shiftTypes.find(shiftType => shiftType.id === item.typeId);
+      const type = state.shiftTypes.find(shiftType =>
+        shiftType !== null && typeof shiftType === 'object' && !Array.isArray(shiftType)
+        && shiftType.id === item.typeId
+      );
       if (!type) return;
 
       const row = document.createElement('div');
       row.className = 'manual-day-entry';
 
       const description = document.createElement('span');
+      const code = typeof type.code === 'string' && type.code.trim() ? type.code : item.typeId;
+      const typeDescription = typeof type.description === 'string' ? type.description : 'Descrizione non disponibile';
       description.textContent = item.kind === 'timed'
-        ? `${type.code} – ${type.description} (${item.startTime}-${item.endTime})`
-        : `${type.code} – ${type.description} (intera giornata)`;
+        ? `${code} – ${typeDescription} (${item.startTime}-${item.endTime})`
+        : `${code} – ${typeDescription} (intera giornata)`;
 
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -160,6 +166,14 @@ export function createManualController(state, saveState, showCalendar) {
 
   async function saveCurrentDay() {
     if (!manualSelected) return true;
+
+    if (!activeShiftTypes().some(type => type.id === manualSelected)) {
+      await dialog.warning({
+        title: 'Tipologia non disponibile',
+        message: 'La tipologia selezionata non è più valida o attiva. Scegline un’altra; i dati salvati non sono stati modificati.'
+      });
+      return false;
+    }
 
     const currentDate = new Date(
       manualStart.getFullYear(),
@@ -220,6 +234,17 @@ export function createManualController(state, saveState, showCalendar) {
   }
 
   async function completeManual() {
+    const activeTypeIds = new Set(activeShiftTypes().map(type => type.id));
+    for (const [date, pendingEntries] of Object.entries(manualEntries)) {
+      if (pendingEntries.some(entry => !activeTypeIds.has(entry.typeId))) {
+        await dialog.warning({
+          title: 'Tipologia non disponibile',
+          message: `Una tipologia della bozza per ${date} non è più valida o attiva. La bozza è stata conservata e non è stata salvata.`
+        });
+        return;
+      }
+    }
+
     const existingIds = new Set(Object.values(state.shifts)
       .flatMap(entries => Array.isArray(entries) ? entries : [])
       .map(entry => entry.id));

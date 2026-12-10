@@ -1,3 +1,5 @@
+import { copyTypeRecords } from './type-utils.js';
+
 export const STORAGE_KEY = 'gloriaCalendarData';
 export const DATABASE_NAME = 'turni-gloria';
 export const DATABASE_VERSION = 1;
@@ -276,7 +278,7 @@ export async function saveState(state) {
       error: new Error('Le copie legacy IndexedDB e LocalStorage sono discordanti. Nessun dato è stato sovrascritto.') };
   }
   const shifts = { ...state.shifts };
-  const shiftTypes = state.shiftTypes.map(type => ({ ...type }));
+  const shiftTypes = copyTypeRecords(state.shiftTypes);
   let legacy;
   try {
     legacy = readLegacyState();
