@@ -1,4 +1,5 @@
 import { createInitialState, loadState, saveState } from './services/storage.js';
+import { createOperationCoordinator } from './services/operation-coordinator.js';
 import { normalizeShifts } from './services/shift-utils.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
 import { dialog } from './components/dialog.js';
@@ -8,6 +9,30 @@ import { createEditController, createConfigController } from './components/edit-
 
 const state = createInitialState();
 const THEME_KEY = 'gloriaCalendarTheme';
+
+function setStateOperationBusy(busy) {
+  const app = document.querySelector('.app');
+  const status = document.getElementById('stateOperationStatus');
+  if (app) app.setAttribute('aria-busy', String(busy));
+  if (status) status.hidden = !busy;
+
+  const controls = document.querySelectorAll(
+    '#openManual, #openEdit, #openConfig, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input'
+  );
+
+  if (busy) {
+    setStateOperationBusy.disabledControls = [...controls].map(control => [control, control.disabled]);
+    setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
+    return;
+  }
+
+  setStateOperationBusy.disabledControls?.forEach(([control, wasDisabled]) => {
+    control.disabled = wasDisabled;
+  });
+  setStateOperationBusy.disabledControls = null;
+}
+
+const stateOperationCoordinator = createOperationCoordinator(setStateOperationBusy);
 
 function initializeTheme() {
   let savedTheme = null;
@@ -189,9 +214,9 @@ async function initializeApp() {
     console.warn('Diagnostica delle tipologie non completata:', error);
   }
 
-  createManualController(state, saveState, showCalendar);
-  createEditController(state, saveState, showCalendar);
-  createConfigController(state, saveState, showCalendar);
+  createManualController(state, saveState, showCalendar, stateOperationCoordinator);
+  createEditController(state, saveState, showCalendar, stateOperationCoordinator);
+  createConfigController(state, saveState, showCalendar, stateOperationCoordinator);
 
   document.getElementById('prev').addEventListener('click', () => changeMonth(state, -1));
   document.getElementById('next').addEventListener('click', () => changeMonth(state, 1));

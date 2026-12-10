@@ -9,6 +9,10 @@ const SHIFT_TYPES_STORE = 'tipologieTurno';
 const CURRENT_KEY = 'current';
 const META_KEY = '__turni_persistence_meta__';
 
+function validRevision(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
 const initialTypes = [
   { id: 'M2', code: 'M2', description: 'Mattina', color: '#f5d76e' },
   { id: 'M4', code: 'M4', description: 'Pomeriggio', color: '#8fc7f5' },
@@ -112,7 +116,7 @@ function writeDatabaseSnapshot(database, shifts, shiftTypes, revision, expectedR
     } else {
       const request = typesStore.get(META_KEY);
       request.onsuccess = () => {
-        const currentRevision = Number.isSafeInteger(request.result?.revision) ? request.result.revision : 0;
+        const currentRevision = validRevision(request.result?.revision);
         if (currentRevision > expectedRevision) {
           writeError = new Error('I dati IndexedDB sono stati aggiornati da un’altra sessione. Ricarica prima di salvare.');
           writeError.conflict = true;
@@ -146,7 +150,7 @@ function readLegacyState() {
       shifts: parsed.shifts && typeof parsed.shifts === 'object' && !Array.isArray(parsed.shifts)
         ? parsed.shifts
         : undefined,
-      revision: Number.isSafeInteger(parsed._revision) && parsed._revision >= 0 ? parsed._revision : 0,
+      revision: validRevision(parsed._revision),
       hasTypes: Array.isArray(parsed.shiftTypes),
       hasShifts: Boolean(parsed.shifts && typeof parsed.shifts === 'object' && !Array.isArray(parsed.shifts))
     };
@@ -198,7 +202,7 @@ export async function loadState(state) {
       throw new Error(`Lettura IndexedDB non riuscita: ${error.message}`);
     }
 
-    const dbRevision = Number.isSafeInteger(snapshot.metadata?.revision) ? snapshot.metadata.revision : 0;
+    const dbRevision = validRevision(snapshot.metadata?.revision);
 
     // A versioned LocalStorage snapshot newer than IndexedDB is a completed fallback save.
     if (legacy?.hasTypes && legacy.hasShifts && legacy.revision > dbRevision) {

@@ -82,6 +82,7 @@ globalThis.document = {
 document.activeElement = document.body;
 
 const { createManualController } = await import('../src/components/manual.js');
+const { createOperationCoordinator } = await import('../src/services/operation-coordinator.js');
 
 test('manual insertion excludes ambiguous ids and saves a valid unambiguous type', async () => {
   const validType = {
@@ -112,7 +113,7 @@ test('manual insertion excludes ambiguous ids and saves a valid unambiguous type
     saveCalls++;
     assert.deepEqual(currentState.shiftTypes, originalTypes);
     return { ok: true, backend: 'test' };
-  }, () => {});
+  }, () => {}, createOperationCoordinator());
 
   await element('openManual').click();
   await element('startManual').click();

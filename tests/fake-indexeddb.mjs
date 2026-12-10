@@ -38,6 +38,9 @@ class FakeObjectStore {
   put(value, key) {
     const request = new FakeRequest();
     this.transaction.enqueue(() => {
+      const failure = this.transaction.database.indexedDB.takePutFailure(this.name, key);
+      if (failure) throw failure;
+
       this.transaction.pendingWrites.push({
         storeName: this.name,
         key,
@@ -45,6 +48,10 @@ class FakeObjectStore {
       });
       request.result = key;
       request.onsuccess?.({ target: request });
+
+      if (this.transaction.database.indexedDB.shouldAbortAfterPut(this.name, key)) {
+        this.transaction.abort();
+      }
     }, request);
     return request;
   }
@@ -118,6 +125,7 @@ class FakeTransaction {
   abort() {
     if (this.aborted) return;
     this.aborted = true;
+    this.database.indexedDB.recordAbort(this, this.pendingWrites.length);
     queueMicrotask(() => this.onabort?.({ target: this }));
   }
 }
@@ -152,6 +160,38 @@ export class FakeIndexedDB {
   constructor() {
     this.databasesByName = new Map();
     this.nextCompletionGate = null;
+    this.putFailures = [];
+    this.abortAfterPuts = [];
+    this.lastAbort = null;
+  }
+
+  failNextPut({ storeName, key, error = new Error('Errore put simulato.') }) {
+    this.putFailures.push({ storeName, key, error });
+  }
+
+  abortAfterPut({ storeName, key }) {
+    this.abortAfterPuts.push({ storeName, key });
+  }
+
+  takePutFailure(storeName, key) {
+    const index = this.putFailures.findIndex(failure =>
+      failure.storeName === storeName && failure.key === key
+    );
+    if (index < 0) return null;
+    return this.putFailures.splice(index, 1)[0].error;
+  }
+
+  shouldAbortAfterPut(storeName, key) {
+    const index = this.abortAfterPuts.findIndex(rule =>
+      rule.storeName === storeName && rule.key === key
+    );
+    if (index < 0) return false;
+    this.abortAfterPuts.splice(index, 1);
+    return true;
+  }
+
+  recordAbort(transaction, stagedWriteCount) {
+    this.lastAbort = { transaction, stagedWriteCount };
   }
 
   open(name, version = 1) {

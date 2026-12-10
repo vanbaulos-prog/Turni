@@ -11,7 +11,7 @@ function copyTypeRecord(type) {
   return isTypeRecord(type) ? { ...type } : type;
 }
 
-export function createEditController(state, saveState, showCalendar) {
+export function createEditController(state, saveState, showCalendar, operationCoordinator) {
   let editDateKey = null;
   let editSelected = null;
   let editEntryId = null;
@@ -180,6 +180,7 @@ export function createEditController(state, saveState, showCalendar) {
   }
 
   document.getElementById('deleteSelectedShift').addEventListener('click', async () => {
+    const operation = await operationCoordinator.run(async () => {
     const selected = await getSelectedEntryForDeletion();
     if (!selected) return;
 
@@ -236,9 +237,14 @@ export function createEditController(state, saveState, showCalendar) {
     }
     await dialog.success({ title: 'Turno eliminato', message: 'Il turno selezionato è stato eliminato correttamente.' });
     showCalendar();
+    });
+    if (!operation.started) {
+      await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+    }
   });
 
   document.getElementById('saveEdit').addEventListener('click', async () => {
+    const operation = await operationCoordinator.run(async () => {
     if (!editSelected) {
       await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona il nuovo turno.' });
       return;
@@ -317,12 +323,16 @@ export function createEditController(state, saveState, showCalendar) {
 
     hideSections();
     document.getElementById('editDone').style.display = 'block';
+    });
+    if (!operation.started) {
+      await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+    }
   });
 
   document.getElementById('returnAfterEdit').addEventListener('click', showCalendar);
 }
 
-export function createConfigController(state, saveState, showCalendar) {
+export function createConfigController(state, saveState, showCalendar, operationCoordinator) {
   let editingTypeId = null;
 
   function resetForm() {
@@ -358,6 +368,7 @@ export function createConfigController(state, saveState, showCalendar) {
   }
 
   async function persistTypes(nextTypes, { errorTitle, successTitle, successMessage, operation = 'Modifica' }) {
+    const coordinated = await operationCoordinator.run(async () => {
     const previousTypes = state.shiftTypes;
     state.shiftTypes = nextTypes;
 
@@ -386,6 +397,12 @@ export function createConfigController(state, saveState, showCalendar) {
     resetForm();
     if (successMessage) await dialog.success({ title: successTitle, message: successMessage });
     return true;
+    });
+    if (!coordinated.started) {
+      await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+      return false;
+    }
+    return coordinated.result;
   }
 
   function appendTypeGroup(container, title, types, archived) {

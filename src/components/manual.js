@@ -3,7 +3,7 @@ import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { getUsableActiveTypes } from '../services/type-utils.js';
 
-export function createManualController(state, saveState, showCalendar) {
+export function createManualController(state, saveState, showCalendar, operationCoordinator) {
   let manualStart = null;
   let manualIndex = 0;
   let manualEntries = {};
@@ -234,6 +234,7 @@ export function createManualController(state, saveState, showCalendar) {
   }
 
   async function completeManual() {
+    const operation = await operationCoordinator.run(async () => {
     const activeTypeIds = new Set(activeShiftTypes().map(type => type.id));
     for (const [date, pendingEntries] of Object.entries(manualEntries)) {
       if (pendingEntries.some(entry => !activeTypeIds.has(entry.typeId))) {
@@ -309,6 +310,11 @@ export function createManualController(state, saveState, showCalendar) {
 
     hideSections();
     document.getElementById('manualFinish').style.display = 'block';
+    });
+
+    if (!operation.started) {
+      await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+    }
   }
 
   function open() {
