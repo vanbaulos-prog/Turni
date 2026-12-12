@@ -3,7 +3,7 @@ import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { getUsableActiveTypes } from '../services/type-utils.js';
 
-export function createManualController(state, saveState, showCalendar, operationCoordinator) {
+export function createManualController(state, saveState, showCalendar, operationCoordinator, recoverConflict) {
   let manualStart = null;
   let manualIndex = 0;
   let manualEntries = {};
@@ -98,17 +98,18 @@ export function createManualController(state, saveState, showCalendar, operation
         shiftType !== null && typeof shiftType === 'object' && !Array.isArray(shiftType)
         && shiftType.id === item.typeId
       );
-      if (!type) return;
-
       const row = document.createElement('div');
       row.className = 'manual-day-entry';
 
       const description = document.createElement('span');
-      const code = typeof type.code === 'string' && type.code.trim() ? type.code : item.typeId;
-      const typeDescription = typeof type.description === 'string' ? type.description : 'Descrizione non disponibile';
+      const code = typeof type?.code === 'string' && type.code.trim() ? type.code : item.typeId;
+      const typeDescription = typeof type?.description === 'string'
+        ? type.description
+        : 'Tipologia non disponibile';
       description.textContent = item.kind === 'timed'
         ? `${code} – ${typeDescription} (${item.startTime}-${item.endTime})`
         : `${code} – ${typeDescription} (intera giornata)`;
+      if (type?.archived === true) description.textContent += ' · Tipologia archiviata';
 
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -229,6 +230,8 @@ export function createManualController(state, saveState, showCalendar, operation
       }];
     }
 
+    manualSelected = null;
+    showChoices(null);
     renderDayEntries(key);
     return true;
   }
@@ -240,7 +243,7 @@ export function createManualController(state, saveState, showCalendar, operation
       if (pendingEntries.some(entry => !activeTypeIds.has(entry.typeId))) {
         await dialog.warning({
           title: 'Tipologia non disponibile',
-          message: `Una tipologia della bozza per ${date} non è più valida o attiva. La bozza è stata conservata e non è stata salvata.`
+          message: `Una tipologia della bozza per ${date} non è più valida o attiva. Rimuovi la voce e aggiungila di nuovo con una tipologia disponibile. La bozza non è stata salvata.`
         });
         return;
       }
@@ -292,11 +295,14 @@ export function createManualController(state, saveState, showCalendar, operation
 
     if (!result?.ok) {
       state.shifts = previousShifts;
+      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+        return { recoverConflict: true };
+      }
       await dialog.error({
         title: 'Salvataggio non riuscito',
         message: `Turni non salvati: ${result?.error?.message || 'esito del salvataggio non valido.'}`
       });
-      return;
+      return { recoverConflict: false };
     }
     if (result.warning) await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
 
@@ -310,10 +316,46 @@ export function createManualController(state, saveState, showCalendar, operation
 
     hideSections();
     document.getElementById('manualFinish').style.display = 'block';
+    return { recoverConflict: false };
     });
 
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+      return;
+    }
+
+    if (operation.result?.recoverConflict) {
+      let reloaded = false;
+      if (typeof recoverConflict === 'function') {
+        reloaded = await recoverConflict();
+      } else {
+        await dialog.error({
+          title: 'Il calendario è stato aggiornato',
+          message: 'I turni inseriti non sono stati salvati. La bozza è ancora disponibile, ma il calendario deve essere ricaricato prima di poter salvare.'
+        });
+      }
+
+      const selectionUnavailable = reloaded && manualSelected
+        && !activeShiftTypes().some(type => type.id === manualSelected);
+      if (reloaded) {
+        if (selectionUnavailable) manualSelected = null;
+        showChoices(manualSelected);
+      }
+
+      if (manualStart) {
+        const currentDate = new Date(
+          manualStart.getFullYear(),
+          manualStart.getMonth(),
+          manualStart.getDate() + manualIndex
+        );
+        renderDayEntries(keyOf(currentDate));
+      }
+      if (selectionUnavailable) {
+        await dialog.warning({
+          title: 'Tipologia non disponibile',
+          message: 'La tipologia selezionata non è più disponibile. Scegline un’altra per questo turno. I campi compilati sono ancora disponibili.'
+        });
+      }
     }
   }
 
@@ -382,8 +424,6 @@ export function createManualController(state, saveState, showCalendar, operation
     }
 
     if (await saveCurrentDay()) {
-      manualSelected = null;
-      showChoices(null);
       await dialog.success({ title: 'Turno aggiunto', message: 'Turno aggiunto a questo giorno.' });
     }
   });

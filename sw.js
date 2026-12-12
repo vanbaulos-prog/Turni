@@ -1,57 +1,67 @@
-const CACHE_NAME = 'turni-gloria-v9';
+const CACHE_NAME = 'turni-gloria-v13';
+const APP_SCOPE = new URL(self.registration.scope);
+const APP_DOCUMENT = new URL('./index.html', APP_SCOPE);
 
 const APP_SHELL = [
-  './',
   './index.html',
   './manifest.webmanifest',
   './icons/icon.svg',
   './styles/base.css',
   './styles/calendar.css',
+  './styles/dialog.css',
   './styles/panels.css',
   './src/app.js',
-  './src/services/storage.js',
-  './src/services/date-utils.js',
   './src/components/calendar.js',
+  './src/components/dialog.js',
+  './src/components/edit-config.js',
   './src/components/manual.js',
-  './src/components/edit-config.js'
-];
+  './src/services/active-calendar.js',
+  './src/services/date-utils.js',
+  './src/services/operation-coordinator.js',
+  './src/services/shift-utils.js',
+  './src/services/storage.js',
+  './src/services/type-diagnostics.js',
+  './src/services/type-utils.js'
+].map(path => new URL(path, APP_SCOPE));
 
-self.addEventListener('message', event => {
-  if (event.data === 'SKIP_WAITING') self.skipWaiting();
-});
+const APP_RESOURCES = new Map(APP_SHELL.map(url => [url.pathname, url.href]));
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME).then(cache =>
+      cache.addAll(APP_SHELL.map(url => new Request(url.href, { cache: 'reload' })))
+    )
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    Promise.all([
-      caches.keys().then(names => Promise.all(
-        names.filter(name => name !== CACHE_NAME).map(name => caches.delete(name))
-      )),
-      self.clients.claim()
-    ])
+    caches.keys().then(names => Promise.all(
+      names.filter(name => /^turni-gloria-v\d+$/.test(name) && name !== CACHE_NAME)
+        .map(name => caches.delete(name))
+    ))
   );
 });
 
 self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET') return;
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+  if (url.origin !== APP_SCOPE.origin) return;
+
+  let cacheKey;
+  if (request.mode === 'navigate') {
+    if (url.pathname !== APP_SCOPE.pathname && url.pathname !== APP_DOCUMENT.pathname) return;
+    cacheKey = APP_DOCUMENT.href;
+  } else {
+    cacheKey = APP_RESOURCES.get(url.pathname);
+    if (!cacheKey || cacheKey === APP_DOCUMENT.href) return;
+  }
 
   event.respondWith(
-    fetch(event.request).then(response => {
-      if (response.ok) {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
-      }
-      return response;
-    }).catch(() =>
-      caches.match(event.request).then(cached =>
-        cached || caches.match('./index.html')
-      )
-    )
+    caches.open(CACHE_NAME)
+      .then(cache => cache.match(cacheKey))
+      .then(cached => cached || fetch(request))
   );
 });

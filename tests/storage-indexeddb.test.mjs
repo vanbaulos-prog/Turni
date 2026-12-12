@@ -101,6 +101,8 @@ test('opening a new database creates required stores and loads initial state', a
     assert.equal(result.revision, 1);
     assert.ok(fixture.indexedDB.databasesByName.get(DATABASE_NAME).objectStoreNames.contains(SHIFTS_STORE));
     assert.ok(fixture.indexedDB.databasesByName.get(DATABASE_NAME).objectStoreNames.contains(SHIFT_TYPES_STORE));
+    assert.ok(fixture.indexedDB.databasesByName.get(DATABASE_NAME).objectStoreNames.contains('calendars'));
+    assert.equal(fixture.indexedDB.databasesByName.get(DATABASE_NAME).version, 2);
     assert.deepEqual(fixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, CURRENT_KEY), state.shifts);
     assert.deepEqual(fixture.indexedDB.read(DATABASE_NAME, SHIFT_TYPES_STORE, CURRENT_KEY), state.shiftTypes);
     assert.deepEqual(fixture.indexedDB.read(DATABASE_NAME, SHIFT_TYPES_STORE, META_KEY), { revision: 1 });

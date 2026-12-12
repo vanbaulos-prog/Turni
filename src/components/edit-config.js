@@ -1,7 +1,7 @@
 import { formatDate, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
-import { findActiveTypeCodeDuplicate, isUsableTypeRecord, isValidTypeColor } from '../services/type-utils.js';
+import { findActiveTypeCodeDuplicate, getUsableActiveTypes, isUsableTypeRecord, isValidTypeColor } from '../services/type-utils.js';
 
 function isTypeRecord(type) {
   return type !== null && typeof type === 'object' && !Array.isArray(type);
@@ -11,7 +11,7 @@ function copyTypeRecord(type) {
   return isTypeRecord(type) ? { ...type } : type;
 }
 
-export function createEditController(state, saveState, showCalendar, operationCoordinator) {
+export function createEditController(state, saveState, showCalendar, operationCoordinator, recoverConflict) {
   let editDateKey = null;
   let editSelected = null;
   let editEntryId = null;
@@ -72,6 +72,103 @@ export function createEditController(state, saveState, showCalendar, operationCo
       title: 'Conflitto tra turni',
       message: `Il nuovo intervallo si sovrappone a un altro turno${dates.length ? ` nelle giornate ${dates.join(', ')}` : ''}. Nessun dato è stato modificato.`
     });
+  }
+
+  function describeEntry(entry) {
+    const type = state.shiftTypes.find(item => isTypeRecord(item) && item.id === entry?.typeId);
+    const typeLabel = type
+      ? `${typeof type.code === 'string' ? type.code : entry.typeId} – ${typeof type.description === 'string' ? type.description : 'descrizione non disponibile'}`
+      : String(entry?.typeId ?? 'tipologia non disponibile');
+    return entry?.kind === 'timed'
+      ? `${typeLabel}, ${entry.startTime}–${entry.endTime}${entry.endDate ? ` (termina il ${formatDate(entry.endDate)})` : ''}`
+      : `${typeLabel}, intera giornata`;
+  }
+
+  function getEntriesById(id) {
+    const matches = [];
+    for (const [date, entries] of Object.entries(state.shifts)) {
+      if (!Array.isArray(entries)) continue;
+      entries.forEach((entry, index) => {
+        if (entry?.id === id) matches.push({ date, entries, entry, index });
+      });
+    }
+    return matches;
+  }
+
+  function refreshSelectedShiftView() {
+    const entries = Array.isArray(state.shifts[editDateKey]) ? state.shifts[editDateKey] : [];
+    renderShiftEntries(entries);
+    showChoices();
+    const matches = getEntriesById(editEntryId);
+    if (matches.length !== 1 || matches[0].date !== editDateKey) {
+      document.getElementById('currentShift').textContent = matches.length === 0
+        ? 'Il turno selezionato non è più presente nel calendario aggiornato.'
+        : 'Il turno selezionato non è identificabile in modo univoco nel calendario aggiornato.';
+      return matches.length === 0 ? null : undefined;
+    }
+    document.getElementById('currentShift').textContent = `Turno attuale: ${describeEntry(matches[0].entry)}`;
+    return matches[0].entry;
+  }
+
+  async function recoverEditConflict(context) {
+    if (typeof recoverConflict !== 'function') {
+      await dialog.error({
+        title: 'Il calendario è stato aggiornato',
+        message: 'La modifica non è stata salvata. I valori proposti restano nel pannello, ma occorre ricaricare il calendario prima di continuare.'
+      });
+      return false;
+    }
+    return recoverConflict(context);
+  }
+
+  async function reconcileEditAfterReload(originalEntry, proposal) {
+    if (!await recoverEditConflict({ operation: 'edit' })) return;
+    const latestEntry = refreshSelectedShiftView();
+    if (latestEntry === null) {
+      await dialog.warning({
+        title: 'Turno non più presente',
+        message: 'Il turno è stato eliminato o non è più identificabile dopo il riallineamento. I valori proposti restano nel pannello, ma non possono ricreare il turno.'
+      });
+      return;
+    }
+    if (latestEntry === undefined) {
+      await dialog.warning({
+        title: 'Turno non identificabile',
+        message: 'L’ID del turno non è univoco dopo il riallineamento. I valori proposti restano nel pannello, ma non è possibile salvarli in sicurezza.'
+      });
+      return;
+    }
+    if (JSON.stringify(latestEntry) !== JSON.stringify(originalEntry)) {
+      await dialog.warning({
+        title: 'Turno aggiornato in un’altra sessione',
+        message: `Valori ora salvati: ${describeEntry(latestEntry)}. Valori proposti da te: ${describeEntry(proposal)}. La tua proposta resta nei campi; confronta i valori e salva di nuovo soltanto con una nuova azione esplicita.`
+      });
+    }
+  }
+
+  async function reconcileDeleteAfterReload(originalEntry) {
+    if (!await recoverEditConflict({ operation: 'delete' })) return;
+    const latestEntry = refreshSelectedShiftView();
+    if (latestEntry === null) {
+      await dialog.info({
+        title: 'Turno già eliminato',
+        message: 'Il turno che intendevi eliminare non è più presente. Non è stata eseguita un’altra scrittura.'
+      });
+      return;
+    }
+    if (latestEntry === undefined) {
+      await dialog.warning({
+        title: 'Turno non identificabile',
+        message: 'L’ID del turno non è univoco dopo il riallineamento. Nessuna eliminazione è stata eseguita.'
+      });
+      return;
+    }
+    if (JSON.stringify(latestEntry) !== JSON.stringify(originalEntry)) {
+      await dialog.warning({
+        title: 'Turno aggiornato in un’altra sessione',
+        message: `Il turno è ora: ${describeEntry(latestEntry)}. Nessuna eliminazione è stata eseguita dopo il riallineamento. Verifica questi dati e avvia una nuova eliminazione con conferma.`
+      });
+    }
   }
 
   function hideSections() {
@@ -198,9 +295,8 @@ export function createEditController(state, saveState, showCalendar, operationCo
     const current = await getSelectedEntryForDeletion();
     if (!current) return;
 
-    const originalShifts = state.shifts;
-    const hadDate = Object.prototype.hasOwnProperty.call(originalShifts, editDateKey);
-    const originalEntries = current.entries;
+    const originalShifts = { ...state.shifts };
+    const selectedSnapshot = { ...current.entry };
     const nextEntries = [...current.entries];
     nextEntries.splice(current.index, 1);
 
@@ -211,15 +307,16 @@ export function createEditController(state, saveState, showCalendar, operationCo
     try {
       result = await saveState(state);
     } catch (error) {
-      if (hadDate) state.shifts[editDateKey] = originalEntries;
-      else delete state.shifts[editDateKey];
+      state.shifts = originalShifts;
       await dialog.error({ title: 'Eliminazione non salvata', message: `Il turno non è stato eliminato: ${error?.message || String(error)}` });
       return;
     }
 
     if (!result?.ok) {
-      if (hadDate) state.shifts[editDateKey] = originalEntries;
-      else delete state.shifts[editDateKey];
+      state.shifts = originalShifts;
+      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+        return { recoverConflict: true, selectedSnapshot };
+      }
       await dialog.error({
         title: 'Eliminazione non salvata',
         message: `Il turno non è stato eliminato: ${result?.error?.message || 'esito del salvataggio non valido.'}`
@@ -237,9 +334,14 @@ export function createEditController(state, saveState, showCalendar, operationCo
     }
     await dialog.success({ title: 'Turno eliminato', message: 'Il turno selezionato è stato eliminato correttamente.' });
     showCalendar();
+    return { recoverConflict: false };
     });
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+      return;
+    }
+    if (operation.result?.recoverConflict) {
+      await reconcileDeleteAfterReload(operation.result.selectedSnapshot);
     }
   });
 
@@ -275,6 +377,20 @@ export function createEditController(state, saveState, showCalendar, operationCo
       return;
     }
 
+    const candidateType = state.shiftTypes.find(type => isTypeRecord(type) && type.id === editSelected);
+    const isActiveUsableType = getUsableActiveTypes(state.shiftTypes).some(type => type.id === editSelected);
+    const isUnchangedArchivedType = selectedEntry.typeId === editSelected
+      && isUsableTypeRecord(candidateType)
+      && candidateType.archived === true
+      && state.shiftTypes.filter(type => isTypeRecord(type) && type.id === editSelected).length === 1;
+    if (!isActiveUsableType && !isUnchangedArchivedType) {
+      await dialog.warning({
+        title: 'Tipologia non disponibile',
+        message: 'La tipologia proposta non è più attiva o non è identificabile in modo univoco. Scegline una disponibile; nessun dato è stato modificato.'
+      });
+      return;
+    }
+
     const candidate = { ...selectedEntry, typeId: editSelected };
     if (candidate.kind === 'timed') {
       candidate.startTime = document.getElementById('editStartTime').value;
@@ -299,18 +415,23 @@ export function createEditController(state, saveState, showCalendar, operationCo
       return;
     }
 
-    const originalEntries = currentShift;
+    const originalShifts = { ...state.shifts };
+    const originalEntry = { ...selectedEntry };
+    const proposal = { ...candidate };
     state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex ? candidate : entry);
     let result;
     try {
       result = await saveState(state);
     } catch (error) {
-      state.shifts[editDateKey] = currentShift;
-      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${error.message}` });
+      state.shifts = originalShifts;
+      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${error?.message || String(error)}` });
       return;
     }
     if (!result?.ok) {
-      state.shifts[editDateKey] = originalEntries;
+      state.shifts = originalShifts;
+      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+        return { recoverConflict: true, originalEntry, proposal };
+      }
       await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}` });
       return;
     }
@@ -323,17 +444,117 @@ export function createEditController(state, saveState, showCalendar, operationCo
 
     hideSections();
     document.getElementById('editDone').style.display = 'block';
+    return { recoverConflict: false };
     });
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+      return;
+    }
+    if (operation.result?.recoverConflict) {
+      await reconcileEditAfterReload(operation.result.originalEntry, operation.result.proposal);
     }
   });
 
   document.getElementById('returnAfterEdit').addEventListener('click', showCalendar);
 }
 
-export function createConfigController(state, saveState, showCalendar, operationCoordinator) {
+export function createConfigController(state, saveState, showCalendar, operationCoordinator, recoverConflict) {
   let editingTypeId = null;
+  let pendingTypeIntent = null;
+  let retryingPendingTypeIntent = false;
+
+  function operationLabel(kind) {
+    return ({ archive: 'archiviazione', reactivate: 'riattivazione', delete: 'eliminazione' })[kind] || 'modifica';
+  }
+
+  function warnPendingTypeIntent() {
+    return dialog.warning({
+      title: 'Operazione sulle tipologie in sospeso',
+      message: 'Prima di iniziare un’altra operazione, riprova quella in sospeso oppure annullala esplicitamente.'
+    });
+  }
+
+  function renderPendingTypeIntent(container) {
+    if (!pendingTypeIntent) return;
+
+    const notice = document.createElement('div');
+    notice.className = 'empty-message';
+    notice.setAttribute('role', 'status');
+    notice.setAttribute('aria-live', 'polite');
+    const description = document.createElement('p');
+    description.textContent = `Operazione non salvata: ${operationLabel(pendingTypeIntent.kind)} della tipologia ${pendingTypeIntent.type.code}${pendingTypeIntent.type.description ? ` — ${pendingTypeIntent.type.description}` : ''}. Verifica i dati aggiornati; l’operazione non verrà applicata senza una nuova azione.`;
+    notice.appendChild(description);
+
+    const retryButton = document.createElement('button');
+    retryButton.type = 'button';
+    retryButton.className = 'secondary-btn';
+    retryButton.textContent = 'Riprova operazione';
+    retryButton.addEventListener('click', retryPendingTypeOperation);
+    notice.appendChild(retryButton);
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.className = 'outline-btn';
+    cancelButton.textContent = 'Annulla operazione';
+    cancelButton.addEventListener('click', cancelPendingTypeOperation);
+    notice.appendChild(cancelButton);
+    container.appendChild(notice);
+  }
+
+  async function cancelPendingTypeOperation() {
+    if (!pendingTypeIntent) return;
+    pendingTypeIntent = null;
+    renderList();
+  }
+
+  async function validatePendingTypeOperation(intent) {
+    const matches = state.shiftTypes.filter(type => isTypeRecord(type) && type.id === intent.typeId);
+    const type = matches.length === 1 ? matches[0] : null;
+    let message = '';
+
+    if (!type) {
+      message = 'La tipologia interessata non esiste più o il suo ID non è univoco. L’operazione non può essere riproposta; puoi annullarla.';
+    } else if (intent.kind === 'archive') {
+      if (!isUsableTypeRecord(type) || type.archived === true) {
+        message = 'La tipologia non è più attiva e non può essere archiviata di nuovo.';
+      } else if (!isUsed(type.id)) {
+        message = 'La tipologia non risulta più utilizzata: l’archiviazione non è più disponibile. Puoi annullare questa intenzione.';
+      }
+    } else if (intent.kind === 'reactivate') {
+      if (!isUsableTypeRecord(type) || type.archived !== true) {
+        message = 'La tipologia non è più archiviata e non può essere riattivata.';
+      } else if (findActiveTypeCodeDuplicate(state.shiftTypes, type.code, type.id)) {
+        message = `La sigla "${type.code}" è già utilizzata da una tipologia attiva. Correggi la situazione oppure annulla l’operazione pendente.`;
+      }
+    } else if (intent.kind === 'delete') {
+      if (!isUsableTypeRecord(type) || type.archived === true) {
+        message = 'La tipologia non è più attiva e non può essere eliminata definitivamente.';
+      } else if (isUsed(type.id)) {
+        message = `La tipologia "${type.code}" è stata utilizzata e non può essere eliminata definitivamente. Puoi archiviarla oppure annullare l’operazione pendente.`;
+      }
+    }
+
+    if (message) {
+      await dialog.warning({ title: 'Operazione non più disponibile', message });
+      return false;
+    }
+    return true;
+  }
+
+  async function retryPendingTypeOperation() {
+    if (!pendingTypeIntent || retryingPendingTypeIntent) return;
+    const intent = pendingTypeIntent;
+    if (!await validatePendingTypeOperation(intent)) return;
+
+    retryingPendingTypeIntent = true;
+    try {
+      if (intent.kind === 'archive') await archiveType(intent.typeId);
+      else if (intent.kind === 'reactivate') await reactivateType(intent.typeId);
+      else if (intent.kind === 'delete') await deleteUnusedType(intent.typeId);
+    } finally {
+      retryingPendingTypeIntent = false;
+    }
+  }
 
   function resetForm() {
     editingTypeId = null;
@@ -367,7 +588,66 @@ export function createConfigController(state, saveState, showCalendar, operation
     return id;
   }
 
-  async function persistTypes(nextTypes, { errorTitle, successTitle, successMessage, operation = 'Modifica' }) {
+  function describeType(type) {
+    if (!type) return 'tipologia non disponibile';
+    return `sigla ${type.code}, descrizione ${type.description}, colore ${type.color}${type.archived === true ? ', archiviata' : ', attiva'}`;
+  }
+
+  async function explainTypeIntentAfterReload(intent) {
+    if (!intent) return;
+    const type = intent.typeId ? getType(intent.typeId) : null;
+    let message = '';
+
+    if (intent.kind === 'create') {
+      const duplicate = findActiveTypeCodeDuplicate(state.shiftTypes, intent.proposed.code);
+      if (duplicate) {
+        message = `La sigla "${intent.proposed.code}" è stata aggiunta o resa attiva da un'altra sessione. I valori del modulo sono conservati, ma questa creazione non è più valida; scegli una sigla disponibile.`;
+      }
+    } else if (intent.kind === 'edit' || intent.kind === 'version') {
+      if (!type) {
+        message = 'La tipologia che stavi modificando non è più presente. I valori inseriti sono conservati nel modulo; scegli una tipologia disponibile oppure annulla.';
+      } else if (type.archived === true) {
+        message = `La tipologia è stata archiviata da un'altra sessione (${describeType(type)}). La modifica non è stata applicata; puoi annullare o scegliere una tipologia attiva.`;
+      } else {
+        const duplicate = findActiveTypeCodeDuplicate(state.shiftTypes, intent.proposed.code, intent.typeId);
+        if (duplicate) {
+          message = `La sigla "${intent.proposed.code}" è diventata non disponibile. I valori restano nel modulo; correggi la sigla prima di salvare.`;
+        } else if (JSON.stringify(type) !== JSON.stringify(intent.beforeType)) {
+          message = `La tipologia è stata modificata da un'altra sessione. Dati aggiornati: ${describeType(type)}. Valori proposti: sigla ${intent.proposed.code}, descrizione ${intent.proposed.description}, colore ${intent.proposed.color}. La proposta resta nel modulo e richiede un nuovo salvataggio esplicito.`;
+        } else if (intent.kind === 'version' && !isUsed(intent.typeId)) {
+          message = 'La tipologia non risulta più utilizzata. Nessuna nuova versione è stata creata; verifica i dati e salva di nuovo esplicitamente se vuoi applicare la modifica.';
+        }
+      }
+    } else if (intent.kind === 'archive') {
+      if (!type) message = "La tipologia da archiviare è stata eliminata da un'altra sessione. Non è stata eseguita alcuna archiviazione.";
+      else if (type.archived === true) message = "La tipologia è già stata archiviata da un'altra sessione. Non è stata eseguita un'altra operazione.";
+    } else if (intent.kind === 'reactivate') {
+      if (!type) message = 'La tipologia da riattivare non è più presente. Non è stata eseguita alcuna modifica.';
+      else if (type.archived !== true) message = "La tipologia è già stata riattivata da un'altra sessione. Non è stata eseguita un'altra operazione.";
+      else if (findActiveTypeCodeDuplicate(state.shiftTypes, type.code, type.id)) {
+        message = `La sigla "${type.code}" è ora usata da un'altra tipologia attiva. La riattivazione non è più valida.`;
+      }
+    } else if (intent.kind === 'delete') {
+      if (!type) message = "La tipologia è già stata eliminata da un'altra sessione. Non è stata eseguita un'altra scrittura.";
+      else if (isUsed(intent.typeId)) {
+        message = `La tipologia "${type.code}" è stata utilizzata nel frattempo e non può più essere eliminata definitivamente. Puoi archiviarla per conservarla nello storico.`;
+      } else if (type.archived === true) {
+        message = "La tipologia è stata archiviata da un'altra sessione e non può essere eliminata definitivamente.";
+      }
+    }
+
+    if (message) {
+      await dialog.warning({ title: 'Operazione sulle tipologie da verificare', message });
+    }
+  }
+
+  async function persistTypes(nextTypes, {
+    errorTitle,
+    successTitle,
+    successMessage,
+    operation = 'Modifica',
+    intent
+  }) {
     const coordinated = await operationCoordinator.run(async () => {
     const previousTypes = state.shiftTypes;
     state.shiftTypes = nextTypes;
@@ -383,6 +663,21 @@ export function createConfigController(state, saveState, showCalendar, operation
 
     if (!result?.ok) {
       state.shiftTypes = previousTypes;
+      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+        if (intent && ['archive', 'reactivate', 'delete'].includes(intent.kind)) {
+          const describedType = intent.beforeType || getType(intent.typeId);
+          pendingTypeIntent = {
+            kind: intent.kind,
+            typeId: intent.typeId,
+            type: {
+              code: typeof describedType?.code === 'string' ? describedType.code : intent.typeId,
+              description: typeof describedType?.description === 'string' ? describedType.description : '',
+              color: typeof describedType?.color === 'string' ? describedType.color : ''
+            }
+          };
+        }
+        return { recoverConflict: true, intent };
+      }
       await dialog.error({
         title: errorTitle,
         message: `${operation} non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}`
@@ -393,6 +688,9 @@ export function createConfigController(state, saveState, showCalendar, operation
     if (result.warning) {
       await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
     }
+    if (pendingTypeIntent && intent?.typeId === pendingTypeIntent.typeId && intent?.kind === pendingTypeIntent.kind) {
+      pendingTypeIntent = null;
+    }
     renderList();
     resetForm();
     if (successMessage) await dialog.success({ title: successTitle, message: successMessage });
@@ -400,6 +698,23 @@ export function createConfigController(state, saveState, showCalendar, operation
     });
     if (!coordinated.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+      return false;
+    }
+    if (coordinated.result?.recoverConflict) {
+      renderList();
+      let reloaded = false;
+      if (typeof recoverConflict === 'function') {
+        reloaded = await recoverConflict({ operation: 'types', intent: coordinated.result.intent?.kind });
+      } else {
+        await dialog.error({
+          title: 'Il calendario è stato aggiornato',
+          message: 'La modifica alle tipologie non è stata salvata. I valori del modulo restano disponibili, ma il calendario deve essere ricaricato prima di continuare.'
+        });
+      }
+      if (reloaded) {
+        renderList();
+        await explainTypeIntentAfterReload(coordinated.result.intent);
+      }
       return false;
     }
     return coordinated.result;
@@ -486,13 +801,18 @@ export function createConfigController(state, saveState, showCalendar, operation
   function renderList() {
     const container = document.getElementById('configList');
     container.innerHTML = '';
+    renderPendingTypeIntent(container);
     const activeTypes = state.shiftTypes.filter(type => !isTypeRecord(type) || type.archived !== true);
     const archivedTypes = state.shiftTypes.filter(type => isTypeRecord(type) && type.archived === true);
     appendTypeGroup(container, 'Tipologie attive', activeTypes, false);
     appendTypeGroup(container, 'Tipologie archiviate', archivedTypes, true);
   }
 
-  function editType(id) {
+  async function editType(id) {
+    if (pendingTypeIntent && !retryingPendingTypeIntent) {
+      await warnPendingTypeIntent();
+      return;
+    }
     const type = getType(id);
     if (!isUsableTypeRecord(type) || !hasUniqueTypeId(id) || type.archived === true) return;
 
@@ -506,6 +826,10 @@ export function createConfigController(state, saveState, showCalendar, operation
   }
 
   async function archiveType(id) {
+    if (pendingTypeIntent && !retryingPendingTypeIntent) {
+      await warnPendingTypeIntent();
+      return;
+    }
     const type = getType(id);
     if (!isUsableTypeRecord(type) || !hasUniqueTypeId(id) || type.archived === true) return;
 
@@ -523,7 +847,8 @@ export function createConfigController(state, saveState, showCalendar, operation
     await persistTypes(nextTypes, {
       errorTitle: 'Archiviazione non riuscita',
       successTitle: 'Tipologia archiviata',
-      successMessage: `La tipologia "${type.code}" è stata archiviata. I turni storici sono rimasti invariati.`
+      successMessage: `La tipologia "${type.code}" è stata archiviata. I turni storici sono rimasti invariati.`,
+      intent: { kind: 'archive', typeId: id, beforeType: { ...type } }
     });
   }
 
@@ -548,6 +873,10 @@ export function createConfigController(state, saveState, showCalendar, operation
   }
 
   async function deleteUnusedType(id) {
+    if (pendingTypeIntent && !retryingPendingTypeIntent) {
+      await warnPendingTypeIntent();
+      return;
+    }
     const type = await getUnusedActiveType(id);
     if (!type) return;
 
@@ -568,11 +897,16 @@ export function createConfigController(state, saveState, showCalendar, operation
       operation: 'Eliminazione',
       errorTitle: 'Eliminazione non salvata',
       successTitle: 'Tipologia eliminata',
-      successMessage: `La tipologia "${currentType.code}" è stata eliminata definitivamente.`
+      successMessage: `La tipologia "${currentType.code}" è stata eliminata definitivamente.`,
+      intent: { kind: 'delete', typeId: id, beforeType: { ...currentType } }
     });
   }
 
   async function reactivateType(id) {
+    if (pendingTypeIntent && !retryingPendingTypeIntent) {
+      await warnPendingTypeIntent();
+      return;
+    }
     const type = getType(id);
     if (!isUsableTypeRecord(type) || !hasUniqueTypeId(id) || type.archived !== true) return;
 
@@ -592,7 +926,8 @@ export function createConfigController(state, saveState, showCalendar, operation
     await persistTypes(nextTypes, {
       errorTitle: 'Riattivazione non riuscita',
       successTitle: 'Tipologia riattivata',
-      successMessage: `La tipologia "${type.code}" è di nuovo disponibile per i nuovi inserimenti.`
+      successMessage: `La tipologia "${type.code}" è di nuovo disponibile per i nuovi inserimenti.`,
+      intent: { kind: 'reactivate', typeId: id, beforeType: { ...type } }
     });
   }
 
@@ -606,6 +941,10 @@ export function createConfigController(state, saveState, showCalendar, operation
   document.getElementById('cancelConfig').addEventListener('click', showCalendar);
 
   document.getElementById('saveType').addEventListener('click', async () => {
+    if (pendingTypeIntent) {
+      await warnPendingTypeIntent();
+      return;
+    }
     const code = document.getElementById('typeCode').value.trim();
     const description = document.getElementById('typeDescription').value.trim();
     const color = document.getElementById('typeColor').value;
@@ -630,6 +969,7 @@ export function createConfigController(state, saveState, showCalendar, operation
     }
 
     let nextTypes;
+    let intent;
     let successTitle = 'Tipologia salvata';
     let successMessage = 'Tipologia di turno salvata correttamente.';
     if (editingTypeId) {
@@ -658,6 +998,12 @@ export function createConfigController(state, saveState, showCalendar, operation
           : copyTypeRecord(item)
         );
         nextTypes.push({ ...type, id: createTypeId(), code, description, color, archived: false });
+        intent = {
+          kind: 'version',
+          typeId: type.id,
+          beforeType: { ...type },
+          proposed: { code, description, color }
+        };
         successTitle = 'Nuova versione creata';
         successMessage = `La vecchia versione di "${type.code}" è stata archiviata; i turni storici non sono stati modificati.`;
       } else {
@@ -665,6 +1011,12 @@ export function createConfigController(state, saveState, showCalendar, operation
           ? { ...item, code, description, color }
           : copyTypeRecord(item)
         );
+        intent = {
+          kind: 'edit',
+          typeId: type.id,
+          beforeType: { ...type },
+          proposed: { code, description, color }
+        };
       }
     } else {
       nextTypes = state.shiftTypes.map(copyTypeRecord);
@@ -675,8 +1027,9 @@ export function createConfigController(state, saveState, showCalendar, operation
         color,
         archived: false
       });
+      intent = { kind: 'create', proposed: { code, description, color } };
     }
 
-    await persistTypes(nextTypes, { errorTitle: 'Tipologia non salvata', successTitle, successMessage });
+    await persistTypes(nextTypes, { errorTitle: 'Tipologia non salvata', successTitle, successMessage, intent });
   });
 }

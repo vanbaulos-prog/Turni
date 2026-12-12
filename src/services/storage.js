@@ -2,12 +2,16 @@ import { copyTypeRecords } from './type-utils.js';
 
 export const STORAGE_KEY = 'gloriaCalendarData';
 export const DATABASE_NAME = 'turni-gloria';
-export const DATABASE_VERSION = 1;
+export const DATABASE_VERSION = 2;
 
 const SHIFTS_STORE = 'turni';
 const SHIFT_TYPES_STORE = 'tipologieTurno';
+const CALENDARS_STORE = 'calendars';
 const CURRENT_KEY = 'current';
 const META_KEY = '__turni_persistence_meta__';
+const CALENDAR_KEY_PREFIX = 'calendar:';
+const DEFAULT_CALENDAR_ID = 'local-default';
+let calendarIdSequence = 0;
 
 function validRevision(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -66,11 +70,294 @@ function openDatabase() {
       const database = request.result;
       if (!database.objectStoreNames.contains(SHIFTS_STORE)) database.createObjectStore(SHIFTS_STORE);
       if (!database.objectStoreNames.contains(SHIFT_TYPES_STORE)) database.createObjectStore(SHIFT_TYPES_STORE);
+      if (!database.objectStoreNames.contains(CALENDARS_STORE)) database.createObjectStore(CALENDARS_STORE);
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('Apertura IndexedDB non riuscita.'));
     request.onblocked = () => reject(new Error('Apertura IndexedDB bloccata da un’altra scheda.'));
   });
+}
+
+function calendarDataKey(calendarId) {
+  return CALENDAR_KEY_PREFIX + calendarId;
+}
+
+function createCalendarId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  return 'calendar-' + Date.now().toString(36) + '-' + calendarIdSequence++ + '-' + Math.random().toString(36).slice(2);
+}
+
+function validateCalendarId(calendarId) {
+  if (typeof calendarId !== 'string' || !calendarId.trim()) {
+    throw new Error('L’identificativo del calendario deve essere una stringa non vuota.');
+  }
+  return calendarId;
+}
+
+function validateCalendarSnapshot(shifts, shiftTypes) {
+  const shiftsPrototype = shifts !== null && typeof shifts === 'object'
+    ? Object.getPrototypeOf(shifts)
+    : undefined;
+  if (shifts === null || typeof shifts !== 'object'
+    || (shiftsPrototype !== Object.prototype && shiftsPrototype !== null)
+    || !Array.isArray(shiftTypes)) {
+    throw new Error('I dati del calendario devono contenere una mappa turni e un array di tipologie.');
+  }
+}
+
+function runCalendarTransaction(database, storeNames, mode, setup, finalize = value => value) {
+  return new Promise((resolve, reject) => {
+    let transaction;
+    let result;
+    let operationError = null;
+    let abortRequested = false;
+
+    try {
+      transaction = database.transaction(storeNames, mode);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    const fail = (error, abort = true) => {
+      operationError ||= error || new Error('Operazione IndexedDB non riuscita.');
+      if (abort && !abortRequested) {
+        abortRequested = true;
+        transaction.abort();
+      }
+    };
+
+    transaction.oncomplete = () => {
+      try {
+        resolve(finalize(result));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    transaction.onerror = () => {
+      operationError ||= transaction.error || new Error('Transazione IndexedDB non riuscita.');
+    };
+    transaction.onabort = () => {
+      reject(operationError || transaction.error || new Error('Transazione IndexedDB annullata.'));
+    };
+
+    try {
+      setup(transaction, value => { result = value; }, fail);
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+async function withDatabase(callback) {
+  const database = await openDatabase();
+  try {
+    return await callback(database);
+  } finally {
+    database.close();
+  }
+}
+
+/** Lists local calendars without loading or migrating legacy snapshots. */
+export async function listCalendars() {
+  return withDatabase(database => runCalendarTransaction(
+    database,
+    [CALENDARS_STORE],
+    'readonly',
+    (transaction, setResult, fail) => {
+      const request = transaction.objectStore(CALENDARS_STORE).getAll();
+      request.onsuccess = () => setResult(Array.isArray(request.result) ? request.result : []);
+      request.onerror = () => fail(request.error || new Error('Lettura del catalogo calendari non riuscita.'), false);
+    },
+    calendars => calendars.sort((first, second) =>
+      String(first.createdAt || '').localeCompare(String(second.createdAt || ''))
+      || String(first.id).localeCompare(String(second.id))
+    )
+  ));
+}
+
+/** Creates catalog metadata and its initial turn/type snapshots atomically. */
+export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } = {}) {
+  let database;
+  try {
+    const calendarId = validateCalendarId(id === undefined ? createCalendarId() : id);
+    if (typeof name !== 'string' || !name.trim()) throw new Error('Il nome del calendario è obbligatorio.');
+    validateCalendarSnapshot(shifts, shiftTypes);
+
+    const now = new Date().toISOString();
+    const calendar = { id: calendarId, name: name.trim(), createdAt: now, updatedAt: now, revision: 0 };
+    const shiftsSnapshot = { ...shifts };
+    const typesSnapshot = copyTypeRecords(shiftTypes);
+    database = await openDatabase();
+
+    const created = await runCalendarTransaction(
+      database,
+      [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE],
+      'readwrite',
+      (transaction, setResult, fail) => {
+        const calendars = transaction.objectStore(CALENDARS_STORE);
+        const request = calendars.get(calendarId);
+        request.onerror = () => fail(request.error || new Error('Verifica dell’ID calendario non riuscita.'), false);
+        request.onsuccess = () => {
+          if (request.result !== undefined) {
+            const error = new Error('Esiste già un calendario con ID "' + calendarId + '".');
+            error.conflict = true;
+            fail(error);
+            return;
+          }
+
+          try {
+            calendars.put(calendar, calendarId);
+            transaction.objectStore(SHIFTS_STORE).put(shiftsSnapshot, calendarDataKey(calendarId));
+            transaction.objectStore(SHIFT_TYPES_STORE).put(typesSnapshot, calendarDataKey(calendarId));
+            setResult(calendar);
+          } catch (error) {
+            fail(error);
+          }
+        };
+      }
+    );
+
+    return { ok: true, calendar: created };
+  } catch (error) {
+    return { ok: false, conflict: Boolean(error?.conflict), error };
+  } finally {
+    if (database) database.close();
+  }
+}
+
+/** Loads one calendar only; absent calendars return null without a legacy fallback. */
+export async function loadCalendarState(calendarId) {
+  validateCalendarId(calendarId);
+
+  return withDatabase(database => runCalendarTransaction(
+    database,
+    [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE],
+    'readonly',
+    (transaction, setResult, fail) => {
+      const values = {};
+      const requests = {
+        calendar: transaction.objectStore(CALENDARS_STORE).get(calendarId),
+        shifts: transaction.objectStore(SHIFTS_STORE).get(calendarDataKey(calendarId)),
+        shiftTypes: transaction.objectStore(SHIFT_TYPES_STORE).get(calendarDataKey(calendarId))
+      };
+      for (const [key, request] of Object.entries(requests)) {
+        request.onsuccess = () => {
+          values[key] = request.result;
+          setResult(values);
+        };
+        request.onerror = () => fail(request.error || new Error('Lettura del calendario non riuscita: ' + key + '.'), false);
+      }
+    },
+    values => {
+      if (!values || values.calendar === undefined) return null;
+      if (values.shifts === undefined || !Array.isArray(values.shiftTypes)) {
+        throw new Error('Snapshot incompleto per il calendario "' + calendarId + '".');
+      }
+      return {
+        calendar: values.calendar,
+        shifts: values.shifts,
+        shiftTypes: values.shiftTypes,
+        revision: validRevision(values.calendar.revision)
+      };
+    }
+  ));
+}
+
+/** Loads an existing local calendar or creates the initial empty default calendar. */
+export async function initializeLocalCalendar() {
+  try {
+    const calendars = await listCalendars();
+    const existing = calendars.find(calendar => calendar.id === DEFAULT_CALENDAR_ID) || calendars[0];
+    if (existing) {
+      const state = await loadCalendarState(existing.id);
+      if (!state) throw new Error('Il calendario presente nel catalogo non è disponibile.');
+      return { ok: true, created: false, ...state };
+    }
+
+    const created = await createCalendar({
+      id: DEFAULT_CALENDAR_ID,
+      name: 'Calendario locale',
+      shifts: {},
+      shiftTypes: initialTypes.map(type => ({ ...type }))
+    });
+    if (!created.ok) {
+      if (created.conflict) {
+        const concurrentCalendar = await loadCalendarState(DEFAULT_CALENDAR_ID);
+        if (concurrentCalendar) return { ok: true, created: false, ...concurrentCalendar };
+      }
+      return created;
+    }
+
+    const state = await loadCalendarState(DEFAULT_CALENDAR_ID);
+    if (!state) throw new Error('Il calendario iniziale è stato creato ma non è disponibile per il caricamento.');
+    return { ok: true, created: true, ...state };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** Saves one calendar snapshot with per-calendar optimistic revision checking. */
+export async function saveCalendarState(calendarId, state, expectedRevision) {
+  let database;
+  try {
+    validateCalendarId(calendarId);
+    validateCalendarSnapshot(state?.shifts, state?.shiftTypes);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new Error('La revisione attesa del calendario non è valida.');
+    }
+
+    const shiftsSnapshot = { ...state.shifts };
+    const typesSnapshot = copyTypeRecords(state.shiftTypes);
+    database = await openDatabase();
+    const revision = await runCalendarTransaction(
+      database,
+      [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE],
+      'readwrite',
+      (transaction, setResult, fail) => {
+        const calendars = transaction.objectStore(CALENDARS_STORE);
+        const request = calendars.get(calendarId);
+        request.onerror = () => fail(request.error || new Error('Lettura della revisione calendario non riuscita.'), false);
+        request.onsuccess = () => {
+          const calendar = request.result;
+          if (calendar === undefined) {
+            fail(new Error('Il calendario "' + calendarId + '" non esiste.'));
+            return;
+          }
+          if (!Number.isSafeInteger(calendar.revision) || calendar.revision < 0) {
+            fail(new Error('La revisione del calendario "' + calendarId + '" non è valida.'));
+            return;
+          }
+          if (calendar.revision !== expectedRevision) {
+            const error = new Error('Il calendario "' + calendarId + '" è stato modificato da un’altra operazione.');
+            error.conflict = true;
+            fail(error);
+            return;
+          }
+          if (calendar.revision === Number.MAX_SAFE_INTEGER) {
+            fail(new Error('La revisione del calendario ha raggiunto il limite supportato.'));
+            return;
+          }
+
+          const nextRevision = calendar.revision + 1;
+          const updatedCalendar = { ...calendar, updatedAt: new Date().toISOString(), revision: nextRevision };
+          try {
+            calendars.put(updatedCalendar, calendarId);
+            transaction.objectStore(SHIFTS_STORE).put(shiftsSnapshot, calendarDataKey(calendarId));
+            transaction.objectStore(SHIFT_TYPES_STORE).put(typesSnapshot, calendarDataKey(calendarId));
+            setResult(nextRevision);
+          } catch (error) {
+            fail(error);
+          }
+        };
+      }
+    );
+    return { ok: true, backend: 'indexedDB', revision };
+  } catch (error) {
+    return { ok: false, conflict: Boolean(error?.conflict), backend: null, error };
+  } finally {
+    if (database) database.close();
+  }
 }
 
 function readDatabaseSnapshot(database) {
@@ -256,11 +543,15 @@ export async function loadState(state) {
     loadedRevision = revision;
     unresolvedLegacyConflict = false;
     loadedFromLocalStorage = false;
-    // Retain the legacy snapshot as a recoverable backup after migration verification.
+    // Keep the existing LocalStorage snapshot as a recoverable backup.
     try { writeLegacyState(shifts, shiftTypes, revision); } catch (error) {
       console.warn('Dati migrati in IndexedDB, ma backup LocalStorage non aggiornato:', error);
     }
-    return { backend: 'indexedDB', migrated: true, revision };
+    return {
+      backend: 'indexedDB',
+      migrated: true,
+      revision
+    };
   } catch (indexedDbError) {
     if (database) database.close();
     if (legacy?.hasTypes && legacy.hasShifts) {

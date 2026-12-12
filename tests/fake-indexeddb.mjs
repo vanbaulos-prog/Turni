@@ -5,6 +5,7 @@ function clone(value) {
 class FakeRequest {
   result = undefined;
   error = null;
+  transaction = null;
   onsuccess = null;
   onerror = null;
   onupgradeneeded = null;
@@ -30,6 +31,17 @@ class FakeObjectStore {
     const request = new FakeRequest();
     this.transaction.enqueue(() => {
       request.result = clone(this.transaction.database.stores.get(this.name).get(key));
+      request.onsuccess?.({ target: request });
+    }, request);
+    return request;
+  }
+
+  getAll() {
+    const request = new FakeRequest();
+    this.transaction.enqueue(() => {
+      request.result = [...this.transaction.database.stores.get(this.name).entries()]
+        .sort(([first], [second]) => first < second ? -1 : first > second ? 1 : 0)
+        .map(([, value]) => clone(value));
       request.onsuccess?.({ target: request });
     }, request);
     return request;
@@ -137,9 +149,11 @@ class FakeDatabase {
     this.version = version;
     this.stores = new Map();
     this.objectStoreNames = new FakeObjectStoreNames(this);
+    this.upgradeActive = false;
   }
 
   createObjectStore(name) {
+    if (!this.upgradeActive) throw new Error('createObjectStore è disponibile soltanto durante un upgrade.');
     if (this.stores.has(name)) throw new Error(`Object store già presente: ${name}`);
     this.stores.set(name, new Map());
     return { name };
@@ -154,6 +168,21 @@ class FakeDatabase {
   }
 
   close() {}
+}
+
+class FakeVersionChangeTransaction {
+  constructor(database) {
+    this.db = database;
+    this.mode = 'versionchange';
+    this.error = null;
+    this.aborted = false;
+  }
+
+  abort(error = new Error('Upgrade IndexedDB annullato.')) {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.error = error;
+  }
 }
 
 export class FakeIndexedDB {
@@ -194,18 +223,64 @@ export class FakeIndexedDB {
     this.lastAbort = { transaction, stagedWriteCount };
   }
 
-  open(name, version = 1) {
+  open(name, version) {
     const request = new FakeRequest();
     setTimeout(() => {
-      let database = this.databasesByName.get(name);
-      const needsUpgrade = !database;
-      if (!database) {
-        database = new FakeDatabase(this, name, version);
-        this.databasesByName.set(name, database);
+      const existingDatabase = this.databasesByName.get(name);
+      const oldVersion = existingDatabase?.version || 0;
+      const requestedVersion = version === undefined ? (oldVersion || 1) : version;
+
+      if (existingDatabase && requestedVersion < oldVersion) {
+        request.error = new Error('La versione richiesta è inferiore alla versione del database.');
+        request.error.name = 'VersionError';
+        request.onerror?.({ target: request });
+        return;
       }
+
+      const database = existingDatabase || new FakeDatabase(this, name, 0);
       request.result = database;
-      if (needsUpgrade) request.onupgradeneeded?.({ target: request });
-      request.onsuccess?.({ target: request });
+
+      if (requestedVersion === oldVersion) {
+        request.onsuccess?.({ target: request });
+        return;
+      }
+
+      const originalStores = new Map([...database.stores].map(([storeName, records]) => [
+        storeName,
+        new Map([...records].map(([key, value]) => [key, clone(value)]))
+      ]));
+      const transaction = new FakeVersionChangeTransaction(database);
+      request.transaction = transaction;
+      database.version = requestedVersion;
+      database.upgradeActive = true;
+
+      try {
+        request.onupgradeneeded?.({
+          target: request,
+          oldVersion,
+          newVersion: requestedVersion,
+          transaction
+        });
+      } catch (error) {
+        transaction.abort(error);
+      } finally {
+        database.upgradeActive = false;
+      }
+
+      queueMicrotask(() => {
+        if (transaction.aborted) {
+          database.stores = originalStores;
+          database.version = oldVersion;
+          request.error = transaction.error;
+          request.onerror?.({ target: request });
+          return;
+        }
+
+        database.version = requestedVersion;
+        if (!existingDatabase) this.databasesByName.set(name, database);
+        request.transaction = null;
+        request.onsuccess?.({ target: request });
+      });
     }, 0);
     return request;
   }
