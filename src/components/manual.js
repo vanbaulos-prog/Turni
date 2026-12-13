@@ -3,13 +3,23 @@ import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { getUsableActiveTypes } from '../services/type-utils.js';
 
+const DEFAULT_TIMES = { startTime: '08:00', endTime: '16:00' };
+
 export function createManualController(state, saveState, showCalendar, operationCoordinator, recoverConflict) {
   let manualStart = null;
   let manualIndex = 0;
   let manualEntries = {};
   let manualSelected = null;
   let insertionMode = 'all-day';
+  let timeBaseline = null;
   let generatedIdSequence = 0;
+  let calendarActivation = 0;
+
+  function captureCalendarOrigin() {
+    const { activeCalendarId } = state;
+    const originActivation = calendarActivation;
+    return () => state.activeCalendarId === activeCalendarId && calendarActivation === originActivation;
+  }
 
   function entriesForDate(shifts, key) {
     const entries = shifts[key];
@@ -67,6 +77,50 @@ export function createManualController(state, saveState, showCalendar, operation
     document.getElementById('manualSetup').style.display = 'none';
     document.getElementById('manualEntry').style.display = 'none';
     document.getElementById('manualFinish').style.display = 'none';
+  }
+
+  function readTimeFields() {
+    return {
+      startTime: document.getElementById('startTime').value,
+      endTime: document.getElementById('endTime').value
+    };
+  }
+
+  function hasPendingChanges() {
+    if (manualSelected !== null || Object.keys(manualEntries).length > 0) return true;
+    if (!timeBaseline) return false;
+
+    const { startTime, endTime } = readTimeFields();
+    return (startTime !== timeBaseline.startTime || endTime !== timeBaseline.endTime)
+      && (startTime !== DEFAULT_TIMES.startTime || endTime !== DEFAULT_TIMES.endTime);
+  }
+
+  function resetEntryFields() {
+    insertionMode = 'all-day';
+    manualSelected = null;
+    document.getElementById('startTime').value = DEFAULT_TIMES.startTime;
+    document.getElementById('endTime').value = DEFAULT_TIMES.endTime;
+    timeBaseline = DEFAULT_TIMES;
+    document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
+    document.getElementById('manualTimedFields').style.display = 'none';
+    document.getElementById('addManualEntry').style.display = 'none';
+  }
+
+  function resetTransientState() {
+    calendarActivation++;
+    manualStart = null;
+    manualIndex = 0;
+    manualEntries = {};
+    resetEntryFields();
+    hideSections();
+    document.getElementById('manualSetup').style.display = 'block';
+    document.getElementById('startDate').value = state.selectedKey;
+    document.getElementById('manualDateTitle').textContent = 'Inserimento turno';
+    document.getElementById('manualDateSubtitle').textContent = '';
+    document.getElementById('manualProgress').style.width = '0%';
+    document.getElementById('manualNext').textContent = 'Avanti';
+    document.getElementById('manualChoices').replaceChildren();
+    document.getElementById('manualDayEntries').replaceChildren();
   }
 
   function showChoices(selectedId) {
@@ -141,13 +195,7 @@ export function createManualController(state, saveState, showCalendar, operation
     const key = keyOf(currentDate);
     const existingEntries = entriesForDate(manualEntries, key);
 
-    insertionMode = 'all-day';
-    manualSelected = null;
-    document.getElementById('startTime').value = '08:00';
-    document.getElementById('endTime').value = '16:00';
-    document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
-    document.getElementById('manualTimedFields').style.display = 'none';
-    document.getElementById('addManualEntry').style.display = 'none';
+    resetEntryFields();
 
     renderDayEntries(key);
     if (existingEntries.length > 0) document.getElementById('manualDayEntries').hidden = false;
@@ -184,8 +232,8 @@ export function createManualController(state, saveState, showCalendar, operation
     const key = keyOf(currentDate);
 
     if (insertionMode === 'timed') {
-      const startTime = document.getElementById('startTime').value;
-      const endTime = document.getElementById('endTime').value;
+      const times = readTimeFields();
+      const { startTime, endTime } = times;
 
       if (!startTime || !endTime) {
         await dialog.warning({ title: 'Orari mancanti', message: 'Inserisci sia l’ora di inizio sia l’ora di fine.' });
@@ -213,6 +261,7 @@ export function createManualController(state, saveState, showCalendar, operation
       const entry = { ...timedEntry, id: createEntryId() };
       if (interval.endDate !== key) entry.endDate = interval.endDate;
       manualEntries[key] = [...entriesForDate(manualEntries, key), entry];
+      timeBaseline = times;
     } else {
       const allDayEntry = {
         kind: 'all-day',
@@ -236,8 +285,10 @@ export function createManualController(state, saveState, showCalendar, operation
     return true;
   }
 
-  async function completeManual() {
+  async function completeManual(isCurrent) {
+    if (!isCurrent()) return;
     const operation = await operationCoordinator.run(async () => {
+    if (!isCurrent()) return;
     const activeTypeIds = new Set(activeShiftTypes().map(type => type.id));
     for (const [date, pendingEntries] of Object.entries(manualEntries)) {
       if (pendingEntries.some(entry => !activeTypeIds.has(entry.typeId))) {
@@ -304,9 +355,12 @@ export function createManualController(state, saveState, showCalendar, operation
       });
       return { recoverConflict: false };
     }
+    const lastDate = Object.keys(manualEntries).sort().pop();
+    manualEntries = {};
+    timeBaseline = readTimeFields();
+    document.getElementById('manualDayEntries').replaceChildren();
     if (result.warning) await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
 
-    const lastDate = Object.keys(manualEntries).sort().pop();
     if (lastDate) {
       const date = parseKey(lastDate);
       state.shownYear = date.getFullYear();
@@ -319,6 +373,7 @@ export function createManualController(state, saveState, showCalendar, operation
     return { recoverConflict: false };
     });
 
+    if (!isCurrent()) return;
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return;
@@ -327,7 +382,7 @@ export function createManualController(state, saveState, showCalendar, operation
     if (operation.result?.recoverConflict) {
       let reloaded = false;
       if (typeof recoverConflict === 'function') {
-        reloaded = await recoverConflict();
+        reloaded = await recoverConflict({ isCurrent });
       } else {
         await dialog.error({
           title: 'Il calendario è stato aggiornato',
@@ -335,6 +390,7 @@ export function createManualController(state, saveState, showCalendar, operation
         });
       }
 
+      if (!isCurrent()) return;
       const selectionUnavailable = reloaded && manualSelected
         && !activeShiftTypes().some(type => type.id === manualSelected);
       if (reloaded) {
@@ -365,12 +421,7 @@ export function createManualController(state, saveState, showCalendar, operation
     document.getElementById('manualPanel').classList.add('active');
     document.getElementById('manualSetup').style.display = 'block';
     document.getElementById('startDate').value = state.selectedKey;
-    document.getElementById('startTime').value = '08:00';
-    document.getElementById('endTime').value = '16:00';
-    insertionMode = 'all-day';
-    document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
-    document.getElementById('manualTimedFields').style.display = 'none';
-    document.getElementById('addManualEntry').style.display = 'none';
+    resetEntryFields();
   }
 
   document.querySelectorAll('input[name="manualInsertionMode"]').forEach(radio => {
@@ -404,7 +455,8 @@ export function createManualController(state, saveState, showCalendar, operation
   });
 
   document.getElementById('manualNext').addEventListener('click', async () => {
-    if (!await saveCurrentDay()) return;
+    const isCurrent = captureCalendarOrigin();
+    if (!await saveCurrentDay() || !isCurrent()) return;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
     const totalDays = endDay - manualStart.getDate() + 1;
@@ -413,23 +465,25 @@ export function createManualController(state, saveState, showCalendar, operation
       manualIndex++;
       showDay();
     } else {
-      await completeManual();
+      await completeManual(isCurrent);
     }
   });
 
   document.getElementById('addManualEntry').addEventListener('click', async () => {
+    const isCurrent = captureCalendarOrigin();
     if (!manualSelected) {
       await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona un turno prima di aggiungerlo.' });
       return;
     }
 
-    if (await saveCurrentDay()) {
+    if (await saveCurrentDay() && isCurrent()) {
       await dialog.success({ title: 'Turno aggiunto', message: 'Turno aggiunto a questo giorno.' });
     }
   });
 
   document.getElementById('manualBack').addEventListener('click', async () => {
-    if (!await saveCurrentDay()) return;
+    const isCurrent = captureCalendarOrigin();
+    if (!await saveCurrentDay() || !isCurrent()) return;
 
     if (manualIndex > 0) {
       manualIndex--;
@@ -442,7 +496,8 @@ export function createManualController(state, saveState, showCalendar, operation
   });
 
   document.getElementById('finishManual').addEventListener('click', async () => {
-    if (!await saveCurrentDay()) return;
+    const isCurrent = captureCalendarOrigin();
+    if (!await saveCurrentDay() || !isCurrent()) return;
 
     if (Object.keys(manualEntries).length === 0) {
       await dialog.warning({ title: 'Nessun turno inserito', message: 'Non hai ancora inserito nessun turno.' });
@@ -450,18 +505,21 @@ export function createManualController(state, saveState, showCalendar, operation
     }
 
     const confirmed = await dialog.confirm({ title: 'Salvare i turni?', message: 'Vuoi salvare i turni inseriti finora?' });
-    if (confirmed) {
-      await completeManual();
+    if (confirmed && isCurrent()) {
+      await completeManual(isCurrent);
     }
   });
 
   document.getElementById('exitManual').addEventListener('click', async () => {
+    const isCurrent = captureCalendarOrigin();
     const confirmed = await dialog.confirm({ title: 'Uscire senza salvare?', message: 'Uscendo dall’inserimento le modifiche non saranno salvate. Vuoi uscire comunque?' });
-    if (confirmed) {
-      manualEntries = {};
+    if (confirmed && isCurrent()) {
+      resetTransientState();
       showCalendar();
     }
   });
 
   document.getElementById('returnCalendarBtn').addEventListener('click', showCalendar);
+
+  return { hasPendingChanges, resetTransientState };
 }

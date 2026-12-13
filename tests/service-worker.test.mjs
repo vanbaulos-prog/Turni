@@ -1,15 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const scope = new URL('https://example.test/turni/');
+const preferencesPath = 'src/services/calendar-preferences.js';
+const preferencesUrl = new URL(preferencesPath, scope);
+const preferencesSource = readFileSync(new URL('../' + preferencesPath, import.meta.url), 'utf8');
 const workerSource = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
 const cacheDeclaration = workerSource.match(/^const CACHE_NAME\s*=\s*['"](turni-gloria-v(\d+))['"];/m);
 assert.ok(cacheDeclaration, 'Il worker deve dichiarare una cache versionata di Turni');
 const [, cacheName, cacheVersion] = cacheDeclaration;
 const previousCacheName = 'turni-gloria-v' + (BigInt(cacheVersion) - 1n);
 const olderCacheName = 'turni-gloria-v' + (BigInt(cacheVersion) - 2n);
+
+function javascriptDependencies(source, file) {
+  // Match the repository's literal imports and const URL references, not arbitrary JS expressions.
+  const dependencies = [];
+  const addModuleSpecifier = path => {
+    if (/^(?:\.{1,2}\/|\/)/.test(path)) dependencies.push(path);
+  };
+  const staticImports = /^[ \t]*(?:import\s+|(?:import|export)\s+[\w$*{},\s]+?\bfrom\s+)['"]([^'"\r\n]+)['"]/gm;
+  for (const [, path] of source.matchAll(staticImports)) addModuleSpecifier(path);
+
+  const relativeUrl = String.raw`new\s+URL\s*\(\s*['"]([^'"\r\n]+)['"]\s*,\s*import\.meta\.url\s*\)`;
+  const declarations = new RegExp(String.raw`^[ \t]*const\s+([\w$]+)\s*=\s*${relativeUrl}[ \t]*(?:;|$)`, 'gm');
+  const urlsByName = new Map(Array.from(source.matchAll(declarations), ([, name, path]) => [name, path]));
+  const inlineUrl = new RegExp(String.raw`^\s*${relativeUrl}(?:\s*\.href)?\s*\)`);
+
+  for (const start of source.matchAll(/\bimport\s*\(/g)) {
+    const argument = source.slice(start.index + start[0].length);
+    const literal = argument.match(/^\s*['"]([^'"\r\n]+)['"]\s*\)/);
+    if (literal) {
+      addModuleSpecifier(literal[1]);
+      continue;
+    }
+    const variable = argument.match(/^\s*([\w$]+)(?:\s*\.href)?\s*\)/);
+    const path = argument.match(inlineUrl)?.[1] ?? urlsByName.get(variable?.[1]);
+    assert.ok(path, `${file}: import dinamico non risolvibile staticamente: ${argument.split(/\r?\n/, 1)[0].trim()}`);
+    dependencies.push(path);
+  }
+  return dependencies;
+}
 
 function appResourceUrls() {
   const documentUrl = new URL('index.html', scope).href;
@@ -21,7 +53,7 @@ function appResourceUrls() {
   }
 
   for (const resource of resources) {
-    if (!/\.(?:html|css|js|webmanifest)$/.test(resource)) continue;
+    if (!/\.(?:html|css|m?js|webmanifest)$/.test(resource)) continue;
     const file = resource.slice(scope.href.length);
     const source = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
     if (file.endsWith('.html')) {
@@ -31,15 +63,18 @@ function appResourceUrls() {
     } else if (file.endsWith('.css')) {
       const references = /(?:url\(\s*["']?([^"')\s]+)|@import\s+["']([^"']+)["'])/g;
       for (const match of source.matchAll(references)) addLocal(match[1] || match[2], resource);
-    } else if (file.endsWith('.js')) {
-      const imports = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["'](\.[^"']+)["']/g;
-      for (const match of source.matchAll(imports)) addLocal(match[1], resource);
+    } else if (/\.m?js$/.test(file)) {
+      for (const path of javascriptDependencies(source, file)) addLocal(path, resource);
     } else {
       for (const icon of JSON.parse(source).icons) addLocal(icon.src, resource);
     }
   }
 
   return resources;
+}
+
+function installedBody(resource) {
+  return resource === preferencesUrl.href ? preferencesSource : 'installed ' + new URL(resource).pathname;
 }
 
 function createWorker() {
@@ -57,7 +92,9 @@ function createWorker() {
     if (!online) throw new TypeError('Network unavailable');
     if (unavailable.has(request.url)) return new Response('Not found', { status: 404 });
     const path = new URL(request.url).pathname;
-    return new Response(networkVersion + ' ' + path);
+    const body = networkVersion === 'installed' ? installedBody(request.url) : networkVersion + ' ' + path;
+    const headers = request.url === preferencesUrl.href ? { 'Content-Type': 'text/javascript; charset=utf-8' } : undefined;
+    return new Response(body, { headers });
   }
 
   runInNewContext(workerSource, {
@@ -121,13 +158,45 @@ function createWorker() {
   };
 }
 
+test('il rilevatore segue gli import statici, dinamici letterali e tramite URL', () => {
+  const source = [
+    "import {",
+    "  value",
+    "} from './static.js';",
+    "import '../side-effect.js';",
+    "import('./literal.js');",
+    "const moduleUrl = new URL('via-url.js', import.meta.url)",
+    "import(moduleUrl.href);",
+    "import(new URL('./inline.js', import.meta.url).href);",
+    "const unusedUrl = new URL('./unused.js', import.meta.url);"
+  ].join('\n');
+
+  assert.deepEqual(javascriptDependencies(source, 'fixture.js'), [
+    './static.js', '../side-effect.js', './literal.js', 'via-url.js', './inline.js'
+  ]);
+  assert.throws(
+    () => javascriptDependencies('import(getModulePath());', 'fixture.js'),
+    /fixture\.js: import dinamico non risolvibile staticamente/
+  );
+});
+
 test('il precache include tutte le risorse locali dichiarate e gli import transitivi', async () => {
   const worker = createWorker();
   await worker.install();
 
   const requests = worker.installRequests;
-  assert.equal(requests.length, 19);
-  assert.deepEqual(new Set(requests.map(request => request.url)), appResourceUrls());
+  const urls = new Set(requests.map(request => request.url));
+  const expected = appResourceUrls();
+  assert.equal(cacheName, 'turni-gloria-v14');
+  assert.equal(requests.length, 20);
+  assert.equal(urls.size, requests.length, 'Ogni risorsa deve comparire una sola volta');
+  assert.ok(expected.has(preferencesUrl.href), 'Il grafo degli import deve scoprire il modulo delle preferenze');
+  assert.ok(urls.has(preferencesUrl.href), 'Il precache deve includere il modulo delle preferenze');
+  assert.deepEqual(urls, expected);
+  for (const url of urls) {
+    const file = url.slice(scope.href.length);
+    assert.ok(statSync(new URL('../' + file, import.meta.url)).isFile(), file);
+  }
   assert.ok(requests.every(request => request.cache === 'reload'));
   const precache = worker.storage.get(cacheName);
   assert.ok(precache, 'La cache corrente deve essere presente dopo l’installazione');
@@ -139,23 +208,27 @@ test('una risorsa indispensabile mancante fa fallire l’installazione e preserv
   const index = new URL('index.html', scope).href;
   const previous = new Map([[index, new Response('previous document')]]);
   worker.storage.set(previousCacheName, previous);
-  worker.unavailable.add(new URL('src/services/active-calendar.js', scope).href);
+  worker.unavailable.add(preferencesUrl.href);
 
-  await assert.rejects(worker.install(), /active-calendar\.js/);
+  await assert.rejects(worker.install(), /calendar-preferences\.js/);
   assert.equal(worker.storage.get(previousCacheName), previous);
+  assert.deepEqual([...previous.keys()], [index]);
   assert.equal(await previous.get(index).text(), 'previous document');
   assert.equal(worker.storage.get(cacheName)?.size ?? 0, 0);
 });
 
 test('il worker lascia al browser la scelta di quando attivarsi e acquisire il controllo', async () => {
   const worker = createWorker();
-  const previous = new Map();
+  const appUrl = new URL('src/app.js', scope).href;
+  const previous = new Map([[appUrl, new Response('previous app')]]);
   worker.storage.set(previousCacheName, previous);
 
   await worker.install();
   assert.equal(worker.handlesMessages(), false);
   assert.deepEqual(worker.lifecycleCalls, []);
   assert.equal(worker.storage.get(previousCacheName), previous);
+  assert.deepEqual([...previous.keys()], [appUrl]);
+  assert.equal(await previous.get(appUrl).text(), 'previous app');
 
   await worker.activate();
   assert.deepEqual(worker.lifecycleCalls, []);
@@ -213,8 +286,24 @@ test('offline il worker serve entrambe le navigazioni e tutte le risorse precari
     if (resource.endsWith('/index.html')) continue;
     const { intercepted, response } = worker.request(resource);
     assert.equal(intercepted, true, resource);
-    assert.equal(await (await response).text(), 'installed ' + new URL(resource).pathname);
+    assert.equal(await (await response).text(), installedBody(resource));
   }
+  assert.deepEqual(worker.networkCalls, []);
+});
+
+test('il modulo delle preferenze viene servito come JavaScript offline senza accedere alla rete', async () => {
+  const worker = createWorker();
+  await worker.install();
+  worker.goOffline();
+  worker.networkCalls.length = 0;
+
+  assert.ok(worker.storage.get(cacheName).has(preferencesUrl.href));
+  const { intercepted, response } = worker.request(preferencesUrl.href);
+  assert.equal(intercepted, true);
+  const cached = await response;
+  assert.equal(cached.status, 200);
+  assert.match(cached.headers.get('Content-Type'), /^text\/javascript\b/);
+  assert.equal(await cached.text(), preferencesSource);
   assert.deepEqual(worker.networkCalls, []);
 });
 
@@ -274,7 +363,7 @@ test('una nuova versione in rete non sostituisce singole risorse del precache at
   for (const resource of appResourceUrls()) {
     if (resource.endsWith('/index.html')) continue;
     const { response } = worker.request(resource + '?source=release');
-    assert.equal(await (await response).text(), 'installed ' + new URL(resource).pathname);
+    assert.equal(await (await response).text(), installedBody(resource));
   }
   assert.deepEqual(worker.networkCalls, []);
 });
@@ -296,14 +385,36 @@ test('richieste estranee, altre navigazioni e richieste non GET passano al brows
   }
 });
 
-test('l’attivazione elimina solo le vecchie cache versionate di Turni', async () => {
+test('offline le risorse sconosciute e fuori scope falliscono senza fallback HTML', async () => {
   const worker = createWorker();
   await worker.install();
+  worker.goOffline();
+  worker.networkCalls.length = 0;
+
+  const paths = [
+    './src/non-precaricato.js',
+    './styles/non-precaricato.css',
+    '/other-app/index.html',
+    'https://other.example/turni/src/app.js'
+  ];
+  for (const path of paths) {
+    const options = path.endsWith('.html') ? { mode: 'navigate' } : undefined;
+    const { intercepted, response } = worker.request(path, options);
+    assert.equal(intercepted, false, path);
+    await assert.rejects(response, /Network unavailable/);
+  }
+  assert.deepEqual(worker.networkCalls, paths.map(path => new URL(path, scope).href));
+});
+
+test('l’attivazione elimina solo le vecchie cache versionate di Turni', async () => {
+  const worker = createWorker();
   const unrelated = ['another-pwa-v9', 'turni-gloria-vendor'];
   for (const name of [previousCacheName, olderCacheName, ...unrelated]) {
     worker.storage.set(name, new Map());
   }
 
+  await worker.install();
+  assert.deepEqual([...worker.storage.keys()].sort(), [cacheName, previousCacheName, olderCacheName, ...unrelated].sort());
   await worker.activate();
   assert.deepEqual([...worker.storage.keys()].sort(), [cacheName, ...unrelated].sort());
 });

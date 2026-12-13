@@ -11,10 +11,51 @@ function copyTypeRecord(type) {
   return isTypeRecord(type) ? { ...type } : type;
 }
 
+function trackCalendarOperations(state) {
+  // A controller reset invalidates outstanding actions even after A → B → A.
+  let activation = 0;
+  return {
+    capture() {
+      const { activeCalendarId } = state;
+      const originActivation = activation;
+      return () => state.activeCalendarId === activeCalendarId && activation === originActivation;
+    },
+    reset() { activation++; }
+  };
+}
+
 export function createEditController(state, saveState, showCalendar, operationCoordinator, recoverConflict) {
+  const calendarOperations = trackCalendarOperations(state);
   let editDateKey = null;
   let editSelected = null;
   let editEntryId = null;
+  let loadedEditFields = null;
+  const pendingDeletionIds = new Set();
+
+  function hasPendingChanges() {
+    if (pendingDeletionIds.size > 0) return true;
+    if (!loadedEditFields) return false;
+    if (editSelected !== loadedEditFields.typeId) return true;
+    return loadedEditFields.timed
+      && (document.getElementById('editStartTime').value !== loadedEditFields.startTime
+        || document.getElementById('editEndTime').value !== loadedEditFields.endTime);
+  }
+
+  function resetTransientState() {
+    calendarOperations.reset();
+    editDateKey = null;
+    editSelected = null;
+    editEntryId = null;
+    pendingDeletionIds.clear();
+    populateEditFields(null);
+    hideSections();
+    document.getElementById('editSetup').style.display = 'block';
+    document.getElementById('editDate').value = state.selectedKey;
+    document.getElementById('editDateTitle').textContent = 'Modifica turno';
+    document.getElementById('currentShift').textContent = '';
+    renderShiftEntries([]);
+    document.getElementById('editChoices').replaceChildren();
+  }
 
   function renderShiftEntries(currentShift) {
     const container = document.getElementById('editTimedEntries');
@@ -53,10 +94,16 @@ export function createEditController(state, saveState, showCalendar, operationCo
     const isTimed = entry?.kind === 'timed';
     fields.hidden = !isTimed;
     document.getElementById('deleteSelectedShift').hidden = !entry;
-    if (!isTimed) return;
-
-    document.getElementById('editStartTime').value = entry.startTime || '';
-    document.getElementById('editEndTime').value = entry.endTime || '';
+    const startTime = document.getElementById('editStartTime');
+    const endTime = document.getElementById('editEndTime');
+    startTime.value = isTimed ? entry.startTime || '' : '';
+    endTime.value = isTimed ? entry.endTime || '' : '';
+    loadedEditFields = entry ? {
+      typeId: entry.typeId,
+      timed: isTimed,
+      startTime: startTime.value,
+      endTime: endTime.value
+    } : null;
   }
 
   async function showIntervalWarning(result) {
@@ -111,6 +158,7 @@ export function createEditController(state, saveState, showCalendar, operationCo
   }
 
   async function recoverEditConflict(context) {
+    if (!context.isCurrent()) return false;
     if (typeof recoverConflict !== 'function') {
       await dialog.error({
         title: 'Il calendario è stato aggiornato',
@@ -118,11 +166,18 @@ export function createEditController(state, saveState, showCalendar, operationCo
       });
       return false;
     }
-    return recoverConflict(context);
+    const reloaded = await recoverConflict(context);
+    if (!context.isCurrent()) return false;
+    if (reloaded) {
+      for (const id of pendingDeletionIds) {
+        if (getEntriesById(id).length === 0) pendingDeletionIds.delete(id);
+      }
+    }
+    return reloaded;
   }
 
-  async function reconcileEditAfterReload(originalEntry, proposal) {
-    if (!await recoverEditConflict({ operation: 'edit' })) return;
+  async function reconcileEditAfterReload(originalEntry, proposal, isCurrent) {
+    if (!await recoverEditConflict({ operation: 'edit', isCurrent }) || !isCurrent()) return;
     const latestEntry = refreshSelectedShiftView();
     if (latestEntry === null) {
       await dialog.warning({
@@ -146,8 +201,8 @@ export function createEditController(state, saveState, showCalendar, operationCo
     }
   }
 
-  async function reconcileDeleteAfterReload(originalEntry) {
-    if (!await recoverEditConflict({ operation: 'delete' })) return;
+  async function reconcileDeleteAfterReload(originalEntry, isCurrent) {
+    if (!await recoverEditConflict({ operation: 'delete', isCurrent }) || !isCurrent()) return;
     const latestEntry = refreshSelectedShiftView();
     if (latestEntry === null) {
       await dialog.info({
@@ -277,9 +332,11 @@ export function createEditController(state, saveState, showCalendar, operationCo
   }
 
   document.getElementById('deleteSelectedShift').addEventListener('click', async () => {
+    const isCurrent = calendarOperations.capture();
     const operation = await operationCoordinator.run(async () => {
+    if (!isCurrent()) return;
     const selected = await getSelectedEntryForDeletion();
-    if (!selected) return;
+    if (!selected || !isCurrent()) return;
 
     const type = state.shiftTypes.find(item => isTypeRecord(item) && item.id === selected.entry.typeId);
     const typeName = type ? `${type.code} – ${type.description}` : selected.entry.typeId;
@@ -290,10 +347,10 @@ export function createEditController(state, saveState, showCalendar, operationCo
       title: 'Conferma eliminazione turno',
       message: `Vuoi eliminare il turno ${typeName}${shiftTime} del ${formatDate(editDateKey)}?`
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrent()) return;
 
     const current = await getSelectedEntryForDeletion();
-    if (!current) return;
+    if (!current || !isCurrent()) return;
 
     const originalShifts = { ...state.shifts };
     const selectedSnapshot = { ...current.entry };
@@ -315,6 +372,7 @@ export function createEditController(state, saveState, showCalendar, operationCo
     if (!result?.ok) {
       state.shifts = originalShifts;
       if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+        pendingDeletionIds.add(selectedSnapshot.id);
         return { recoverConflict: true, selectedSnapshot };
       }
       await dialog.error({
@@ -324,6 +382,8 @@ export function createEditController(state, saveState, showCalendar, operationCo
       return;
     }
 
+    pendingDeletionIds.delete(selectedSnapshot.id);
+    loadedEditFields = null;
     const deletedDate = parseKey(editDateKey);
     state.shownYear = deletedDate.getFullYear();
     state.shownMonth = deletedDate.getMonth();
@@ -336,17 +396,20 @@ export function createEditController(state, saveState, showCalendar, operationCo
     showCalendar();
     return { recoverConflict: false };
     });
+    if (!isCurrent()) return;
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return;
     }
     if (operation.result?.recoverConflict) {
-      await reconcileDeleteAfterReload(operation.result.selectedSnapshot);
+      await reconcileDeleteAfterReload(operation.result.selectedSnapshot, isCurrent);
     }
   });
 
   document.getElementById('saveEdit').addEventListener('click', async () => {
+    const isCurrent = calendarOperations.capture();
     const operation = await operationCoordinator.run(async () => {
+    if (!isCurrent()) return;
     if (!editSelected) {
       await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona il nuovo turno.' });
       return;
@@ -435,6 +498,7 @@ export function createEditController(state, saveState, showCalendar, operationCo
       await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}` });
       return;
     }
+    loadedEditFields = null;
     if (result.warning) await dialog.warning({ title: 'Modifica salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
 
     const date = parseKey(editDateKey);
@@ -446,22 +510,50 @@ export function createEditController(state, saveState, showCalendar, operationCo
     document.getElementById('editDone').style.display = 'block';
     return { recoverConflict: false };
     });
+    if (!isCurrent()) return;
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return;
     }
     if (operation.result?.recoverConflict) {
-      await reconcileEditAfterReload(operation.result.originalEntry, operation.result.proposal);
+      await reconcileEditAfterReload(operation.result.originalEntry, operation.result.proposal, isCurrent);
     }
   });
 
   document.getElementById('returnAfterEdit').addEventListener('click', showCalendar);
+
+  return { hasPendingChanges, resetTransientState };
 }
 
 export function createConfigController(state, saveState, showCalendar, operationCoordinator, recoverConflict) {
+  const calendarOperations = trackCalendarOperations(state);
   let editingTypeId = null;
+  let loadedTypeFields = null;
   let pendingTypeIntent = null;
   let retryingPendingTypeIntent = false;
+
+  function readTypeFields() {
+    return {
+      code: document.getElementById('typeCode').value,
+      description: document.getElementById('typeDescription').value,
+      color: document.getElementById('typeColor').value
+    };
+  }
+
+  function hasPendingChanges() {
+    if (pendingTypeIntent) return true;
+    if (!loadedTypeFields) return false;
+    const { code, description, color } = readTypeFields();
+    return code !== loadedTypeFields.code || description !== loadedTypeFields.description || color !== loadedTypeFields.color;
+  }
+
+  function resetTransientState() {
+    calendarOperations.reset();
+    pendingTypeIntent = null;
+    retryingPendingTypeIntent = false;
+    resetForm();
+    document.getElementById('configList').replaceChildren();
+  }
 
   function operationLabel(kind) {
     return ({ archive: 'archiviazione', reactivate: 'riattivazione', delete: 'eliminazione' })[kind] || 'modifica';
@@ -543,16 +635,18 @@ export function createConfigController(state, saveState, showCalendar, operation
 
   async function retryPendingTypeOperation() {
     if (!pendingTypeIntent || retryingPendingTypeIntent) return;
+    const isCurrent = calendarOperations.capture();
     const intent = pendingTypeIntent;
-    if (!await validatePendingTypeOperation(intent)) return;
+    if (!await validatePendingTypeOperation(intent) || !isCurrent()
+      || pendingTypeIntent !== intent || retryingPendingTypeIntent) return;
 
     retryingPendingTypeIntent = true;
     try {
-      if (intent.kind === 'archive') await archiveType(intent.typeId);
-      else if (intent.kind === 'reactivate') await reactivateType(intent.typeId);
-      else if (intent.kind === 'delete') await deleteUnusedType(intent.typeId);
+      if (intent.kind === 'archive') await archiveType(intent.typeId, isCurrent);
+      else if (intent.kind === 'reactivate') await reactivateType(intent.typeId, isCurrent);
+      else if (intent.kind === 'delete') await deleteUnusedType(intent.typeId, isCurrent);
     } finally {
-      retryingPendingTypeIntent = false;
+      if (isCurrent()) retryingPendingTypeIntent = false;
     }
   }
 
@@ -563,6 +657,7 @@ export function createConfigController(state, saveState, showCalendar, operation
     document.getElementById('typeCode').value = '';
     document.getElementById('typeDescription').value = '';
     document.getElementById('typeColor').value = '#f5d76e';
+    loadedTypeFields = readTypeFields();
   }
 
   function getType(id) {
@@ -642,13 +737,16 @@ export function createConfigController(state, saveState, showCalendar, operation
   }
 
   async function persistTypes(nextTypes, {
+    isCurrent,
     errorTitle,
     successTitle,
     successMessage,
     operation = 'Modifica',
     intent
   }) {
+    if (!isCurrent()) return false;
     const coordinated = await operationCoordinator.run(async () => {
+    if (!isCurrent()) return false;
     const previousTypes = state.shiftTypes;
     state.shiftTypes = nextTypes;
 
@@ -696,6 +794,7 @@ export function createConfigController(state, saveState, showCalendar, operation
     if (successMessage) await dialog.success({ title: successTitle, message: successMessage });
     return true;
     });
+    if (!isCurrent()) return false;
     if (!coordinated.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return false;
@@ -704,14 +803,14 @@ export function createConfigController(state, saveState, showCalendar, operation
       renderList();
       let reloaded = false;
       if (typeof recoverConflict === 'function') {
-        reloaded = await recoverConflict({ operation: 'types', intent: coordinated.result.intent?.kind });
+        reloaded = await recoverConflict({ operation: 'types', intent: coordinated.result.intent?.kind, isCurrent });
       } else {
         await dialog.error({
           title: 'Il calendario è stato aggiornato',
           message: 'La modifica alle tipologie non è stata salvata. I valori del modulo restano disponibili, ma il calendario deve essere ricaricato prima di continuare.'
         });
       }
-      if (reloaded) {
+      if (reloaded && isCurrent()) {
         renderList();
         await explainTypeIntentAfterReload(coordinated.result.intent);
       }
@@ -822,10 +921,11 @@ export function createConfigController(state, saveState, showCalendar, operation
     document.getElementById('typeCode').value = type.code;
     document.getElementById('typeDescription').value = type.description;
     document.getElementById('typeColor').value = type.color;
+    loadedTypeFields = readTypeFields();
     document.getElementById('typeCode').focus();
   }
 
-  async function archiveType(id) {
+  async function archiveType(id, isCurrent = calendarOperations.capture()) {
     if (pendingTypeIntent && !retryingPendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
@@ -838,13 +938,14 @@ export function createConfigController(state, saveState, showCalendar, operation
       message: `La tipologia "${type.code}" non sarà disponibile per i nuovi inserimenti. I turni esistenti resteranno invariati. Vuoi continuare?`,
       primaryText: 'Archivia'
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrent()) return;
 
     const nextTypes = state.shiftTypes.map(item => item?.id === id
       ? { ...item, archived: true }
       : copyTypeRecord(item)
     );
     await persistTypes(nextTypes, {
+      isCurrent,
       errorTitle: 'Archiviazione non riuscita',
       successTitle: 'Tipologia archiviata',
       successMessage: `La tipologia "${type.code}" è stata archiviata. I turni storici sono rimasti invariati.`,
@@ -872,28 +973,29 @@ export function createConfigController(state, saveState, showCalendar, operation
     return type;
   }
 
-  async function deleteUnusedType(id) {
+  async function deleteUnusedType(id, isCurrent = calendarOperations.capture()) {
     if (pendingTypeIntent && !retryingPendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
     }
     const type = await getUnusedActiveType(id);
-    if (!type) return;
+    if (!type || !isCurrent()) return;
 
     const confirmed = await dialog.danger({
       title: 'Elimina tipologia',
       message: `La tipologia "${type.code}" non è mai stata utilizzata. Vuoi eliminarla definitivamente?`,
       primaryText: 'Elimina'
     });
-    if (!confirmed) return;
+    if (!confirmed || !isCurrent()) return;
 
     const currentType = await getUnusedActiveType(id);
-    if (!currentType) return;
+    if (!currentType || !isCurrent()) return;
 
     const nextTypes = state.shiftTypes
       .filter(item => item?.id !== id)
       .map(copyTypeRecord);
     await persistTypes(nextTypes, {
+      isCurrent,
       operation: 'Eliminazione',
       errorTitle: 'Eliminazione non salvata',
       successTitle: 'Tipologia eliminata',
@@ -902,7 +1004,7 @@ export function createConfigController(state, saveState, showCalendar, operation
     });
   }
 
-  async function reactivateType(id) {
+  async function reactivateType(id, isCurrent = calendarOperations.capture()) {
     if (pendingTypeIntent && !retryingPendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
@@ -924,6 +1026,7 @@ export function createConfigController(state, saveState, showCalendar, operation
       : copyTypeRecord(item)
     );
     await persistTypes(nextTypes, {
+      isCurrent,
       errorTitle: 'Riattivazione non riuscita',
       successTitle: 'Tipologia riattivata',
       successMessage: `La tipologia "${type.code}" è di nuovo disponibile per i nuovi inserimenti.`,
@@ -941,6 +1044,7 @@ export function createConfigController(state, saveState, showCalendar, operation
   document.getElementById('cancelConfig').addEventListener('click', showCalendar);
 
   document.getElementById('saveType').addEventListener('click', async () => {
+    const isCurrent = calendarOperations.capture();
     if (pendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
@@ -991,7 +1095,7 @@ export function createConfigController(state, saveState, showCalendar, operation
           message: `La tipologia "${type.code}" è già utilizzata. La versione attuale verrà archiviata e i turni esistenti conserveranno i dati originali. Verrà creata una nuova versione attiva con i dati inseriti.`,
           primaryText: 'Crea versione'
         });
-        if (!confirmed) return;
+        if (!confirmed || !isCurrent()) return;
 
         nextTypes = state.shiftTypes.map(item => item?.id === type.id
           ? { ...item, archived: true }
@@ -1030,6 +1134,8 @@ export function createConfigController(state, saveState, showCalendar, operation
       intent = { kind: 'create', proposed: { code, description, color } };
     }
 
-    await persistTypes(nextTypes, { errorTitle: 'Tipologia non salvata', successTitle, successMessage, intent });
+    await persistTypes(nextTypes, { isCurrent, errorTitle: 'Tipologia non salvata', successTitle, successMessage, intent });
   });
+
+  return { hasPendingChanges, resetTransientState };
 }

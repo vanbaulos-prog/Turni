@@ -103,7 +103,7 @@ function resetTestDom() {
   document.activeElement = document.body;
 }
 
-async function prepareManualSelection({ persistCalendar, recoverConflict, date = '2026-12-01' }) {
+function setupManual({ persistCalendar, recoverConflict, showCalendar = () => {}, date = '2026-12-01' } = {}) {
   resetTestDom();
   const state = {
     activeCalendarId: 'calendar-active',
@@ -117,12 +117,16 @@ async function prepareManualSelection({ persistCalendar, recoverConflict, date =
   };
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
-  createManualController(state, saveActiveCalendar, () => {}, coordinator, recoverConflict);
+  const controller = createManualController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict);
+  return { state, coordinator, controller };
+}
 
+async function prepareManualSelection(options) {
+  const context = setupManual(options);
   await element('openManual').click();
   await element('startManual').click();
   await element('manualChoices').children[0].click();
-  return { state, coordinator };
+  return context;
 }
 
 async function prepareManualConflict(options) {
@@ -152,7 +156,7 @@ async function beginConfirmedManualFinish() {
   return { finishing };
 }
 
-async function prepareEditConflict({ persistCalendar, recoverConflict }) {
+function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {} } = {}) {
   resetTestDom();
   const date = '2026-12-01';
   const state = {
@@ -170,14 +174,19 @@ async function prepareEditConflict({ persistCalendar, recoverConflict }) {
   };
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
-  createEditController(state, saveActiveCalendar, () => {}, coordinator, recoverConflict);
+  const controller = createEditController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict);
+  return { state, coordinator, date, controller, saveActiveCalendar };
+}
+
+async function prepareEditConflict(options) {
+  const context = setupEdit(options);
   await element('openEdit').click();
-  element('editDate').value = date;
+  element('editDate').value = context.date;
   await element('loadEdit').click();
   await element('editChoices').children[1].click();
   element('editStartTime').value = '10:00';
   element('editEndTime').value = '14:00';
-  return { state, coordinator, date };
+  return context;
 }
 
 function findButton(root, text) {
@@ -212,9 +221,9 @@ async function prepareTypeConflict({ persistCalendar, recoverConflict }) {
   };
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
-  createConfigController(state, saveActiveCalendar, () => {}, coordinator, recoverConflict);
+  const controller = createConfigController(state, saveActiveCalendar, () => {}, coordinator, recoverConflict);
   await element('openConfig').click();
-  return { state, coordinator };
+  return { state, coordinator, controller };
 }
 
 async function confirmPrimaryDialog(title) {
@@ -284,6 +293,130 @@ test('manual insertion excludes ambiguous ids and saves a valid unambiguous type
   assert.deepEqual(state.shiftTypes, originalTypes);
 });
 
+test('il rilevamento distingue la navigazione, la selezione e gli orari modificati senza effetti collaterali', async () => {
+  const { state, controller } = setupManual();
+  assert.equal(controller.hasPendingChanges(), false);
+  await element('openManual').click();
+  assert.equal(controller.hasPendingChanges(), false);
+  await element('startManual').click();
+  await element('manualNext').click();
+  await element('manualBack').click();
+  assert.equal(controller.hasPendingChanges(), false);
+
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  assert.equal(controller.hasPendingChanges(), false);
+  element('startTime').value = '09:15';
+  const before = structuredClone(state);
+  const choices = element('manualChoices').children;
+  const entries = element('manualDayEntries').children;
+  const subtitle = element('manualDateSubtitle').textContent;
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.deepEqual(state, before);
+  assert.strictEqual(element('manualChoices').children, choices);
+  assert.strictEqual(element('manualDayEntries').children, entries);
+  assert.equal(element('manualDateSubtitle').textContent, subtitle);
+  assert.equal(element('startTime').value, '09:15');
+  assert.equal(element('endTime').value, '16:00');
+  assert.equal(element('appDialog').open, false);
+
+  element('startTime').value = '08:00';
+  assert.equal(controller.hasPendingChanges(), false);
+  await choices[0].click();
+  assert.equal(controller.hasPendingChanges(), true);
+
+  const exiting = element('exitManual').click();
+  await confirmPrimaryDialog('Uscire senza salvare?');
+  await exiting;
+  assert.equal(controller.hasPendingChanges(), false);
+});
+
+test('gli orari raccolti in una voce rimossa non costituiscono una seconda bozza', async () => {
+  const { controller } = await prepareManualSelection();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '22:00';
+  element('endTime').value = '06:00';
+  const adding = element('addManualEntry').click();
+  await waitForDialogTitle('Turno aggiunto');
+  await element('appDialogActions').children[0].click();
+  await adding;
+  assert.equal(controller.hasPendingChanges(), true);
+
+  await element('manualDayEntries').children[0].children[1].click();
+  assert.equal(controller.hasPendingChanges(), false);
+  element('endTime').value = '07:00';
+  assert.equal(controller.hasPendingChanges(), true);
+  element('endTime').value = '06:00';
+  assert.equal(controller.hasPendingChanges(), false);
+});
+
+test('il reset svuota una bozza multi-giorno nascosta e il controller riparte sul calendario attivo', async () => {
+  const writes = [];
+  let calendarShown = false;
+  const { state, controller, coordinator } = await prepareManualSelection({
+    showCalendar: () => { calendarShown = true; },
+    persistCalendar: async (id, snapshot, revision) => {
+      writes.push({ id, shifts: structuredClone(snapshot.shifts), revision });
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  await element('manualNext').click();
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(element('manualDayEntries').children.length, 0);
+  await element('manualChoices').children[0].click();
+  await element('manualBack').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '22:00';
+  element('endTime').value = '06:00';
+  await element('manualBack').click();
+  await element('cancelManual').click();
+  assert.equal(calendarShown, true);
+  assert.equal(controller.hasPendingChanges(), true);
+
+  let acquisitions = 0;
+  const run = coordinator.run;
+  coordinator.run = operation => {
+    acquisitions++;
+    return run(operation);
+  };
+  const before = structuredClone(state);
+  const savedShifts = state.shifts;
+  const savedTypes = state.shiftTypes;
+  controller.resetTransientState();
+  controller.resetTransientState();
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.deepEqual(state, before);
+  assert.strictEqual(state.shifts, savedShifts);
+  assert.strictEqual(state.shiftTypes, savedTypes);
+  assert.equal(writes.length, 0);
+  assert.equal(acquisitions, 0);
+  assert.equal(element('appDialog').open, false);
+  assert.equal(element('manualChoices').children.length, 0);
+  assert.equal(element('manualDayEntries').children.length, 0);
+  assert.equal(element('manualProgress').style.width, '0%');
+  assert.equal(element('startTime').value, '08:00');
+  assert.equal(element('endTime').value, '16:00');
+  assert.equal(allDayRadio.checked, true);
+
+  state.activeCalendarId = 'calendar-b';
+  state.calendarRevision = 0;
+  state.shifts = {};
+  state.shiftTypes = [{ id: 'B', code: 'B', description: 'Calendario B', color: '#123456' }];
+  state.selectedKey = '2026-12-31';
+  await element('openManual').click();
+  await element('startManual').click();
+  assert.equal(element('manualDateSubtitle').textContent, 'Giorno 1 di 1');
+  assert.equal(element('manualNext').textContent, 'Termina');
+  await element('manualChoices').children[0].click();
+  await element('manualNext').click();
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].id, 'calendar-b');
+  assert.equal(writes[0].revision, 0);
+  assert.deepEqual(Object.keys(writes[0].shifts), ['2026-12-31']);
+  assert.equal(writes[0].shifts['2026-12-31'][0].typeId, 'B');
+});
+
 test('un conflitto nel completamento ripristina lo stato, conserva la bozza e chiama il recupero dopo il rilascio del lock', async () => {
   let persistCalls = 0;
   let recoveryCalls = 0;
@@ -311,6 +444,7 @@ test('un conflitto nel completamento ripristina lo stato, conserva la bozza e ch
   assert.equal(recoveryCalls, 1);
   assert.equal(context.state.calendarRevision, 4);
   assert.equal(context.state.calendarConflict.calendarId, 'calendar-active');
+  assert.equal(context.controller.hasPendingChanges(), true);
   assert.equal(element('manualEntry').style.display, 'block', 'il pannello di inserimento resta aperto');
   assert.equal(element('manualFinish').style.display, 'none', 'non viene mostrata la schermata di completamento');
   assert.equal(element('manualDayEntries').children.length, 1, 'la voce della bozza resta visibile');
@@ -327,7 +461,7 @@ for (const { button, label, date } of [
   test(`${label} salva la selezione diretta una sola volta dopo conflitto e riallineamento`, { timeout: 5000 }, async () => {
     const attempts = [];
     let recoveries = 0;
-    const { state, coordinator } = await prepareManualSelection({
+    const { state, coordinator, controller } = await prepareManualSelection({
       date,
       persistCalendar: async (_id, snapshot, revision) => {
         attempts.push({ revision, entries: structuredClone(snapshot.shifts[date]) });
@@ -354,6 +488,7 @@ for (const { button, label, date } of [
     assert.equal(attempts[0].entries.length, 1);
     assert.equal(state.shifts[date], undefined);
     assert.equal(element('manualDayEntries').children.length, 1);
+    assert.equal(controller.hasPendingChanges(), true);
 
     element('appDialogTitle').textContent = '';
     const retry = element(button).click();
@@ -364,6 +499,7 @@ for (const { button, label, date } of [
     assert.deepEqual(attempts[1], { revision: 5, entries: attempts[0].entries });
     assert.deepEqual(state.shifts[date], attempts[0].entries);
     assert.equal(state.calendarRevision, 6);
+    assert.equal(controller.hasPendingChanges(), false);
   });
 }
 
@@ -404,7 +540,7 @@ test('Termina rivalida la bozza diretta contro un turno sovrapposto caricato dur
 test('Completa inserimento conserva la bozza diretta dopo un errore ordinario e permette di salvarla', async () => {
   const date = '2026-12-01';
   let persistCalls = 0;
-  const { state } = await prepareManualSelection({
+  const { state, controller } = await prepareManualSelection({
     date,
     persistCalendar: async (_id, _snapshot, revision) => {
       persistCalls++;
@@ -419,11 +555,13 @@ test('Completa inserimento conserva la bozza diretta dopo un errore ordinario e 
   await finishing;
   assert.equal(state.shifts[date], undefined);
   assert.equal(element('manualDayEntries').children.length, 1);
+  assert.equal(controller.hasPendingChanges(), true);
 
   const { finishing: retry } = await beginConfirmedManualFinish();
   await retry;
   assert.equal(persistCalls, 2);
   assert.equal(state.shifts[date].length, 1);
+  assert.equal(controller.hasPendingChanges(), false);
 });
 
 test('Avanti e Indietro conservano la bozza e Aggiungi turno mantiene una selezione non valida fino alla correzione', async () => {
@@ -637,6 +775,45 @@ for (const { archived, unavailableLabel } of [
   });
 }
 
+test('la modifica confronta tipologia e orari caricati e resta pendente dopo un errore a pannello chiuso', async () => {
+  let closed = false;
+  const { state, controller } = setupEdit({
+    persistCalendar: async () => ({ ok: false, error: new Error('Scrittura fallita.') }),
+    showCalendar: () => { closed = true; }
+  });
+  assert.equal(controller.hasPendingChanges(), false);
+  await element('openEdit').click();
+  assert.equal(controller.hasPendingChanges(), false);
+  await element('loadEdit').click();
+  assert.equal(controller.hasPendingChanges(), false);
+
+  await element('editChoices').children[1].click();
+  assert.equal(controller.hasPendingChanges(), true);
+  await element('editChoices').children[0].click();
+  assert.equal(controller.hasPendingChanges(), false);
+  element('editEndTime').value = '13:00';
+  assert.equal(controller.hasPendingChanges(), true);
+  element('editEndTime').value = '12:00';
+  assert.equal(controller.hasPendingChanges(), false);
+
+  element('editStartTime').value = '09:00';
+  const before = structuredClone(state);
+  const choices = element('editChoices').children;
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.deepEqual(state, before);
+  assert.equal(element('editStartTime').value, '09:00');
+  assert.strictEqual(element('editChoices').children, choices);
+  const saving = element('saveEdit').click();
+  await waitForDialogTitle('Modifica non salvata');
+  await element('appDialogActions').children[0].click();
+  await saving;
+  await element('backEdit').click();
+  await element('cancelEdit').click();
+  assert.equal(closed, true);
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.deepEqual(state, before);
+});
+
 test('il conflitto in modifica ripristina i dati e conserva identità e orari proposti dopo il rilascio del lock', async () => {
   let persistCalls = 0;
   let recoveryCalls = 0;
@@ -666,6 +843,7 @@ test('il conflitto in modifica ripristina i dati e conserva identità e orari pr
   assert.equal(state.calendarRevision, 4);
   assert.equal(state.calendarConflict.calendarId, 'calendar-active');
   assert.equal(element('editEntry').style.display, 'block');
+  assert.equal(context.controller.hasPendingChanges(), true);
   assert.equal(element('editDone').style.display, 'none');
   assert.equal(element('editStartTime').value, '10:00');
   assert.equal(element('editEndTime').value, '14:00');
@@ -873,6 +1051,7 @@ test('un conflitto in eliminazione non elimina dopo il riallineamento e richiede
   await deletion;
   assert.equal(state.shifts[context.date][0].id, 'shift-edit');
   assert.equal(element('editEntry').style.display, 'block');
+  assert.equal(context.controller.hasPendingChanges(), true);
 
   const explicitDeletion = element('deleteSelectedShift').click();
   await waitForDialogTitle('Conferma eliminazione turno');
@@ -884,6 +1063,7 @@ test('un conflitto in eliminazione non elimina dopo il riallineamento e richiede
   assert.equal(persistCalls, 2);
   assert.equal(state.shifts[context.date], undefined);
   assert.equal(state.calendarRevision, 9);
+  assert.equal(context.controller.hasPendingChanges(), false);
 });
 
 test('se il turno da eliminare è già scomparso dopo il riallineamento non avvengono altre scritture', async () => {
@@ -902,6 +1082,8 @@ test('se il turno da eliminare è già scomparso dopo il riallineamento non avve
     }
   });
   state = context.state;
+  await element('editTimedEntries').children[0].click();
+  assert.equal(context.controller.hasPendingChanges(), false);
 
   const deletion = element('deleteSelectedShift').click();
   await confirmDangerDialog();
@@ -910,6 +1092,7 @@ test('se il turno da eliminare è già scomparso dopo il riallineamento non avve
   assert.deepEqual(state.shifts, {});
   await element('appDialogActions').children[0].click();
   await deletion;
+  assert.equal(context.controller.hasPendingChanges(), false);
 
   const secondDeletion = element('deleteSelectedShift').click();
   await waitForDialogTitle('Giornata non disponibile');
@@ -940,6 +1123,138 @@ test('errore di ricarica durante una modifica conserva snapshot, revisione e pro
   assert.equal(element('editStartTime').value, '10:00');
   assert.equal(element('editEndTime').value, '14:00');
   assert.equal(element('editEntry').style.display, 'block');
+});
+
+test('la configurazione distingue un modulo nuovo o precompilato dalle modifiche e si pulisce dopo il salvataggio', async () => {
+  const { controller, state } = await prepareTypeConflict({
+    persistCalendar: async (_id, _snapshot, revision) => ({ ok: true, revision: revision + 1 })
+  });
+  assert.equal(controller.hasPendingChanges(), false);
+  element('typeCode').value = 'X';
+  assert.equal(controller.hasPendingChanges(), true);
+  element('typeCode').value = '';
+  assert.equal(controller.hasPendingChanges(), false);
+
+  await findButton(element('configList'), 'Modifica').click();
+  assert.equal(controller.hasPendingChanges(), false);
+  for (const [id, value] of [['typeCode', 'XM'], ['typeDescription', 'Nuova'], ['typeColor', '#123456']]) {
+    const field = element(id);
+    const loadedValue = field.value;
+    field.value = value;
+    assert.equal(controller.hasPendingChanges(), true);
+    field.value = loadedValue;
+    assert.equal(controller.hasPendingChanges(), false);
+  }
+
+  await element('openConfig').click();
+  element('typeCode').value = 'X';
+  element('typeDescription').value = 'Nuova';
+  await element('cancelConfig').click();
+  assert.equal(controller.hasPendingChanges(), true);
+  await element('openConfig').click();
+  element('typeCode').value = 'X';
+  element('typeDescription').value = 'Nuova';
+  const saving = element('saveType').click();
+  await waitForDialogTitle('Tipologia salvata');
+  await element('appDialogActions').children[0].click();
+  await saving;
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.ok(state.shiftTypes.some(type => type.code === 'X'));
+});
+
+test('il reset di modifica e configurazione elimina le intenzioni senza scritture e consente di usare il nuovo calendario', async () => {
+  const writes = [];
+  const recover = async () => false;
+  const { state, coordinator, date, controller: edit, saveActiveCalendar } = setupEdit({
+    persistCalendar: async (id, snapshot, revision) => {
+      writes.push({ id, snapshot: structuredClone(snapshot), revision });
+      if (writes.length === 1) return { ok: false, conflict: true };
+      return { ok: true, revision: revision + 1 };
+    },
+    recoverConflict: recover
+  });
+  const config = createConfigController(state, saveActiveCalendar, () => {}, coordinator, recover);
+  await element('openEdit').click();
+  await element('loadEdit').click();
+  assert.equal(edit.hasPendingChanges(), false);
+  const deletion = element('deleteSelectedShift').click();
+  await confirmDangerDialog();
+  await deletion;
+  assert.equal(edit.hasPendingChanges(), true);
+  await element('backEdit').click();
+  await element('cancelEdit').click();
+  assert.equal(edit.hasPendingChanges(), true);
+  element('editStartTime').value = '09:00';
+
+  await element('openConfig').click();
+  const archive = findButton(element('configList'), 'Archivia').click();
+  await confirmPrimaryDialog('Archivia tipologia');
+  await archive;
+  assert.ok(pendingTypeNotice());
+  element('typeCode').value = 'X';
+  await element('cancelConfig').click();
+  assert.equal(config.hasPendingChanges(), true);
+  assert.equal(writes.length, 1, 'il conflitto sospende la seconda operazione');
+
+  const before = structuredClone(state);
+  const { shifts, shiftTypes } = state;
+  let acquisitions = 0;
+  const run = coordinator.run;
+  coordinator.run = operation => {
+    acquisitions++;
+    return run(operation);
+  };
+  edit.resetTransientState();
+  config.resetTransientState();
+  edit.resetTransientState();
+  config.resetTransientState();
+  assert.equal(edit.hasPendingChanges(), false);
+  assert.equal(config.hasPendingChanges(), false);
+  assert.deepEqual(state, before);
+  assert.strictEqual(state.shifts, shifts);
+  assert.strictEqual(state.shiftTypes, shiftTypes);
+  assert.equal(writes.length, 1);
+  assert.equal(acquisitions, 0);
+  assert.equal(element('appDialog').open, false);
+  assert.equal(element('editStartTime').value, '');
+  assert.equal(element('editEndTime').value, '');
+  assert.equal(element('deleteSelectedShift').hidden, true);
+  assert.equal(element('editTimedEntries').children.length, 0);
+  assert.equal(element('editChoices').children.length, 0);
+  assert.equal(element('configList').children.length, 0);
+  assert.equal(element('typeCode').value, '');
+  assert.equal(element('typeDescription').value, '');
+  assert.equal(element('typeColor').value, '#f5d76e');
+
+  state.activeCalendarId = 'calendar-b';
+  state.calendarRevision = 0;
+  state.calendarConflict = null;
+  state.shifts = {
+    [date]: [{ id: 'shift-edit', kind: 'timed', typeId: 'B', startTime: '15:00', endTime: '18:00' }]
+  };
+  state.shiftTypes = [{ id: 'B', code: 'B', description: 'Calendario B', color: '#123456' }];
+  await element('openEdit').click();
+  await element('loadEdit').click();
+  assert.equal(element('editStartTime').value, '15:00');
+  assert.equal(edit.hasPendingChanges(), false);
+  element('editStartTime').value = '16:00';
+  await element('saveEdit').click();
+  assert.equal(edit.hasPendingChanges(), false);
+  assert.equal(writes[1].id, 'calendar-b');
+  assert.equal(writes[1].revision, 0);
+  assert.equal(writes[1].snapshot.shifts[date][0].typeId, 'B');
+
+  await element('openConfig').click();
+  element('typeCode').value = 'X';
+  element('typeDescription').value = 'Nuova tipologia';
+  const saving = element('saveType').click();
+  await waitForDialogTitle('Tipologia salvata');
+  await element('appDialogActions').children[0].click();
+  await saving;
+  assert.equal(config.hasPendingChanges(), false);
+  assert.equal(writes[2].id, 'calendar-b');
+  assert.equal(writes[2].revision, 1);
+  assert.deepEqual(writes[2].snapshot.shiftTypes.map(type => type.code), ['B', 'X']);
 });
 
 test('conflitto in creazione ripristina lo snapshot e il retry esplicito rivalida la sigla', async () => {
@@ -1019,6 +1334,7 @@ test('conflitto nella modifica/versionamento non duplica lo storico e rileva la 
   assert.equal(element('typeDescription').value, 'Mattina estesa');
   await element('appDialogActions').children[0].click();
   await saving;
+  assert.equal(context.controller.hasPendingChanges(), true);
 
   const retry = element('saveType').click();
   await waitForDialogTitle('Tipologia non disponibile');
@@ -1333,4 +1649,118 @@ test('Resta qui e ricarica fallita conservano form, snapshot e blocco dei salvat
   assert.equal(recoveryCalls, 2, 'l’utente può richiamare esplicitamente il recupero');
   assert.equal(state.shiftTypes, previousTypes);
   assert.equal(element('typeCode').value, 'R2');
+});
+
+for (const [title, start, differentIds] of [
+  ['Archivia tipologia', () => findButton(element('configList'), 'Archivia').click(), true],
+  ['Elimina tipologia', () => findButton(element('configList'), 'Elimina').click()],
+  ['Crea una nuova versione', async () => {
+    await findButton(element('configList'), 'Modifica').click();
+    element('typeDescription').value = 'Versione del calendario A';
+    await element('saveType').click();
+  }]
+]) {
+  test(`la conferma obsoleta «${title}» non modifica le tipologie del calendario B`, async () => {
+    const writes = [];
+    const { state, coordinator, controller } = await prepareTypeConflict({
+      persistCalendar: async (...args) => { writes.push(args); return { ok: true, revision: 1 }; }
+    });
+    const pending = start();
+    await waitForDialogTitle(title);
+    const shiftTypes = structuredClone(state.shiftTypes);
+    if (differentIds) shiftTypes.forEach(type => { type.id = `b-${type.id}`; });
+    Object.assign(state, {
+      activeCalendarId: 'calendar-b', calendarRevision: 0,
+      shifts: differentIds ? {} : structuredClone(state.shifts), shiftTypes
+    });
+    controller.resetTransientState();
+    const before = structuredClone(state);
+    await confirmPrimaryDialog(title);
+    await pending;
+    assert.deepEqual(state, before);
+    assert.deepEqual(writes, []);
+    assert.equal(coordinator.busy, false);
+    assert.equal(element('appDialog').open, false);
+  });
+}
+
+test('una riattivazione ricontrolla il calendario dopo aver acquisito il coordinatore', async () => {
+  const writes = [];
+  const { state, coordinator, controller } = await prepareTypeConflict({
+    persistCalendar: async (...args) => { writes.push(args); return { ok: true, revision: 1 }; }
+  });
+  const run = coordinator.run.bind(coordinator);
+  let before;
+  coordinator.run = operation => run(() => {
+    Object.assign(state, {
+      activeCalendarId: 'calendar-b', calendarRevision: 0,
+      shiftTypes: structuredClone(state.shiftTypes)
+    });
+    controller.resetTransientState();
+    before = structuredClone(state);
+    return operation();
+  });
+  await findButton(element('configList'), 'Riattiva').click();
+  assert.ok(before);
+  assert.deepEqual(state, before);
+  assert.deepEqual(writes, []);
+  assert.equal(coordinator.busy, false);
+});
+
+test('il retry di una tipologia si ferma se il calendario cambia durante la rivalidazione', async () => {
+  let writes = 0;
+  const { state, coordinator, controller } = await prepareTypeConflict({
+    persistCalendar: async () => {
+      writes++;
+      return { ok: false, conflict: true, error: new Error('Revisione obsoleta.') };
+    },
+    recoverConflict: async () => false
+  });
+  const archiving = findButton(element('configList'), 'Archivia').click();
+  await confirmPrimaryDialog('Archivia tipologia');
+  await archiving;
+  assert.equal(writes, 1);
+
+  const retry = findButton(element('configList'), 'Riprova operazione').click();
+  Object.assign(state, {
+    activeCalendarId: 'calendar-b', calendarRevision: 0, calendarConflict: null,
+    shifts: structuredClone(state.shifts), shiftTypes: structuredClone(state.shiftTypes)
+  });
+  controller.resetTransientState();
+  const before = structuredClone(state);
+  await retry;
+  assert.deepEqual(state, before);
+  assert.equal(writes, 1);
+  assert.equal(coordinator.busy, false);
+  assert.equal(element('appDialog').open, false);
+});
+
+test('una conferma di inserimento manuale di A non salva la nuova bozza di B', async () => {
+  const writes = [];
+  const { state, coordinator, controller } = await prepareManualSelection({
+    persistCalendar: async (...args) => { writes.push(args); return { ok: true, revision: 1 }; }
+  });
+  const stale = element('finishManual').click();
+  await waitForDialogTitle('Salvare i turni?');
+
+  Object.assign(state, { activeCalendarId: 'calendar-b', calendarRevision: 0, shifts: {} });
+  controller.resetTransientState();
+  await element('openManual').click();
+  await element('startManual').click();
+  await element('manualChoices').children[0].click();
+  const fresh = element('finishManual').click();
+  await Promise.resolve();
+  const before = structuredClone(state);
+  await element('appDialogActions').children[1].click();
+  await stale;
+  assert.deepEqual(writes, []);
+  assert.deepEqual(state, before);
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(coordinator.busy, false);
+
+  await element('appDialogActions').children[1].click();
+  await fresh;
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][0], 'calendar-b');
+  assert.equal(state.calendarRevision, 1);
 });

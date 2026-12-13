@@ -125,6 +125,181 @@ test('due calendari hanno turni, tipologie e revisioni indipendenti', async () =
   });
 });
 
+test('createCalendar valida il nome normalizzato e conserva i valori predefiniti dello snapshot', async () => {
+  await withStorage(fixture(), async ({ createCalendar, listCalendars, loadCalendarState }) => {
+    for (const name of ['', ' \t\n ', 42, 'a'.repeat(61)]) {
+      const result = await createCalendar({ id: 'invalid-name', name });
+      assert.equal(result.ok, false);
+      assert.equal(result.conflict, false);
+      assert.equal(result.error.code, 'invalid-calendar-name');
+    }
+    assert.deepEqual(await listCalendars(), []);
+
+    const name = 'a'.repeat(59) + '🌙';
+    const created = await createCalendar({ name: `  ${name} \t` });
+    assert.equal(created.ok, true);
+    assert.equal(typeof created.calendar.id, 'string');
+    assert.ok(created.calendar.id.trim());
+    assert.deepEqual(await loadCalendarState(created.calendar.id), {
+      calendar: { ...created.calendar, name, revision: 0 },
+      shifts: {},
+      shiftTypes: [],
+      revision: 0
+    });
+  });
+});
+
+test('i nomi duplicati vengono rifiutati senza riscrivere il calendario preesistente', async () => {
+  const testFixture = fixture();
+  const calendar = { id: 'existing', name: '  Reparto A  ', revision: 4 };
+  testFixture.indexedDB.seed(DATABASE_NAME, {
+    [CALENDARS_STORE]: { existing: calendar },
+    [SHIFTS_STORE]: { 'calendar:existing': { '2026-06-01': [shift('original', 'M2')] } },
+    [SHIFT_TYPES_STORE]: { 'calendar:existing': [type('M2', 'M2')] }
+  }, 2);
+
+  await withStorage(testFixture, async ({ createCalendar, loadCalendarState, listCalendars }) => {
+    const before = await loadCalendarState('existing');
+    for (const name of ['Reparto A', 'reparto a', ' \tReparto A  ']) {
+      const result = await createCalendar({ id: 'duplicate-name', name });
+      assert.equal(result.ok, false);
+      assert.equal(result.conflict, true);
+      assert.equal(result.error.code, 'duplicate-calendar-name');
+    }
+
+    assert.deepEqual(await listCalendars(), [calendar]);
+    assert.deepEqual(await loadCalendarState('existing'), before);
+    assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, 'calendar:duplicate-name'), undefined);
+    assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFT_TYPES_STORE, 'calendar:duplicate-name'), undefined);
+  });
+});
+
+test('createCalendar confronta i nomi Unicode esistenti senza modificare gli snapshot', async () => {
+  const testFixture = fixture();
+  await withStorage(testFixture, async ({ createCalendar, listCalendars, loadCalendarState }) => {
+    const duplicates = [
+      ['Lavoro', ['LAVORO']],
+      ['Caffè', ['CAFFÈ', 'Caffe\u0300']],
+      ['ΟΣ', ['οσ']]
+    ];
+    for (const [index, [name]] of duplicates.entries()) {
+      const created = await createCalendar({
+        id: `existing-${index}`,
+        name,
+        shifts: { '2026-06-01': [shift('original', 'M2')] },
+        shiftTypes: [type('M2', 'M2')]
+      });
+      assert.equal(created.ok, true);
+      assert.equal(created.calendar.name, name);
+    }
+
+    const existing = await listCalendars();
+    const snapshots = await Promise.all(existing.map(({ id }) => loadCalendarState(id)));
+    for (const [name, variants] of duplicates) {
+      for (const duplicateName of variants) {
+        const id = `duplicate-${duplicateName}`;
+        const result = await createCalendar({ id, name: duplicateName });
+        assert.equal(result.ok, false, `Duplicato di ${name}: ${duplicateName}`);
+        assert.equal(result.conflict, true);
+        assert.equal(result.error.code, 'duplicate-calendar-name');
+        assert.equal(await loadCalendarState(id), null);
+        assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, `calendar:${id}`), undefined);
+        assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFT_TYPES_STORE, `calendar:${id}`), undefined);
+      }
+    }
+    assert.deepEqual(await listCalendars(), existing);
+    assert.deepEqual(await Promise.all(existing.map(({ id }) => loadCalendarState(id))), snapshots);
+
+    for (const name of ['Caffe', 'Lavoro 2']) {
+      const created = await createCalendar({ name });
+      assert.equal(created.ok, true);
+      assert.equal((await loadCalendarState(created.calendar.id)).calendar.name, name);
+    }
+    assert.equal((await listCalendars()).length, existing.length + 2);
+  });
+});
+
+async function assertConcurrentCalendarNames(firstName, secondName) {
+  const testFixture = fixture();
+  await withStorage(testFixture, async ({ createCalendar, listCalendars, loadCalendarState }) => {
+    await listCalendars();
+    const database = testFixture.indexedDB.databasesByName.get(DATABASE_NAME);
+    const transaction = database.transaction.bind(database);
+    const gate = testFixture.indexedDB.holdNextComplete();
+    const first = createCalendar({ id: 'first', name: firstName, shiftTypes: [type('M2', 'M2')] });
+
+    await gate.held;
+    let notifySecondTransaction;
+    const secondTransaction = new Promise(resolve => { notifySecondTransaction = resolve; });
+    database.transaction = (stores, mode) => {
+      const next = transaction(stores, mode);
+      if (mode === 'readwrite' && stores.includes(CALENDARS_STORE)) {
+        // Model the native scheduler for overlapping write transactions.
+        const enqueue = next.enqueue.bind(next);
+        next.enqueue = (...args) => { void first.then(() => enqueue(...args)); };
+        notifySecondTransaction();
+      }
+      return next;
+    };
+
+    const second = createCalendar({ id: 'second', name: secondName });
+    await Promise.race([secondTransaction, second]);
+    gate.release();
+    const [created, duplicate] = await Promise.all([first, second]);
+    assert.equal(created.ok, true);
+    assert.equal(duplicate.ok, false);
+    assert.equal(duplicate.conflict, true);
+    assert.equal(duplicate.error.code, 'duplicate-calendar-name');
+
+    assert.equal(created.calendar.name, firstName);
+    assert.deepEqual(await listCalendars(), [created.calendar]);
+    assert.deepEqual(await loadCalendarState('first'), {
+      calendar: created.calendar, shifts: {}, shiftTypes: [type('M2', 'M2')], revision: 0
+    });
+    assert.equal(await loadCalendarState('second'), null);
+    assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, 'calendar:second'), undefined);
+    assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFT_TYPES_STORE, 'calendar:second'), undefined);
+  });
+}
+
+test('due creazioni concorrenti persistono un solo calendario con lo stesso nome', { timeout: 5000 }, async () => {
+  await assertConcurrentCalendarNames('Squadra', '  SQUADRA  ');
+});
+
+test('due creazioni concorrenti persistono un solo calendario con nomi Unicode equivalenti', { timeout: 5000 }, async () => {
+  await assertConcurrentCalendarNames('Caffe\u0300 ΟΣ', 'CAFFÈ οσ');
+});
+
+test('le tipologie predefinite sono copie indipendenti e le tipologie esplicite restano supportate', async () => {
+  await withStorage(fixture(), async ({
+    createCalendar, createDefaultShiftTypes, initializeLocalCalendar, loadCalendarState, saveCalendarState
+  }) => {
+    const local = await initializeLocalCalendar();
+    assert.equal(local.ok, true);
+    const defaultsA = createDefaultShiftTypes();
+    const defaultsB = createDefaultShiftTypes();
+    assert.deepEqual(defaultsA, local.shiftTypes);
+    assert.deepEqual(defaultsB, local.shiftTypes);
+    assert.notEqual(defaultsA, defaultsB);
+    defaultsA.forEach((record, index) => assert.notEqual(record, defaultsB[index]));
+
+    assert.equal((await createCalendar({ id: 'first', name: 'Primo', shiftTypes: defaultsA })).ok, true);
+    assert.equal((await createCalendar({ id: 'second', name: 'Secondo', shiftTypes: defaultsB })).ok, true);
+    assert.equal((await createCalendar({ id: 'empty', name: 'Vuoto', shiftTypes: [] })).ok, true);
+    const first = await loadCalendarState('first');
+    first.shiftTypes[0].description = 'Tipologia modificata';
+    assert.equal((await saveCalendarState('first', first, first.revision)).ok, true);
+
+    defaultsA[0].color = '#000000';
+    assert.deepEqual(defaultsB, local.shiftTypes);
+    assert.deepEqual(createDefaultShiftTypes(), local.shiftTypes);
+    assert.deepEqual((await loadCalendarState('first')).shiftTypes, first.shiftTypes);
+    assert.deepEqual((await loadCalendarState('second')).shiftTypes, local.shiftTypes);
+    assert.deepEqual((await loadCalendarState('empty')).shiftTypes, []);
+    assert.deepEqual((await loadCalendarState('local-default')).shiftTypes, local.shiftTypes);
+  });
+});
+
 test('creazione atomica fallita non lascia catalogo o snapshot parziali', async () => {
   const testFixture = fixture();
 
@@ -138,6 +313,8 @@ test('creazione atomica fallita non lascia catalogo o snapshot parziali', async 
     });
 
     assert.equal(result.ok, false);
+    assert.equal(result.conflict, false);
+    assert.equal(result.error.code, undefined);
     assert.deepEqual(await listCalendars(), []);
     assert.equal(testFixture.indexedDB.read(DATABASE_NAME, CALENDARS_STORE, 'atomic'), undefined);
     assert.equal(testFixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, 'calendar:atomic'), undefined);

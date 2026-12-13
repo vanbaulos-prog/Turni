@@ -5,7 +5,8 @@ import {
   createActiveCalendarSaver,
   loadActiveCalendarIntoState,
   normalizeActiveCalendarShifts,
-  reloadActiveCalendarState
+  reloadActiveCalendarState,
+  switchActiveCalendar
 } from '../src/services/active-calendar.js';
 import { FakeIndexedDB, FakeLocalStorage } from './fake-indexeddb.mjs';
 
@@ -56,11 +57,13 @@ function calendarResult({ id = 'local-default', revision = 0, shifts = {}, shift
   };
 }
 
-function reloadFixture({ id = 'calendar-active', metadataId = id, revision = 5, shifts = {}, shiftTypes = [] } = {}) {
+function reloadFixture({
+  id = 'calendar-active', metadataId = id, name = 'Attivo', revision = 5, shifts = {}, shiftTypes = []
+} = {}) {
   const indexedDB = new FakeIndexedDB();
   indexedDB.seed(DATABASE_NAME, {
     [CALENDARS_STORE]: {
-      [id]: { id: metadataId, name: 'Attivo', createdAt: '2026-01-01', updatedAt: '2026-01-01', revision }
+      [id]: { id: metadataId, name, createdAt: '2026-01-01', updatedAt: '2026-01-01', revision }
     },
     [SHIFTS_STORE]: { ['calendar:' + id]: shifts },
     [SHIFT_TYPES_STORE]: { ['calendar:' + id]: shiftTypes }
@@ -74,6 +77,14 @@ function stateBeforeReload() {
   state.calendarRevision = 2;
   state.shifts = { '2026-08-01': [{ id: 'local-shift', kind: 'all-day', typeId: 'OLD' }] };
   state.shiftTypes = [{ id: 'OLD', code: 'OLD', description: 'Locale', color: '#123456' }];
+  return state;
+}
+
+function stateBeforeSwitch() {
+  const state = stateBeforeReload();
+  state.activeCalendarName = 'Calendario A';
+  state.calendarConflict = { calendarId: state.activeCalendarId, expectedRevision: state.calendarRevision };
+  state.draft = { date: state.selectedKey, typeId: 'OLD' };
   return state;
 }
 
@@ -476,4 +487,292 @@ test('un errore di lettura non modifica lo stato e non tenta scritture', async (
   } finally {
     restoreGlobal('indexedDB', originalIndexedDB);
   }
+});
+
+test('il riallineamento rifiuta turni malformati e riparte solo con una nuova lettura esplicita', async () => {
+  const date = '2026-12-01';
+  const invalidCases = [
+    { entry: null, error: /voce non valida/ },
+    {
+      entry: { id: 'bad-time', kind: 'timed', typeId: 'N', startTime: '24:00', endTime: '06:00' },
+      error: /Orari assenti o non validi/
+    }
+  ];
+  const shiftTypes = [{ id: 'N', code: 'N', description: 'Notte', color: '#7776b5', archived: true }];
+  const validShifts = {
+    [date]: [
+      { id: 'historic-day', kind: 'all-day', typeId: 'N' },
+      { id: 'historic-night', kind: 'timed', typeId: 'N', startTime: '22:00', endTime: '06:00' }
+    ]
+  };
+
+  for (const { entry, error } of invalidCases) {
+    const invalidShifts = { [date]: [entry] };
+    const fixture = reloadFixture({ shifts: invalidShifts, shiftTypes });
+    const database = fixture.indexedDB.databasesByName.get(DATABASE_NAME);
+    const transaction = database.transaction.bind(database);
+    const modes = [];
+    database.transaction = (stores, mode) => {
+      modes.push(mode);
+      return transaction(stores, mode);
+    };
+    fixture.localStorage.setItem('gloriaCalendarData', 'legacy-unchanged');
+
+    await withStorage(fixture, async ({ saveCalendarState }) => {
+      const state = stateBeforeSwitch();
+      const id = state.activeCalendarId;
+      const before = structuredClone(state);
+      const references = { ...state };
+      await assert.rejects(reloadActiveCalendarState(state), error);
+      assert.deepEqual(state, before);
+      for (const [key, value] of Object.entries(references)) assert.strictEqual(state[key], value);
+      assert.deepEqual(modes, ['readonly']);
+      assert.deepEqual(fixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, 'calendar:' + id), invalidShifts);
+
+      // Simulate a valid snapshot saved by another context before the explicit retry.
+      const saved = await saveCalendarState(id, { shifts: validShifts, shiftTypes }, 5);
+      assert.equal(saved.ok, true);
+      const result = await reloadActiveCalendarState(state);
+      assert.deepEqual(state, {
+        ...before,
+        shifts: validShifts,
+        shiftTypes,
+        calendarRevision: saved.revision,
+        calendarConflict: null
+      });
+      assert.strictEqual(state.shifts, result.shifts);
+      assert.deepEqual(modes, ['readonly', 'readwrite', 'readonly']);
+      assert.equal(fixture.localStorage.getItem('gloriaCalendarData'), 'legacy-unchanged');
+    });
+  }
+});
+
+test('il bootstrap continua a lasciare la normalizzazione iniziale al percorso previsto', async () => {
+  const date = '2026-12-01';
+  const shifts = { [date]: 'M2' };
+  const state = createInitialState();
+  await loadActiveCalendarIntoState(state, async () => calendarResult({ shifts }));
+  assert.strictEqual(state.shifts, shifts);
+
+  let savedShifts;
+  const result = await normalizeActiveCalendarShifts(state, async snapshot => {
+    savedShifts = snapshot.shifts;
+    return { ok: true };
+  });
+  assert.equal(result.changed, true);
+  assert.deepEqual(savedShifts[date], [{ id: `legacy:${date}:0`, kind: 'all-day', typeId: 'M2' }]);
+  assert.equal(shifts[date], 'M2');
+});
+
+test('il cambio A → B attiva lo snapshot completo dopo la lettura senza scrivere né trasferire il conflitto', async () => {
+  const id = 'calendar-b';
+  const name = 'Calendario B';
+  const shifts = { '2026-08-03': [{ id: 'b-shift', kind: 'all-day', typeId: 'B' }] };
+  const shiftTypes = [{ id: 'B', code: 'B', description: 'Turno B', color: '#123456' }];
+  const fixture = reloadFixture({ id, name, revision: 9, shifts, shiftTypes });
+  const database = fixture.indexedDB.databasesByName.get(DATABASE_NAME);
+  const transaction = database.transaction.bind(database);
+  const modes = [];
+  database.transaction = (stores, mode) => {
+    modes.push(mode);
+    return transaction(stores, mode);
+  };
+  fixture.localStorage.setItem('gloriaCalendarData', 'legacy-unchanged');
+
+  await withStorage(fixture, async () => {
+    const state = stateBeforeSwitch();
+    const before = structuredClone(state);
+    const draft = state.draft;
+    const gate = fixture.indexedDB.holdNextComplete();
+    const switching = switchActiveCalendar(state, id);
+    try {
+      await Promise.race([gate.held, switching]);
+      assert.deepEqual(state, before);
+    } finally {
+      gate.release();
+    }
+
+    const result = await switching;
+    assert.equal(result.calendar.name, name);
+    assert.deepEqual(state, {
+      ...before,
+      activeCalendarId: id,
+      activeCalendarName: name,
+      calendarRevision: 9,
+      shifts,
+      shiftTypes,
+      calendarConflict: null
+    });
+    assert.strictEqual(state.draft, draft);
+    assert.deepEqual(modes, ['readonly']);
+    assert.equal(fixture.localStorage.getItem('gloriaCalendarData'), 'legacy-unchanged');
+  });
+});
+
+test('il bootstrap e lo stesso saver funzionano con revisioni e dati isolati nel giro A → B → A', async () => {
+  const fixture = { indexedDB: new FakeIndexedDB(), localStorage: new FakeLocalStorage() };
+  await withStorage(fixture, async ({ createCalendar, loadCalendarState }) => {
+    const state = createInitialState();
+    await loadActiveCalendarIntoState(state);
+    const idA = state.activeCalendarId;
+    const saver = createActiveCalendarSaver(state);
+    const date = '2026-08-05';
+    const shiftsA = { [date]: [{ id: 'a-shift', kind: 'all-day', typeId: 'M2' }] };
+    const typesA = state.shiftTypes;
+    assert.equal((await saver({ shifts: shiftsA, shiftTypes: typesA })).revision, 1);
+
+    const idB = 'calendar-b';
+    const typesB = [{ id: 'M2', code: 'M2', description: 'Personale', color: '#123456' }];
+    assert.equal((await createCalendar({ id: idB, name: 'Personale', shiftTypes: typesB })).ok, true);
+    await switchActiveCalendar(state, idB);
+    assert.equal(state.calendarRevision, 0);
+    assert.deepEqual(state.shifts, {});
+    assert.deepEqual(state.shiftTypes, typesB);
+
+    const shiftsB = { [date]: [{ id: 'b-shift', kind: 'all-day', typeId: 'M2' }] };
+    assert.equal((await saver({ shifts: shiftsB, shiftTypes: typesB })).revision, 1);
+    assert.equal((await saver({ shifts: shiftsB, shiftTypes: typesB })).revision, 2);
+
+    await switchActiveCalendar(state, idA);
+    assert.equal(state.activeCalendarId, idA);
+    assert.equal(state.activeCalendarName, 'Calendario locale');
+    assert.equal(state.calendarRevision, 1);
+    assert.deepEqual(state.shifts, shiftsA);
+    assert.deepEqual(state.shiftTypes, typesA);
+    const persistedB = await loadCalendarState(idB);
+    assert.equal(persistedB.revision, 2);
+    assert.deepEqual(persistedB.shifts, shiftsB);
+    assert.deepEqual(persistedB.shiftTypes, typesB);
+  });
+});
+
+test('un calendario inesistente o un ID non valido lasciano invariato tutto lo stato', async () => {
+  await withStorage(reloadFixture(), async () => {
+    const state = stateBeforeSwitch();
+    const before = structuredClone(state);
+    await assert.rejects(switchActiveCalendar(state, 'missing-calendar'), /non è disponibile/);
+    assert.deepEqual(state, before);
+    await assert.rejects(switchActiveCalendar(state, '  '), /identificativo/i);
+    assert.deepEqual(state, before);
+  });
+});
+
+test('il cambio propaga un errore di lettura, conserva lo stato e non ritenta', async () => {
+  const id = 'calendar-b';
+  const fixture = reloadFixture({ id });
+  const database = fixture.indexedDB.databasesByName.get(DATABASE_NAME);
+  const error = new Error('Lettura fallita.');
+  const modes = [];
+  database.transaction = (_stores, mode) => {
+    modes.push(mode);
+    throw error;
+  };
+
+  await withStorage(fixture, async () => {
+    const state = stateBeforeSwitch();
+    const before = structuredClone(state);
+    const references = { ...state };
+    await assert.rejects(switchActiveCalendar(state, id), failure => failure === error);
+    assert.deepEqual(state, before);
+    for (const [key, value] of Object.entries(references)) assert.strictEqual(state[key], value);
+    assert.deepEqual(modes, ['readonly']);
+  });
+});
+
+test('il cambio rifiuta metadati, revisioni e dati dello snapshot non validi senza modifiche parziali', async () => {
+  const id = 'calendar-b';
+  const invalidSnapshots = [
+    { options: { metadataId: 'wrong-id' }, error: /stato valido e completo/ },
+    { options: { name: '  ' }, error: /nome valido/ },
+    { options: { name: null }, error: /nome valido/ },
+    { options: { revision: -1 }, error: /stato valido e completo/ },
+    { options: { revision: '5' }, error: /stato valido e completo/ },
+    { options: { shifts: [] }, error: /stato valido e completo/ },
+    { options: { shiftTypes: {} }, error: /Snapshot incompleto/ }
+  ];
+
+  for (const { options, error } of invalidSnapshots) {
+    await withStorage(reloadFixture({ id, ...options }), async () => {
+      const state = stateBeforeSwitch();
+      const before = structuredClone(state);
+      await assert.rejects(switchActiveCalendar(state, id), error);
+      assert.deepEqual(state, before);
+    });
+  }
+});
+
+test('il cambio rifiuta giornate e turni malformati senza modificare lo stato né scrivere', async () => {
+  const id = 'calendar-b';
+  const date = '2026-12-01';
+  const allDay = { id: 'day', kind: 'all-day', typeId: 'M2' };
+  const timed = { id: 'night', kind: 'timed', typeId: 'N', startTime: '22:00', endTime: '06:00' };
+  const cases = [
+    ['turno nullo dopo un turno valido', { [date]: [allDay, null] }],
+    ['turno primitivo', { [date]: ['M2'] }],
+    ['ID mancante', { [date]: [{ ...allDay, id: undefined }] }],
+    ['ID vuoto', { [date]: [{ ...allDay, id: ' ' }] }],
+    ['ID non testuale', { [date]: [{ ...allDay, id: 1 }] }],
+    ['ID duplicato tra giornate', { [date]: [allDay], '2026-12-02': [allDay] }],
+    ['kind non supportato', { [date]: [{ ...allDay, kind: 'weekly' }] }],
+    ['typeId assente', { [date]: [{ ...allDay, typeId: undefined }] }],
+    ['typeId vuoto', { [date]: [{ ...allDay, typeId: ' ' }] }],
+    ['giornata non rappresentata da un array', { [date]: allDay }],
+    ['formato della data non valido', { '2026-12-1': [allDay] }],
+    ['giornata vuota con data impossibile', { '2026-02-29': [] }],
+    ['orario in un turno giornaliero', { [date]: [{ ...allDay, startTime: '08:00' }] }],
+    ['endDate in un turno giornaliero', { [date]: [{ ...allDay, endDate: '2026-12-02' }] }],
+    ['orario fuori intervallo', { [date]: [{ ...timed, startTime: '24:00' }] }],
+    ['orario non testuale', { [date]: [{ ...timed, endTime: ['06:00'] }] }],
+    ['orario finale assente', { [date]: [{ ...timed, endTime: undefined }] }],
+    ['durata nulla', { [date]: [{ ...timed, endTime: '22:00' }] }],
+    ['endDate impossibile', { [date]: [{ ...timed, endDate: '2026-12-32' }] }],
+    ['fine del notturno nella stessa data', { [date]: [{ ...timed, endDate: date }] }],
+    ['fine precedente alla data iniziale', { [date]: [{ ...timed, endDate: '2026-11-30' }] }],
+    ['durata superiore a un giorno', { [date]: [{ ...timed, endDate: '2026-12-03' }] }]
+  ];
+
+  for (const [label, shifts] of cases) {
+    const fixture = reloadFixture({ id, shifts });
+    const database = fixture.indexedDB.databasesByName.get(DATABASE_NAME);
+    const transaction = database.transaction.bind(database);
+    const modes = [];
+    database.transaction = (stores, mode) => {
+      modes.push(mode);
+      return transaction(stores, mode);
+    };
+
+    await withStorage(fixture, async () => {
+      const state = stateBeforeSwitch();
+      const before = structuredClone(state);
+      const references = { ...state };
+      await assert.rejects(switchActiveCalendar(state, id), /Giornata|Turno/, label);
+      assert.deepEqual(state, before, label);
+      for (const [key, value] of Object.entries(references)) assert.strictEqual(state[key], value, label);
+      assert.deepEqual(modes, ['readonly'], label);
+      assert.deepEqual(fixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, 'calendar:' + id), shifts, label);
+    });
+  }
+});
+
+test('il cambio conserva senza normalizzare turni storici sovrapposti e tipologie archiviate', async () => {
+  const id = 'calendar-b';
+  const date = '2026-12-01';
+  const shifts = {
+    [date]: [
+      { id: 'historic-day', kind: 'all-day', typeId: 'N' },
+      { id: 'historic-night', kind: 'timed', typeId: 'N', startTime: '22:00', endTime: '06:00' }
+    ]
+  };
+  const shiftTypes = [{ id: 'N', code: 'N', description: 'Notte', color: '#7776b5', archived: true }];
+  const fixture = reloadFixture({ id, shifts, shiftTypes });
+  const state = stateBeforeSwitch();
+
+  await withStorage(fixture, async () => {
+    const result = await switchActiveCalendar(state, id);
+    assert.deepEqual(state.shifts, shifts);
+    assert.deepEqual(state.shiftTypes, shiftTypes);
+    assert.strictEqual(state.shifts, result.shifts);
+    assert.equal(state.calendarRevision, 5);
+    assert.deepEqual(fixture.indexedDB.read(DATABASE_NAME, SHIFTS_STORE, 'calendar:' + id), shifts);
+  });
 });

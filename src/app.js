@@ -1,9 +1,10 @@
-import { createInitialState } from './services/storage.js';
+import { createCalendar, createDefaultShiftTypes, createInitialState, listCalendars } from './services/storage.js';
 import {
   createActiveCalendarSaver,
   loadActiveCalendarIntoState,
   normalizeActiveCalendarShifts,
-  reloadActiveCalendarState
+  reloadActiveCalendarState,
+  switchActiveCalendar
 } from './services/active-calendar.js';
 import { createOperationCoordinator } from './services/operation-coordinator.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
@@ -14,30 +15,67 @@ import { createEditController, createConfigController } from './components/edit-
 
 const state = createInitialState();
 const THEME_KEY = 'gloriaCalendarTheme';
+let calendarInterfaceBlocked = false;
 
 function setStateOperationBusy(busy) {
   const app = document.querySelector('.app');
   const status = document.getElementById('stateOperationStatus');
   if (app) app.setAttribute('aria-busy', String(busy));
-  if (status) status.hidden = !busy;
-
-  const controls = document.querySelectorAll(
-    '#openManual, #openEdit, #openConfig, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input'
-  );
+  if (status) status.hidden = !busy && !calendarInterfaceBlocked;
 
   if (busy) {
+    const controls = document.querySelectorAll(
+      '#calendarSelect, #newCalendarButton, #openManual, #openEdit, #openConfig, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input'
+    );
     setStateOperationBusy.disabledControls = [...controls].map(control => [control, control.disabled]);
     setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
     return;
   }
 
-  setStateOperationBusy.disabledControls?.forEach(([control, wasDisabled]) => {
-    control.disabled = wasDisabled;
-  });
+  if (!calendarInterfaceBlocked) {
+    setStateOperationBusy.disabledControls?.forEach(([control, wasDisabled]) => {
+      control.disabled = wasDisabled;
+    });
+  }
   setStateOperationBusy.disabledControls = null;
 }
 
-const stateOperationCoordinator = createOperationCoordinator(setStateOperationBusy);
+const coordinator = createOperationCoordinator(setStateOperationBusy);
+const stateOperationCoordinator = {
+  async run(operation) {
+    if (calendarInterfaceBlocked) return { started: false };
+    return coordinator.run(operation);
+  }
+};
+
+function guardCalendarInterface(event) {
+  if (!calendarInterfaceBlocked) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+function blockInconsistentCalendarInterface() {
+  calendarInterfaceBlocked = true;
+  document.querySelector('.app').inert = true;
+  disableAppControls();
+
+  const status = document.getElementById('stateOperationStatus');
+  status.textContent = 'Operazioni bloccate. Ricarica l’app per riprendere.';
+  status.hidden = false;
+}
+
+async function offerCalendarReload(error) {
+  console.error('Aggiornamento dell’interfaccia del calendario non riuscito:', {
+    calendarId: state.activeCalendarId, error
+  });
+  const shouldReload = await dialog.confirm({
+    title: 'Ricarica l’app',
+    message: 'Il cambio di calendario è riuscito, ma l’aggiornamento dell’interfaccia non è stato completato. Le operazioni sono bloccate. Ricarica l’app per riprendere.',
+    primaryText: 'Ricarica l’app',
+    secondaryText: 'Resta qui'
+  });
+  if (shouldReload) window.location.reload();
+}
 
 function initializeTheme() {
   let savedTheme = null;
@@ -87,7 +125,190 @@ function showCalendar() {
   renderCalendar(state);
 }
 
-async function recoverActiveCalendarConflict({ operation = 'manual' } = {}) {
+function calendarOption(calendar) {
+  const option = document.createElement('option');
+  option.value = calendar.id;
+  option.textContent = calendar.name;
+  return option;
+}
+
+async function confirmPendingCalendarChange(controllers, { title, primaryText }) {
+  if (!controllers.some(controller => controller.hasPendingChanges())) return true;
+  return dialog.confirm({
+    title,
+    message: 'Hai modifiche non salvate che andranno perse.',
+    secondaryText: 'Resta qui',
+    primaryText
+  });
+}
+
+async function activateCalendar(calendarId, select, controllers, createdCalendar) {
+  try {
+    await switchActiveCalendar(state, calendarId);
+  } catch (error) {
+    return { loadError: error };
+  }
+
+  try {
+    controllers.forEach(controller => controller.resetTransientState());
+    if (createdCalendar) select.appendChild(calendarOption(createdCalendar));
+    select.value = state.activeCalendarId;
+    select.selectedOptions[0].textContent = state.activeCalendarName;
+    showCalendar();
+  } catch (error) {
+    blockInconsistentCalendarInterface();
+    return { interfaceError: error };
+  }
+
+  try {
+    const { saveLastActiveCalendarId } = await loadCalendarPreferences();
+    const result = saveLastActiveCalendarId(state.activeCalendarId);
+    if (!result.ok) throw result.error;
+  } catch (error) {
+    console.warn('Ultimo calendario attivo non memorizzato:', error);
+  }
+  return { activated: true };
+}
+
+async function changeActiveCalendar(event, controllers) {
+  if (calendarInterfaceBlocked) return;
+  const select = event.currentTarget;
+  const calendarId = select.value;
+  select.value = state.activeCalendarId;
+  if (calendarId === state.activeCalendarId) return;
+
+  if (!calendarId) {
+    await dialog.warning({ title: 'Calendario non disponibile', message: 'Seleziona un calendario dall’elenco.' });
+    return;
+  }
+
+  const operation = await stateOperationCoordinator.run(async () => {
+    const confirmed = await confirmPendingCalendarChange(controllers, {
+      title: 'Vuoi cambiare calendario?', primaryText: 'Cambia calendario'
+    });
+    if (confirmed) return activateCalendar(calendarId, select, controllers);
+  });
+
+  if (!operation.started) {
+    await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento dell’operazione prima di cambiare calendario.' });
+  } else if (operation.result && 'interfaceError' in operation.result) {
+    await offerCalendarReload(operation.result.interfaceError);
+  } else if (operation.result && 'loadError' in operation.result) {
+    const { loadError } = operation.result;
+    await dialog.error({
+      title: 'Calendario non caricato',
+      message: `Il calendario attivo è rimasto invariato. ${loadError?.message || String(loadError)}`
+    });
+  }
+}
+
+async function promptCalendarName(feedback) {
+  if (!feedback) return dialog.prompt();
+
+  // The prompt owns the form. Restore the attempted name when the queued prompt receives focus.
+  const modal = document.getElementById('appDialog');
+  function restoreName(event) {
+    const field = event.target;
+    if (field.id !== 'appDialogPromptInput') return;
+    modal.removeEventListener('focusin', restoreName);
+    field.value = feedback.name;
+    field.setAttribute('aria-invalid', 'true');
+    document.getElementById('appDialogPromptError').textContent = feedback.message;
+  }
+
+  modal.addEventListener('focusin', restoreName);
+  try {
+    return await dialog.prompt();
+  } finally {
+    modal.removeEventListener('focusin', restoreName);
+  }
+}
+
+async function createAndActivateCalendar(select, controllers) {
+  let feedback;
+  let confirmed = false;
+  while (true) {
+    const name = await promptCalendarName(feedback);
+    if (name === null) return;
+
+    if (!confirmed) {
+      confirmed = await confirmPendingCalendarChange(controllers, {
+        title: 'Vuoi creare e aprire il nuovo calendario?', primaryText: 'Crea e apri'
+      });
+      if (!confirmed) return;
+    }
+
+    // The prompt is closed before writing. Esc cannot cancel a transaction already in progress.
+    const result = await createCalendar({ name, shifts: {}, shiftTypes: createDefaultShiftTypes() });
+    if (result.ok) {
+      const { calendar } = result;
+      const activation = await activateCalendar(calendar.id, select, controllers, calendar);
+      if ('loadError' in activation) select.appendChild(calendarOption(calendar));
+      return activation;
+    }
+
+    feedback = {
+      name,
+      message: result.error?.code === 'duplicate-calendar-name'
+        ? 'Esiste già un calendario con questo nome'
+        : 'Non è stato possibile creare il calendario. Riprova.'
+    };
+  }
+}
+
+async function createNewCalendar(button, select, controllers) {
+  if (calendarInterfaceBlocked || coordinator.busy) return;
+
+  let focusTarget = button;
+  try {
+    const operation = await stateOperationCoordinator.run(() => createAndActivateCalendar(select, controllers));
+    if (!operation.started) return;
+    const { result } = operation;
+    if (result?.activated) {
+      focusTarget = select;
+    } else if (result && 'interfaceError' in result) {
+      await offerCalendarReload(result.interfaceError);
+    } else if (result && 'loadError' in result) {
+      await dialog.error({
+        title: 'Calendario creato. Non è stato possibile aprirlo',
+        message: 'Il calendario precedente è ancora attivo. Puoi aprire il nuovo calendario dal selettore.'
+      });
+    }
+  } finally {
+    if (!calendarInterfaceBlocked && !focusTarget.disabled) focusTarget.focus();
+  }
+}
+
+async function loadCalendarSelector(activeCalendar) {
+  const select = document.getElementById('calendarSelect');
+  const populate = calendars => {
+    select.replaceChildren(...calendars.map(calendarOption));
+    select.value = state.activeCalendarId;
+  };
+  populate([activeCalendar]);
+
+  try {
+    const calendars = await listCalendars();
+    const selected = calendars.find(calendar => calendar.id === state.activeCalendarId);
+    if (!selected) {
+      await dialog.warning({ title: 'Calendario non disponibile', message: 'Il calendario attivo non compare più nel catalogo. Il cambio è sospeso.' });
+      return;
+    }
+    state.activeCalendarName = selected.name;
+    populate(calendars);
+  } catch (error) {
+    await dialog.error({
+      title: 'Elenco calendari non caricato',
+      message: `Il calendario attivo resta disponibile. ${error?.message || String(error)}`
+    });
+    return;
+  }
+
+  return select;
+}
+
+async function recoverActiveCalendarConflict({ operation = 'manual', isCurrent }) {
+  if (calendarInterfaceBlocked || !isCurrent()) return false;
   const context = operation === 'edit'
     ? {
       message: 'Il calendario è stato modificato da un\'altra sessione. La modifica del turno non è stata salvata, ma i valori proposti restano nel pannello. Carica la versione più recente per confrontarli e decidere come continuare.',
@@ -117,11 +338,15 @@ async function recoverActiveCalendarConflict({ operation = 'manual' } = {}) {
     primaryText: 'Carica la versione più recente',
     secondaryText: 'Resta qui'
   });
-  if (!shouldReload) return false;
+  if (!shouldReload || !isCurrent()) return false;
 
   let reloadOperation;
   try {
-    reloadOperation = await stateOperationCoordinator.run(() => reloadActiveCalendarState(state));
+    reloadOperation = await stateOperationCoordinator.run(async () => {
+      if (!isCurrent()) return false;
+      await reloadActiveCalendarState(state);
+      return true;
+    });
   } catch (error) {
     await dialog.error({
       title: 'Calendario non ricaricato',
@@ -138,18 +363,23 @@ async function recoverActiveCalendarConflict({ operation = 'manual' } = {}) {
     return false;
   }
 
+  if (!reloadOperation.result || !isCurrent()) return false;
   renderCalendar(state);
   await dialog.success({
     title: 'Versione più recente caricata',
     message: context.success
   });
-  return true;
+  return isCurrent();
+}
+
+function disableAppControls() {
+  document.querySelectorAll('.app button, .app input, .app select').forEach(control => {
+    control.disabled = true;
+  });
 }
 
 async function blockApp(message) {
-  document.querySelectorAll('.app button, .app input').forEach(control => {
-    control.disabled = true;
-  });
+  disableAppControls();
   const detail = document.getElementById('dayDetail');
   if (detail) detail.textContent = message;
   await dialog.error({ title: 'Operazioni bloccate', message });
@@ -165,6 +395,31 @@ function describeAnomalies(anomalies) {
   const remaining = anomalies.length - details.length;
   if (remaining > 0) details.push(`… e altre ${remaining} anomalie.`);
   return `La verifica dei turni del calendario attivo ha rilevato ${anomalies.length} anomalie. Nessun turno è stato modificato. Le operazioni sono state bloccate per proteggere i dati.\n\n${details.join('\n')}`;
+}
+
+function loadCalendarPreferences() {
+  // The preference module is outside the current PWA precache.
+  const moduleUrl = new URL('./services/calendar-preferences.js', import.meta.url);
+  return import(moduleUrl.href);
+}
+
+async function loadStartupCalendar() {
+  const calendars = await listCalendars();
+  let preferredId;
+  try {
+    const { readLastActiveCalendarId } = await loadCalendarPreferences();
+    preferredId = readLastActiveCalendarId();
+    if (preferredId && calendars.some(calendar => calendar.id === preferredId)) {
+      return await switchActiveCalendar(state, preferredId);
+    }
+  } catch (error) {
+    const fallback = calendars.find(calendar => calendar.id === 'local-default') ?? calendars[0];
+    // The usual fallback cannot retry or normalize the very snapshot just rejected above.
+    if (preferredId && fallback?.id === preferredId) throw error;
+    console.warn('Ultimo calendario non ripristinato. Verrà usato il calendario iniziale.', error);
+  }
+
+  return loadActiveCalendarIntoState(state);
 }
 
 async function normalizeLoadedShifts(saveActiveCalendarState) {
@@ -196,8 +451,10 @@ async function initializeApp() {
   initializeTheme();
   setupThemeToggle();
   let saveActiveCalendarState;
+  let activeCalendar;
   try {
-    await loadActiveCalendarIntoState(state);
+    ({ calendar: activeCalendar } = await loadStartupCalendar());
+    state.activeCalendarName = activeCalendar.name;
     saveActiveCalendarState = createActiveCalendarSaver(state);
   } catch (error) {
     console.error('Caricamento dati non riuscito:', error);
@@ -243,27 +500,44 @@ async function initializeApp() {
     console.warn('Diagnostica delle tipologie non completata:', error);
   }
 
-  createManualController(
+  const manualController = createManualController(
     state,
     saveActiveCalendarState,
     showCalendar,
     stateOperationCoordinator,
     recoverActiveCalendarConflict
   );
-  createEditController(
+  const editController = createEditController(
     state,
     saveActiveCalendarState,
     showCalendar,
     stateOperationCoordinator,
     recoverActiveCalendarConflict
   );
-  createConfigController(
+  const configController = createConfigController(
     state,
     saveActiveCalendarState,
     showCalendar,
     stateOperationCoordinator,
     recoverActiveCalendarConflict
   );
+  const select = await loadCalendarSelector(activeCalendar);
+  if (select) {
+    const controllers = [manualController, editController, configController];
+    const app = document.querySelector('.app');
+    for (const eventName of ['click', 'change', 'keydown', 'input']) {
+      app.addEventListener(eventName, guardCalendarInterface, true);
+    }
+    select.addEventListener('change', event => changeActiveCalendar(event, controllers).catch(error => {
+      console.error('Operazione di cambio calendario non completata:', error);
+    }));
+    const newCalendarButton = document.getElementById('newCalendarButton');
+    newCalendarButton.addEventListener('click', () => createNewCalendar(newCalendarButton, select, controllers).catch(error => {
+      console.error('Operazione di creazione calendario non completata:', error);
+    }));
+    select.disabled = false;
+    newCalendarButton.disabled = false;
+  }
 
   document.getElementById('prev').addEventListener('click', () => changeMonth(state, -1));
   document.getElementById('next').addEventListener('click', () => changeMonth(state, 1));

@@ -1,5 +1,5 @@
 import { initializeLocalCalendar, loadCalendarState, saveCalendarState } from './storage.js';
-import { normalizeShifts } from './shift-utils.js';
+import { getShiftInterval, normalizeShifts } from './shift-utils.js';
 
 function validateLoadedCalendar(result, expectedCalendarId = result?.calendar?.id) {
   if (!result?.ok) {
@@ -30,6 +30,39 @@ function validateLoadedCalendar(result, expectedCalendarId = result?.calendar?.i
   return { calendarId, revision, shifts, shiftTypes };
 }
 
+function validateSnapshotShifts(shifts) {
+  const shiftIds = new Set();
+  for (const [date, entries] of Object.entries(shifts)) {
+    if (!Array.isArray(entries) || !getShiftInterval(date, { kind: 'all-day' }).valid) {
+      throw new Error(`Giornata non valida nello snapshot: ${date}.`);
+    }
+
+    for (const [index, entry] of entries.entries()) {
+      const location = `Turno ${index + 1} della giornata ${date}`;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`${location}: voce non valida.`);
+      }
+      if (typeof entry.id !== 'string' || !entry.id.trim() || shiftIds.has(entry.id)) {
+        throw new Error(`${location}: identificativo assente, non valido o duplicato.`);
+      }
+      if (typeof entry.typeId !== 'string' || !entry.typeId.trim()) {
+        throw new Error(`${location}: identificativo della tipologia non valido.`);
+      }
+      if (entry.kind === 'all-day'
+        && (entry.startTime !== undefined || entry.endTime !== undefined || entry.endDate !== undefined)) {
+        throw new Error(`${location}: un turno a giornata intera non può specificare orari o una data finale.`);
+      }
+      if (entry.kind === 'timed' && (typeof entry.startTime !== 'string' || typeof entry.endTime !== 'string')) {
+        throw new Error(`${location}: gli orari devono essere stringhe.`);
+      }
+
+      const interval = getShiftInterval(date, entry);
+      if (!interval.valid) throw new Error(`${location}: ${interval.error}`);
+      shiftIds.add(entry.id);
+    }
+  }
+}
+
 /** Loads the bootstrapped local calendar into the shared application state. */
 export async function loadActiveCalendarIntoState(state, initializeCalendar = initializeLocalCalendar) {
   const result = await initializeCalendar();
@@ -52,6 +85,7 @@ export async function reloadActiveCalendarState(state) {
   const result = await loadCalendarState(activeCalendarId);
   if (!result) throw new Error('Il calendario attivo non è più disponibile.');
   const snapshot = validateLoadedCalendar({ ok: true, ...result }, activeCalendarId);
+  validateSnapshotShifts(snapshot.shifts);
 
   state.shifts = snapshot.shifts;
   state.shiftTypes = snapshot.shiftTypes;
@@ -59,6 +93,29 @@ export async function reloadActiveCalendarState(state) {
   if (state.calendarConflict?.calendarId === activeCalendarId) {
     state.calendarConflict = null;
   }
+  return result;
+}
+
+/** Loads and activates an existing calendar. Callers coordinate with pending operations. */
+export async function switchActiveCalendar(state, calendarId) {
+  const result = await loadCalendarState(calendarId);
+  if (!result) throw new Error('Il calendario richiesto non è disponibile.');
+
+  const snapshot = validateLoadedCalendar({ ok: true, ...result }, calendarId);
+  const name = result.calendar.name;
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new Error('Il calendario richiesto non ha un nome valido.');
+  }
+  validateSnapshotShifts(snapshot.shifts);
+
+  Object.assign(state, {
+    activeCalendarId: snapshot.calendarId,
+    activeCalendarName: name,
+    calendarRevision: snapshot.revision,
+    shifts: snapshot.shifts,
+    shiftTypes: snapshot.shiftTypes,
+    calendarConflict: null
+  });
   return result;
 }
 

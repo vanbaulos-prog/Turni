@@ -11,6 +11,11 @@ const CURRENT_KEY = 'current';
 const META_KEY = '__turni_persistence_meta__';
 const CALENDAR_KEY_PREFIX = 'calendar:';
 const DEFAULT_CALENDAR_ID = 'local-default';
+const calendarNameCollator = new Intl.Collator('en', {
+  usage: 'search',
+  sensitivity: 'accent',
+  ignorePunctuation: false
+});
 let calendarIdSequence = 0;
 
 function validRevision(value) {
@@ -24,6 +29,10 @@ const initialTypes = [
   { id: 'N', code: 'N', description: 'Notte', color: '#7776b5' },
   { id: 'RP', code: 'RP', description: 'Riposo', color: '#8bd5a5' }
 ];
+
+export function createDefaultShiftTypes() {
+  return copyTypeRecords(initialTypes);
+}
 
 const initialShifts = {
   '2026-12-01': 'M4', '2026-12-02': 'RP', '2026-12-03': 'RP',
@@ -181,11 +190,18 @@ export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } 
   let database;
   try {
     const calendarId = validateCalendarId(id === undefined ? createCalendarId() : id);
-    if (typeof name !== 'string' || !name.trim()) throw new Error('Il nome del calendario è obbligatorio.');
+    const calendarName = typeof name === 'string' ? name.trim() : '';
+    if (!calendarName) {
+      throw Object.assign(new Error('Il nome del calendario è obbligatorio.'), { code: 'invalid-calendar-name' });
+    }
+    if ([...calendarName].length > 60) {
+      throw Object.assign(new Error('Il nome del calendario può contenere al massimo 60 caratteri.'), { code: 'invalid-calendar-name' });
+    }
     validateCalendarSnapshot(shifts, shiftTypes);
 
     const now = new Date().toISOString();
-    const calendar = { id: calendarId, name: name.trim(), createdAt: now, updatedAt: now, revision: 0 };
+    const calendar = { id: calendarId, name: calendarName, createdAt: now, updatedAt: now, revision: 0 };
+    const nameKey = calendarName.normalize('NFC');
     const shiftsSnapshot = { ...shifts };
     const typesSnapshot = copyTypeRecords(shiftTypes);
     database = await openDatabase();
@@ -196,13 +212,26 @@ export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } 
       'readwrite',
       (transaction, setResult, fail) => {
         const calendars = transaction.objectStore(CALENDARS_STORE);
-        const request = calendars.get(calendarId);
-        request.onerror = () => fail(request.error || new Error('Verifica dell’ID calendario non riuscita.'), false);
-        request.onsuccess = () => {
-          if (request.result !== undefined) {
-            const error = new Error('Esiste già un calendario con ID "' + calendarId + '".');
-            error.conflict = true;
-            fail(error);
+        const idRequest = calendars.get(calendarId);
+        idRequest.onerror = () => fail(idRequest.error || new Error('Verifica dell’ID calendario non riuscita.'), false);
+        idRequest.onsuccess = () => {
+          if (idRequest.result !== undefined) {
+            fail(Object.assign(new Error('Esiste già un calendario con ID "' + calendarId + '".'), { conflict: true }));
+          }
+        };
+
+        const catalogRequest = calendars.getAll();
+        catalogRequest.onerror = () => fail(catalogRequest.error || new Error('Verifica del nome calendario non riuscita.'), false);
+        catalogRequest.onsuccess = () => {
+          const duplicateName = catalogRequest.result.some(record =>
+            typeof record?.name === 'string'
+            && calendarNameCollator.compare(record.name.trim().normalize('NFC'), nameKey) === 0
+          );
+          if (duplicateName) {
+            fail(Object.assign(new Error('Esiste già un calendario con questo nome.'), {
+              code: 'duplicate-calendar-name',
+              conflict: true
+            }));
             return;
           }
 
@@ -279,7 +308,7 @@ export async function initializeLocalCalendar() {
       id: DEFAULT_CALENDAR_ID,
       name: 'Calendario locale',
       shifts: {},
-      shiftTypes: initialTypes.map(type => ({ ...type }))
+      shiftTypes: createDefaultShiftTypes()
     });
     if (!created.ok) {
       if (created.conflict) {
@@ -534,7 +563,7 @@ export async function loadState(state) {
       : legacy?.hasShifts ? legacy.shifts : { ...initialShifts };
     const shiftTypes = snapshot.shiftTypes !== undefined
       ? snapshot.shiftTypes
-      : legacy?.hasTypes ? legacy.shiftTypes : initialTypes.map(type => ({ ...type }));
+      : legacy?.hasTypes ? legacy.shiftTypes : createDefaultShiftTypes();
     if (legacyError && (snapshot.shifts === undefined || snapshot.shiftTypes === undefined)) throw legacyError;
 
     const revision = Math.max(dbRevision, legacy?.revision || 0) + 1;

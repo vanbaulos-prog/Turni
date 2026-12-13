@@ -6,7 +6,8 @@ const DEFAULTS = {
   warning: { title: 'Attenzione', icon: '!', primaryText: 'Chiudi' },
   error: { title: 'Si è verificato un errore', icon: '×', primaryText: 'Chiudi' },
   confirm: { title: 'Conferma', icon: '?', primaryText: 'Conferma', secondaryText: 'Annulla' },
-  danger: { title: 'Conferma eliminazione', icon: '!', primaryText: 'Elimina', secondaryText: 'Annulla' }
+  danger: { title: 'Conferma eliminazione', icon: '!', primaryText: 'Elimina', secondaryText: 'Annulla' },
+  prompt: { title: 'Nuovo calendario', icon: '', primaryText: 'Crea e apri', secondaryText: 'Annulla' }
 };
 
 const dialogElement = document.getElementById('appDialog');
@@ -41,26 +42,100 @@ function completeActive(value) {
   processQueue();
 }
 
-function finish(value) {
-  if (!activeRequest || activeRequest.settling) return;
+function cancellationResult(request) {
+  return request.options.type === 'prompt' ? null : false;
+}
+
+function finish(value, request = activeRequest) {
+  if (!request || activeRequest !== request || request.settling) return;
+  const cancelled = cancellationResult(request);
 
   // If external code has already closed the dialog, its close event owns the
   // result and must resolve this request as a cancellation.
   if (!dialogElement.open) {
-    activeRequest.settling = true;
-    activeRequest.closeResult = false;
+    request.settling = true;
+    request.closeResult = cancelled;
     return;
   }
 
-  activeRequest.settling = true;
-  activeRequest.closeResult = value;
+  request.settling = true;
+  request.closeResult = value ?? cancelled;
   try {
     dialogElement.close();
   } catch {
     // Never leave this request pending if the host environment rejects close().
-    activeRequest.closeResult = false;
-    completeActive(false);
+    completeActive(cancelled);
   }
+}
+
+function preparePrompt(request, primary) {
+  const form = document.createElement('form');
+  form.className = 'dialog-prompt';
+  form.noValidate = true;
+
+  const label = document.createElement('label');
+  label.htmlFor = 'appDialogPromptInput';
+  label.textContent = 'Nome del calendario';
+
+  const input = document.createElement('input');
+  input.id = label.htmlFor;
+  input.type = 'text';
+  input.required = true;
+  input.autofocus = true;
+  input.setAttribute('aria-describedby', 'appDialogPromptHelp appDialogPromptError');
+
+  const help = document.createElement('p');
+  help.id = 'appDialogPromptHelp';
+  help.textContent = 'Massimo 60 caratteri';
+
+  const error = document.createElement('p');
+  error.id = 'appDialogPromptError';
+  error.className = 'dialog-field-error';
+  error.setAttribute('role', 'alert');
+
+  const actions = document.createElement('div');
+  actions.className = 'dialog-actions';
+  form.append(label, input, help, error, actions);
+  actionsElement.appendChild(form);
+
+  function showFieldError(message) {
+    input.setAttribute('aria-invalid', 'true');
+    error.textContent = message;
+    input.focus();
+  }
+
+  input.addEventListener('input', () => {
+    input.removeAttribute('aria-invalid');
+    error.textContent = '';
+  });
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (activeRequest !== request || request.settling || !dialogElement.open || primary.disabled) return;
+
+    const value = input.value.trim();
+    if (!value) return showFieldError('Inserisci un nome');
+    if ([...value].length > 60) return showFieldError('Usa al massimo 60 caratteri');
+
+    if (request.options.validate) {
+      primary.disabled = true;
+      input.readOnly = true;
+      let message;
+      try {
+        message = await request.options.validate(value);
+      } catch {
+        message = 'Impossibile verificare il nome. Riprova.';
+      }
+      if (activeRequest !== request || request.settling || !dialogElement.open) return;
+      primary.disabled = false;
+      input.readOnly = false;
+      if (message) return showFieldError(message);
+    }
+
+    finish(value, request);
+  });
+
+  return { input, actions };
 }
 
 function processQueue() {
@@ -71,36 +146,39 @@ function processQueue() {
   const { options } = request;
   const defaults = DEFAULTS[options.type];
 
-  dialogElement.className = 'app-dialog app-dialog--' + options.type;
-  titleElement.textContent = options.title ?? defaults.title;
-  messageElement.textContent = options.message ?? '';
-  iconElement.textContent = defaults.icon;
-  actionsElement.replaceChildren();
-
-  if (isConfirmation(options.type) || options.secondaryText !== undefined) {
-    const secondary = document.createElement('button');
-    secondary.type = 'button';
-    secondary.className = 'dialog-btn dialog-btn--secondary';
-    secondary.textContent = options.secondaryText ?? defaults.secondaryText ?? 'Annulla';
-    secondary.addEventListener('click', () => finish(false), { once: true });
-    actionsElement.appendChild(secondary);
-  }
-
-  const primary = document.createElement('button');
-  primary.type = 'button';
-  primary.className = options.type === 'danger'
-    ? 'dialog-btn dialog-btn--danger'
-    : 'dialog-btn dialog-btn--primary';
-  primary.textContent = options.primaryText ?? defaults.primaryText;
-  primary.addEventListener('click', () => finish(true), { once: true });
-  actionsElement.appendChild(primary);
-
   try {
+    dialogElement.className = 'app-dialog app-dialog--' + options.type;
+    titleElement.textContent = options.title ?? defaults.title;
+    messageElement.textContent = options.message ?? '';
+    iconElement.textContent = defaults.icon;
+    actionsElement.replaceChildren();
+
+    const primary = document.createElement('button');
+    primary.type = options.type === 'prompt' ? 'submit' : 'button';
+    primary.className = options.type === 'danger'
+      ? 'dialog-btn dialog-btn--danger'
+      : 'dialog-btn dialog-btn--primary';
+    primary.textContent = options.primaryText ?? defaults.primaryText;
+    const prompt = options.type === 'prompt' ? preparePrompt(request, primary) : null;
+    const actions = prompt?.actions ?? actionsElement;
+
+    if (prompt || isConfirmation(options.type) || options.secondaryText !== undefined) {
+      const secondary = document.createElement('button');
+      secondary.type = 'button';
+      secondary.className = 'dialog-btn dialog-btn--secondary';
+      secondary.textContent = options.secondaryText ?? defaults.secondaryText ?? 'Annulla';
+      secondary.addEventListener('click', () => finish(undefined, request), { once: true });
+      actions.appendChild(secondary);
+    }
+
+    if (!prompt) primary.addEventListener('click', () => finish(true, request), { once: true });
+    actions.appendChild(primary);
+
     dialogElement.showModal();
     // Focus the safe action first, including on destructive confirmations.
-    const initialFocus = isConfirmation(options.type)
+    const initialFocus = prompt?.input ?? (isConfirmation(options.type)
       ? actionsElement.querySelector('.dialog-btn--secondary')
-      : primary;
+      : primary);
     (initialFocus || primary).focus();
   } catch (error) {
     activeRequest = null;
@@ -112,7 +190,7 @@ function processQueue() {
 
 dialogElement.addEventListener('cancel', event => {
   event.preventDefault();
-  finish(false);
+  finish();
 });
 
 dialogElement.addEventListener('close', () => {
@@ -120,7 +198,7 @@ dialogElement.addEventListener('close', () => {
 
   // Keep the request active until its close event arrives. The queue therefore
   // cannot advance while an untagged, delayed close event is still outstanding.
-  const result = activeRequest.settling ? activeRequest.closeResult : false;
+  const result = activeRequest.settling ? activeRequest.closeResult : cancellationResult(activeRequest);
   completeActive(result);
 });
 
@@ -138,13 +216,22 @@ export function showDialog(options = {}) {
     return Promise.reject(new TypeError('Tipo di dialogo non supportato: ' + type));
   }
 
+  return enqueueDialog({ ...options, type });
+}
+
+function enqueueDialog(options) {
   return new Promise((resolve, reject) => {
     const opener = activeRequest?.opener
       ?? requests[0]?.opener
       ?? (document.activeElement === document.body ? null : document.activeElement);
-    requests.push({ options: { ...options, type }, resolve, reject, opener });
+    requests.push({ options, resolve, reject, opener });
     processQueue();
   });
+}
+
+/** Returns the trimmed name or null on cancel. An optional validator returns a field error message. */
+function promptDialog({ validate } = {}) {
+  return enqueueDialog({ type: 'prompt', validate });
 }
 
 export const dialog = Object.freeze({
@@ -154,5 +241,6 @@ export const dialog = Object.freeze({
   warning: options => showDialog({ ...options, type: 'warning' }),
   error: options => showDialog({ ...options, type: 'error' }),
   confirm: options => showDialog({ ...options, type: 'confirm' }),
-  danger: options => showDialog({ ...options, type: 'danger' })
+  danger: options => showDialog({ ...options, type: 'danger' }),
+  prompt: promptDialog
 });

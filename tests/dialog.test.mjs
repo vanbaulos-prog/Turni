@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+let importSequence = 0;
+
+async function setup(t) {
+  class Element extends EventTarget {
+    constructor(tag) {
+      super();
+      this.tag = tag;
+      this.children = [];
+      this.attributes = new Map();
+      this.value = '';
+      this.isConnected = true;
+    }
+
+    append(...children) { children.forEach(child => this.appendChild(child)); }
+    appendChild(child) { child.parent = this; this.children.push(child); }
+    replaceChildren() { this.children = []; }
+    querySelector(selector) {
+      return this.children.find(child => child.className?.split(' ').includes(selector.slice(1)));
+    }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
+    focus() { document.activeElement = this; }
+    showModal() { assert.ok(!this.open); this.open = true; }
+    close() {
+      assert.ok(this.open);
+      this.open = false;
+      this.closeCount = (this.closeCount ?? 0) + 1;
+      queueMicrotask(() => this.dispatchEvent(new Event('close')));
+    }
+    requestSubmit() {
+      assert.equal(this.tag, 'form');
+      assert.equal(this.dispatchEvent(new Event('submit', { cancelable: true })), false);
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent(new Event('click', { cancelable: true }));
+      if (this.type === 'submit') this.parent.parent.requestSubmit();
+    }
+  }
+
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const elements = new Map();
+  for (const [markup, tag, id] of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="(appDialog\w*|newCalendarButton)"[^>]*>/g)) {
+    const element = new Element(tag);
+    element.disabled = /\sdisabled\b/.test(markup);
+    elements.set(id, element);
+  }
+  const modal = elements.get('appDialog');
+  const title = elements.get('appDialogTitle');
+  const actions = elements.get('appDialogActions');
+  const opener = elements.get('newCalendarButton');
+  const openerInitiallyDisabled = opener.disabled;
+  opener.disabled = false;
+  const body = new Element('body');
+  const document = {
+    body,
+    activeElement: opener,
+    createElement: tag => new Element(tag),
+    getElementById: id => elements.get(id)
+  };
+
+  const persistenceAccess = [];
+  for (const [name, descriptor] of Object.entries({
+    document: { value: document },
+    indexedDB: { get() { persistenceAccess.push('IndexedDB'); throw new Error('Accesso inatteso'); } },
+    localStorage: { get() { persistenceAccess.push('LocalStorage'); throw new Error('Accesso inatteso'); } }
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, ...descriptor });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+  }
+  t.after(() => assert.deepEqual(persistenceAccess, []));
+
+  const { dialog } = await import(`../src/components/dialog.js?test=${++importSequence}`);
+  const prompt = () => {
+    const [form] = actions.children;
+    const [label, input, help, error, row] = form.children;
+    const [cancel, submit] = row.children;
+    return { form, label, input, help, error, cancel, submit };
+  };
+  const pressEnter = () => {
+    const field = document.activeElement;
+    assert.equal(field.tag, 'input');
+    // Simulate the native implicit submit of a form with a single text field.
+    field.parent.requestSubmit();
+  };
+  const pressEscape = () => {
+    assert.equal(modal.dispatchEvent(new Event('cancel', { cancelable: true })), false);
+  };
+  return { dialog, modal, title, actions, opener, openerInitiallyDisabled, document, prompt, pressEnter, pressEscape };
+}
+
+test('il prompt usa il dialogo esistente, associa campo e guida, e restituisce il focus dopo Invio', async t => {
+  const ui = await setup(t);
+  assert.equal(ui.openerInitiallyDisabled, true);
+  const name = ui.dialog.prompt();
+  const { label, input, help, error, cancel, submit } = ui.prompt();
+  assert.equal(ui.modal.open, true);
+  assert.equal(ui.title.textContent, 'Nuovo calendario');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(input.id, label.htmlFor);
+  assert.equal(label.textContent, 'Nome del calendario');
+  assert.equal(input.attributes.get('aria-describedby'), `${help.id} ${error.id}`);
+  assert.equal(help.textContent, 'Massimo 60 caratteri');
+  assert.equal(cancel.textContent, 'Annulla');
+  assert.equal(submit.textContent, 'Crea e apri');
+  assert.equal(submit.type, 'submit');
+
+  input.value = '  Lavoro 🌙  ';
+  ui.pressEnter();
+  assert.equal(await name, 'Lavoro 🌙');
+  assert.equal(ui.modal.open, false);
+  assert.equal(ui.document.activeElement, ui.opener);
+});
+
+test('gli errori locali lasciano aperto il prompt e mantengono testo e focus', async t => {
+  const ui = await setup(t);
+  const name = ui.dialog.prompt();
+  const { input, error, submit } = ui.prompt();
+  assert.equal(error.attributes.get('role'), 'alert');
+  const sixty = '🌙'.repeat(60);
+  for (const [value, message] of [
+    ['', 'Inserisci un nome'], ['  \t ', 'Inserisci un nome'], [`${sixty}a`, 'Usa al massimo 60 caratteri']
+  ]) {
+    input.value = value;
+    submit.click();
+    assert.equal(input.value, value);
+    assert.equal(input.attributes.get('aria-invalid'), 'true');
+    assert.equal(error.textContent, message);
+    assert.equal(ui.modal.open, true);
+    assert.equal(ui.document.activeElement, input);
+  }
+
+  input.value = `  ${sixty} `;
+  input.dispatchEvent(new Event('input'));
+  assert.equal(input.attributes.has('aria-invalid'), false);
+  assert.equal(error.textContent, '');
+  submit.click();
+  assert.equal(await name, sixty);
+});
+
+test('Esc e Annulla restituiscono null e ripristinano il focus', async t => {
+  const ui = await setup(t);
+  for (const cancel of [ui.pressEscape, () => ui.prompt().cancel.click()]) {
+    const result = ui.dialog.prompt();
+    ui.prompt().input.value = 'Non confermato';
+    cancel();
+    assert.equal(await result, null);
+    assert.equal(ui.document.activeElement, ui.opener);
+  }
+});
+
+test('un errore del validatore resta nel campo e i doppi invii non avanzano la coda', async t => {
+  const ui = await setup(t);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const submitted = [];
+  const name = ui.dialog.prompt({ validate(value) { submitted.push(value); return value === 'Lavoro' ? pending : undefined; } });
+  const recovery = ui.dialog.error({ title: 'Ricarica l’app' });
+  const { form, input, error, submit } = ui.prompt();
+  input.value = 'Lavoro';
+  form.requestSubmit();
+  form.requestSubmit();
+  assert.deepEqual(submitted, ['Lavoro']);
+  assert.equal(submit.disabled, true);
+  assert.equal(input.readOnly, true);
+  release('Esiste già un calendario con questo nome');
+  await pending;
+  assert.equal(ui.modal.open, true);
+  assert.equal(input.value, 'Lavoro');
+  assert.equal(input.attributes.get('aria-invalid'), 'true');
+  assert.equal(error.textContent, 'Esiste già un calendario con questo nome');
+  assert.equal(ui.document.activeElement, input);
+
+  input.value = 'Personale';
+  form.requestSubmit();
+  assert.equal(await name, 'Personale');
+  assert.equal(ui.title.textContent, 'Ricarica l’app');
+  assert.equal(ui.modal.closeCount, 1);
+  form.requestSubmit();
+  assert.equal(ui.modal.open, true);
+  ui.actions.children[0].click();
+  assert.equal(await recovery, true);
+  assert.deepEqual(submitted, ['Lavoro', 'Personale']);
+  assert.equal(ui.document.activeElement, ui.opener);
+});
+
+test('annullare durante la validazione lascia funzionare la conferma successiva', async t => {
+  const ui = await setup(t);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const name = ui.dialog.prompt({ validate: () => pending });
+  const confirmation = ui.dialog.confirm({ title: 'Conferma successiva' });
+  const { form, input } = ui.prompt();
+  input.value = 'Personale';
+  form.requestSubmit();
+  ui.pressEscape();
+  assert.equal(await name, null);
+  const [cancel] = ui.actions.children;
+  assert.equal(ui.title.textContent, 'Conferma successiva');
+  assert.equal(ui.document.activeElement, cancel);
+  release();
+  await pending;
+  assert.equal(ui.modal.open, true);
+  cancel.click();
+  assert.equal(await confirmation, false);
+  assert.equal(ui.document.activeElement, ui.opener);
+});
