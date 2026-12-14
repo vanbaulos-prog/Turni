@@ -31,7 +31,7 @@ function setStateOperationBusy(busy) {
 
   if (busy) {
     const controls = document.querySelectorAll(
-      '#calendarSelect, #newCalendarButton, #dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input'
+      '#calendarSelect, #newCalendarButton, #dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input, #settingsPanel button'
     );
     setStateOperationBusy.disabledControls = [...controls].map(control => [control, control.disabled]);
     setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
@@ -293,6 +293,34 @@ function calendarOption(calendar) {
   return option;
 }
 
+function renderCalendarManagement(select) {
+  const list = document.getElementById('calendarManagementList');
+  if (!list) return;
+  const rows = [...select.options].map(option => {
+    const row = document.createElement('div');
+    row.className = 'calendar-management-row';
+    const name = document.createElement('span');
+    name.className = 'calendar-management-name';
+    name.textContent = option.textContent;
+    const action = document.createElement('span');
+    if (option.value === state.activeCalendarId) {
+      action.className = 'calendar-management-current';
+      action.textContent = 'Attivo';
+    } else {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'outline-btn';
+      button.textContent = 'Apri';
+      button.dataset.calendarId = option.value;
+      button.setAttribute('aria-label', `Apri calendario ${option.textContent}`);
+      action.append(button);
+    }
+    row.append(name, action);
+    return row;
+  });
+  list.replaceChildren(...rows);
+}
+
 function confirmDiscardChanges({ title, primaryText }) {
   return dialog.confirm({
     title,
@@ -320,6 +348,7 @@ async function activateCalendar(calendarId, select, controllers, createdCalendar
     if (createdCalendar) select.appendChild(calendarOption(createdCalendar));
     select.value = state.activeCalendarId;
     select.selectedOptions[0].textContent = state.activeCalendarName;
+    renderCalendarManagement(select);
     showCalendar();
   } catch (error) {
     blockInconsistentCalendarInterface();
@@ -471,6 +500,7 @@ async function loadCalendarSelector(activeCalendar) {
     }
     state.activeCalendarName = selected.name;
     populate(calendars);
+    renderCalendarManagement(select);
   } catch (error) {
     await dialog.error({
       title: 'Elenco calendari non caricato',
@@ -728,8 +758,35 @@ async function initializeApp() {
     newCalendarButton.addEventListener('click', () => createNewCalendar(newCalendarButton, select, controllers).catch(error => {
       console.error('Operazione di creazione calendario non completata:', error);
     }));
+    const calendarManagementList = document.getElementById('calendarManagementList');
+    const createFromSettings = document.getElementById('createCalendarFromSettings');
+    calendarManagementList.addEventListener('click', async event => {
+      const button = event.target.closest('button[data-calendar-id]');
+      if (!button || !calendarManagementList.contains(button) || calendarInterfaceBlocked || coordinator.busy) return;
+      const calendarId = button.dataset.calendarId;
+      if (!calendarId || ![...select.options].some(option => option.value === calendarId)) return;
+      select.value = calendarId;
+      try {
+        await changeActiveCalendar({ currentTarget: select }, controllers);
+      } catch (error) {
+        console.error('Apertura calendario dalle impostazioni non completata:', error);
+      } finally {
+        renderCalendarManagement(select);
+        if (!calendarInterfaceBlocked && state.activeCalendarId === calendarId && !coordinator.busy) select.focus();
+      }
+    });
+    createFromSettings.addEventListener('click', async () => {
+      try {
+        await createNewCalendar(createFromSettings, select, controllers);
+      } catch (error) {
+        console.error('Creazione calendario dalle impostazioni non completata:', error);
+      } finally {
+        renderCalendarManagement(select);
+      }
+    });
     select.disabled = false;
     newCalendarButton.disabled = false;
+    createFromSettings.disabled = false;
   }
 
   document.getElementById('prev').addEventListener('click', () => changeMonth(state, -1));
