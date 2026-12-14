@@ -9,13 +9,19 @@ import {
 import { createOperationCoordinator } from './services/operation-coordinator.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
 import { dialog } from './components/dialog.js';
-import { renderCalendar, changeMonth } from './components/calendar.js';
+import { renderCalendar, changeMonth, initializeDayDetail, closeDayDetail } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
 
 const state = createInitialState();
 const THEME_KEY = 'gloriaCalendarTheme';
 let calendarInterfaceBlocked = false;
+let requestShiftEditor;
+let editingOrigin;
+
+export async function openShiftFromCalendar(date, shiftId, control) {
+  return requestShiftEditor ? requestShiftEditor(date, shiftId, control) : false;
+}
 
 function setStateOperationBusy(busy) {
   const app = document.querySelector('.app');
@@ -25,7 +31,7 @@ function setStateOperationBusy(busy) {
 
   if (busy) {
     const controls = document.querySelectorAll(
-      '#calendarSelect, #newCalendarButton, #openManual, #openEdit, #openConfig, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input'
+      '#calendarSelect, #newCalendarButton, #openManual, #dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input'
     );
     setStateOperationBusy.disabledControls = [...controls].map(control => [control, control.disabled]);
     setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
@@ -44,7 +50,10 @@ const coordinator = createOperationCoordinator(setStateOperationBusy);
 const stateOperationCoordinator = {
   async run(operation) {
     if (calendarInterfaceBlocked) return { started: false };
-    return coordinator.run(operation);
+    return coordinator.run(() => {
+      closeDayDetail();
+      return operation();
+    });
   }
 };
 
@@ -78,51 +87,202 @@ async function offerCalendarReload(error) {
 }
 
 function initializeTheme() {
-  let savedTheme = null;
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  let preference = 'system';
   try {
-    savedTheme = localStorage.getItem(THEME_KEY);
+    const savedTheme = localStorage.getItem(THEME_KEY);
+    if (savedTheme === 'light' || savedTheme === 'dark') preference = savedTheme;
   } catch (error) {
     console.warn('Preferenza del tema non leggibile; verrà usato il tema di sistema.', error);
   }
 
-  const theme = savedTheme === 'dark' || savedTheme === 'light'
-    ? savedTheme
-    : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  function applyTheme() {
+    const isDark = preference === 'system' ? systemTheme.matches : preference === 'dark';
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', isDark ? '#151925' : '#5267d8');
+  }
 
-  applyTheme(theme);
-}
-
-function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  const toggle = document.getElementById('themeToggle');
-  const isDark = theme === 'dark';
-
-  toggle.textContent = isDark ? '☀' : '☾';
-  toggle.setAttribute('aria-label', isDark ? 'Passa al tema chiaro' : 'Passa al tema scuro');
-  toggle.setAttribute('title', isDark ? 'Tema chiaro' : 'Tema scuro');
-  document.querySelector('meta[name="theme-color"]').setAttribute('content', isDark ? '#151925' : '#5267d8');
-}
-
-function setupThemeToggle() {
-  document.getElementById('themeToggle').addEventListener('click', () => {
-    const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    applyTheme(theme);
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch (error) {
-      console.warn('Preferenza del tema non salvata; il tema resta applicato fino alla chiusura della pagina.', error);
-    }
+  for (const mode of ['system', 'light', 'dark']) {
+    const option = document.getElementById(`theme-${mode}`);
+    option.checked = mode === preference;
+    option.addEventListener('change', () => {
+      if (!option.checked || calendarInterfaceBlocked || coordinator.busy) return;
+      preference = mode;
+      applyTheme();
+      try {
+        localStorage.setItem(THEME_KEY, preference);
+      } catch (error) {
+        console.warn('Preferenza del tema non salvata; il tema resta applicato fino alla chiusura della pagina.', error);
+      }
+    });
+  }
+  systemTheme.addEventListener('change', () => {
+    if (preference === 'system') applyTheme();
   });
+  applyTheme();
 }
 
 function showPanel(panelId) {
   document.querySelectorAll('.panel').forEach(panel => panel.classList.remove('active'));
   document.getElementById(panelId).classList.add('active');
+  const destination = { configPanel: 'openConfig', settingsPanel: 'openSettings' }[panelId] ?? 'openCalendar';
+  for (const id of ['openCalendar', 'openConfig', 'openSettings']) {
+    document.getElementById(id).setAttribute('aria-current', id === destination ? 'page' : 'false');
+  }
+}
+
+function initializeNavigation() {
+  const nav = document.getElementById('mainNavigation');
+  const toggle = document.getElementById('toggleNavigation');
+  toggle.addEventListener('click', () => {
+    if (calendarInterfaceBlocked || coordinator.busy || document.getElementById('appDialog').open) return;
+    const expanded = nav.dataset.expanded !== 'true';
+    nav.dataset.expanded = String(expanded);
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.setAttribute('aria-label', expanded ? 'Comprimi navigazione' : 'Espandi navigazione');
+  });
+
+  const desktop = window.matchMedia('(min-width: 840px)');
+  let toggleFocused = false;
+  document.querySelector('.app').addEventListener('focusin', event => { toggleFocused = event.target === toggle; });
+  desktop.addEventListener('change', () => {
+    if (desktop.matches || !toggleFocused || calendarInterfaceBlocked || coordinator.busy
+      || document.getElementById('appDialog').open) return;
+    if (document.activeElement === toggle || document.activeElement === document.body) {
+      nav.querySelector('[aria-current="page"]').focus();
+    }
+  });
+  for (const id of ['toggleNavigation', 'openCalendar', 'openConfig', 'openSettings']) {
+    document.getElementById(id).disabled = false;
+  }
 }
 
 function showCalendar() {
   showPanel('calendarPanel');
   renderCalendar(state);
+}
+
+function activePanelId() {
+  return [...document.querySelectorAll('.panel')].find(panel => panel.classList.contains('active'))?.id;
+}
+
+function focusCalendarOrigin({ date, action, shiftId } = {}) {
+  if (calendarInterfaceBlocked || document.getElementById('appDialog').open) return;
+  const detail = document.getElementById('dayDetail');
+  const commands = [...detail.querySelectorAll('[data-day-action]')].filter(button =>
+    button.dataset.date === date && button.dataset.dayAction === action && button.dataset.shiftId === shiftId);
+  const days = [...document.getElementById('calendar').querySelectorAll('[data-calendar-date]')];
+  const day = days.find(button => button.dataset.calendarDate === date)
+    ?? days.find(button => button.dataset.calendarDate === state.selectedKey);
+  const target = commands.length === 1 && commands[0].getClientRects().length
+    ? commands[0] : day ?? document.getElementById('openCalendar');
+  target.focus();
+}
+
+function registerPanelTransitions(panels) {
+  const calendarPanel = 'calendarPanel';
+  const detail = document.getElementById('dayDetail');
+  let manualOrigin;
+
+  const canStart = () => !calendarInterfaceBlocked && !coordinator.busy
+    && !document.getElementById('appDialog').open;
+
+  function bind(controlId, to, requiredFrom) {
+    const control = document.getElementById(controlId);
+    control.addEventListener('click', () => move(control, to, requiredFrom));
+  }
+
+  async function move(control, to, requiredFrom, origin) {
+    const from = activePanelId();
+    const currentOrigin = () => !origin || (detail.contains(control) && state.selectedKey === origin.date);
+    if (!canStart() || !from || from === to || (requiredFrom && from !== requiredFrom) || !currentOrigin()) return;
+
+    try {
+      const transition = await stateOperationCoordinator.run(async () => {
+        const leaving = panels[from]?.controller;
+        const entering = panels[to]?.controller;
+        const enteringHasDraft = entering?.hasPendingChanges();
+        if (leaving?.hasPendingChanges() || enteringHasDraft) {
+          const confirmed = await confirmDiscardChanges({
+            title: 'Uscire senza salvare?', primaryText: 'Scarta e continua'
+          });
+          if (!confirmed || calendarInterfaceBlocked || activePanelId() !== from || !currentOrigin()) return false;
+        }
+
+        // Reset also invalidates callbacks from the outgoing flow on the same calendar.
+        leaving?.resetTransientState();
+        if (enteringHasDraft) entering.resetTransientState();
+        if (entering) {
+          entering.open();
+        }
+        if (to === 'manualPanel') manualOrigin = origin;
+        if (to === calendarPanel) {
+          showCalendar();
+        } else {
+          showPanel(to);
+        }
+        return true;
+      });
+
+      if (!transition.started || calendarInterfaceBlocked || document.getElementById('appDialog').open) return;
+      if (transition.result && activePanelId() === to) {
+        if (to === calendarPanel && from === 'editPanel') {
+          focusCalendarOrigin(editingOrigin);
+          editingOrigin = undefined;
+          return;
+        }
+        if (to === calendarPanel && from === 'manualPanel' && manualOrigin) {
+          focusCalendarOrigin(manualOrigin);
+          manualOrigin = undefined;
+          return;
+        }
+        const focusId = panels[to]?.focusId ?? (to === 'settingsPanel' ? 'settingsTitle'
+          : requiredFrom ? panels[from].openId : 'openCalendar');
+        document.getElementById(focusId).focus();
+      } else if (activePanelId() === from && control.isConnected && !control.disabled) {
+        control.focus();
+      }
+    } catch (error) {
+      console.error('Cambio di pannello non completato:', error);
+    }
+  }
+
+  for (const [panelId, { openId, exitIds }] of Object.entries(panels)) {
+    if (openId) bind(openId, panelId, panelId === 'configPanel' ? undefined : calendarPanel);
+    for (const exitId of exitIds) bind(exitId, calendarPanel, panelId);
+  }
+  bind('openCalendar', calendarPanel);
+  bind('openSettings', 'settingsPanel');
+
+  detail.addEventListener('click', event => {
+    const control = event.target;
+    const { dayAction, date, shiftId } = control.dataset ?? {};
+    if (control.disabled || !detail.contains(control)) return;
+    if (dayAction === 'add') return move(control, 'manualPanel', calendarPanel, { date, action: 'add' });
+    if (dayAction === 'edit') return openShiftFromCalendar(date, shiftId, control);
+  });
+
+  return async (date, shiftId, control) => {
+    const calendarId = state.activeCalendarId;
+    const canOpen = () => !calendarInterfaceBlocked && activePanelId() === calendarPanel
+      && state.activeCalendarId === calendarId && state.selectedKey === date
+      && (!control || detail.contains(control));
+    if (!canStart() || !canOpen()) return false;
+    try {
+      const opened = await panels.editPanel.controller.openForShift(date, shiftId, {
+        canOpen,
+        onOpen: () => {
+          editingOrigin = { date, action: 'edit', shiftId };
+          showPanel('editPanel');
+        }
+      });
+      if (!opened && control && canOpen() && canStart() && !control.disabled) control.focus();
+      return opened;
+    } catch (error) {
+      console.error('Apertura del turno non completata:', error);
+      return false;
+    }
+  };
 }
 
 function calendarOption(calendar) {
@@ -132,14 +292,18 @@ function calendarOption(calendar) {
   return option;
 }
 
-async function confirmPendingCalendarChange(controllers, { title, primaryText }) {
-  if (!controllers.some(controller => controller.hasPendingChanges())) return true;
+function confirmDiscardChanges({ title, primaryText }) {
   return dialog.confirm({
     title,
     message: 'Hai modifiche non salvate che andranno perse.',
     secondaryText: 'Resta qui',
     primaryText
   });
+}
+
+async function confirmPendingCalendarChange(controllers, options) {
+  if (!controllers.some(controller => controller.hasPendingChanges())) return true;
+  return confirmDiscardChanges(options);
 }
 
 async function activateCalendar(calendarId, select, controllers, createdCalendar) {
@@ -151,6 +315,7 @@ async function activateCalendar(calendarId, select, controllers, createdCalendar
 
   try {
     controllers.forEach(controller => controller.resetTransientState());
+    editingOrigin = undefined;
     if (createdCalendar) select.appendChild(calendarOption(createdCalendar));
     select.value = state.activeCalendarId;
     select.selectedOptions[0].textContent = state.activeCalendarName;
@@ -174,8 +339,9 @@ async function changeActiveCalendar(event, controllers) {
   if (calendarInterfaceBlocked) return;
   const select = event.currentTarget;
   const calendarId = select.value;
-  select.value = state.activeCalendarId;
-  if (calendarId === state.activeCalendarId) return;
+  const originalCalendarId = state.activeCalendarId;
+  select.value = originalCalendarId;
+  if (calendarId === originalCalendarId) return;
 
   if (!calendarId) {
     await dialog.warning({ title: 'Calendario non disponibile', message: 'Seleziona un calendario dall’elenco.' });
@@ -186,11 +352,19 @@ async function changeActiveCalendar(event, controllers) {
     const confirmed = await confirmPendingCalendarChange(controllers, {
       title: 'Vuoi cambiare calendario?', primaryText: 'Cambia calendario'
     });
-    if (confirmed) return activateCalendar(calendarId, select, controllers);
+    if (!confirmed) return { cancelled: true };
+    return activateCalendar(calendarId, select, controllers);
   });
 
   if (!operation.started) {
     await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento dell’operazione prima di cambiare calendario.' });
+  } else if (operation.result?.cancelled) {
+    // The dialog closes before the coordinator re-enables its opener.
+    if (!calendarInterfaceBlocked && !coordinator.busy && state.activeCalendarId === originalCalendarId
+      && !document.getElementById('appDialog').open && select.isConnected && !select.disabled
+      && select.getClientRects().length > 0 && getComputedStyle(select).visibility === 'visible') {
+      select.focus();
+    }
   } else if (operation.result && 'interfaceError' in operation.result) {
     await offerCalendarReload(operation.result.interfaceError);
   } else if (operation.result && 'loadError' in operation.result) {
@@ -449,7 +623,6 @@ async function normalizeLoadedShifts(saveActiveCalendarState) {
 
 async function initializeApp() {
   initializeTheme();
-  setupThemeToggle();
   let saveActiveCalendarState;
   let activeCalendar;
   try {
@@ -503,31 +676,51 @@ async function initializeApp() {
   const manualController = createManualController(
     state,
     saveActiveCalendarState,
-    showCalendar,
     stateOperationCoordinator,
     recoverActiveCalendarConflict
   );
   const editController = createEditController(
     state,
     saveActiveCalendarState,
-    showCalendar,
+    () => {
+      if (calendarInterfaceBlocked || activePanelId() !== 'editPanel') return;
+      showCalendar();
+      focusCalendarOrigin(editingOrigin);
+      editingOrigin = undefined;
+    },
     stateOperationCoordinator,
     recoverActiveCalendarConflict
   );
   const configController = createConfigController(
     state,
     saveActiveCalendarState,
-    showCalendar,
     stateOperationCoordinator,
     recoverActiveCalendarConflict
   );
   const select = await loadCalendarSelector(activeCalendar);
+  const app = document.querySelector('.app');
+  for (const eventName of ['click', 'change', 'keydown', 'input']) {
+    app.addEventListener(eventName, guardCalendarInterface, true);
+  }
+  requestShiftEditor = registerPanelTransitions({
+    manualPanel: {
+      controller: manualController, openId: 'openManual', focusId: 'startDate',
+      exitIds: ['cancelManual', 'exitManual', 'returnCalendarBtn']
+    },
+    editPanel: {
+      controller: editController,
+      exitIds: ['cancelEdit', 'returnAfterEdit']
+    },
+    configPanel: {
+      controller: configController, openId: 'openConfig', focusId: 'typeCode',
+      exitIds: ['cancelConfig']
+    }
+  });
+  initializeNavigation();
+  initializeDayDetail();
+  document.getElementById('openManual').disabled = false;
   if (select) {
     const controllers = [manualController, editController, configController];
-    const app = document.querySelector('.app');
-    for (const eventName of ['click', 'change', 'keydown', 'input']) {
-      app.addEventListener(eventName, guardCalendarInterface, true);
-    }
     select.addEventListener('change', event => changeActiveCalendar(event, controllers).catch(error => {
       console.error('Operazione di cambio calendario non completata:', error);
     }));

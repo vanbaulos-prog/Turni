@@ -7,7 +7,11 @@ class FakeElement {
     this.children = [];
     this.style = {};
     this.attributes = {};
-    this.classList = { add() {}, remove() {} };
+    this.className = '';
+    this.classList = {
+      add: name => { this.className = [...new Set([...this.className.split(' ').filter(Boolean), name])].join(' '); },
+      remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); }
+    };
     this.isConnected = true;
     this.open = false;
     this.value = '';
@@ -93,6 +97,7 @@ function resetTestDom() {
     current.style = {};
     current.attributes = {};
     current.value = '';
+    delete current.validity;
     current.textContent = '';
     current.hidden = false;
     current.disabled = false;
@@ -103,7 +108,7 @@ function resetTestDom() {
   document.activeElement = document.body;
 }
 
-function setupManual({ persistCalendar, recoverConflict, showCalendar = () => {}, date = '2026-12-01' } = {}) {
+function setupManual({ persistCalendar, recoverConflict, date = '2026-12-01' } = {}) {
   resetTestDom();
   const state = {
     activeCalendarId: 'calendar-active',
@@ -117,13 +122,13 @@ function setupManual({ persistCalendar, recoverConflict, showCalendar = () => {}
   };
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
-  const controller = createManualController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict);
+  const controller = createManualController(state, saveActiveCalendar, coordinator, recoverConflict);
   return { state, coordinator, controller };
 }
 
 async function prepareManualSelection(options) {
   const context = setupManual(options);
-  await element('openManual').click();
+  context.controller.open();
   await element('startManual').click();
   await element('manualChoices').children[0].click();
   return context;
@@ -131,12 +136,10 @@ async function prepareManualSelection(options) {
 
 async function prepareManualConflict(options) {
   const context = await prepareManualSelection(options);
-  const adding = element('addManualEntry').click();
-  await Promise.resolve();
-  await element('appDialogActions').children[0].click();
-  await adding;
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
   element('startTime').value = '09:15';
   element('endTime').value = '17:45';
+  await addCurrentManualEntry();
 
   return context;
 }
@@ -180,7 +183,7 @@ function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {} }
 
 async function prepareEditConflict(options) {
   const context = setupEdit(options);
-  await element('openEdit').click();
+  context.controller.open();
   element('editDate').value = context.date;
   await element('loadEdit').click();
   await element('editChoices').children[1].click();
@@ -221,8 +224,8 @@ async function prepareTypeConflict({ persistCalendar, recoverConflict }) {
   };
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
-  const controller = createConfigController(state, saveActiveCalendar, () => {}, coordinator, recoverConflict);
-  await element('openConfig').click();
+  const controller = createConfigController(state, saveActiveCalendar, coordinator, recoverConflict);
+  controller.open();
   return { state, coordinator, controller };
 }
 
@@ -265,9 +268,9 @@ test('manual insertion excludes ambiguous ids and saves a valid unambiguous type
     saveCalls++;
     assert.deepEqual(currentState.shiftTypes, originalTypes);
     return { ok: true, backend: 'test' };
-  }, () => {}, createOperationCoordinator());
+  }, createOperationCoordinator());
 
-  await element('openManual').click();
+  controller.open();
   await element('startManual').click();
 
   const choices = element('manualChoices').children;
@@ -296,7 +299,7 @@ test('manual insertion excludes ambiguous ids and saves a valid unambiguous type
 test('il rilevamento distingue la navigazione, la selezione e gli orari modificati senza effetti collaterali', async () => {
   const { state, controller } = setupManual();
   assert.equal(controller.hasPendingChanges(), false);
-  await element('openManual').click();
+  controller.open();
   assert.equal(controller.hasPendingChanges(), false);
   await element('startManual').click();
   await element('manualNext').click();
@@ -322,12 +325,21 @@ test('il rilevamento distingue la navigazione, la selezione e gli orari modifica
 
   element('startTime').value = '08:00';
   assert.equal(controller.hasPendingChanges(), false);
+
+  const start = element('startTime');
+  const end = element('endTime');
+  start.value = end.value = '';
+  start.validity = end.validity = { valid: true, badInput: false };
+  assert.equal(controller.hasPendingChanges(), false);
+  start.validity = { valid: false, badInput: true };
+  assert.equal(controller.hasPendingChanges(), true);
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'all-day' } });
+  assert.equal(controller.hasPendingChanges(), false);
+
   await choices[0].click();
   assert.equal(controller.hasPendingChanges(), true);
 
-  const exiting = element('exitManual').click();
-  await confirmPrimaryDialog('Uscire senza salvare?');
-  await exiting;
+  controller.resetTransientState();
   assert.equal(controller.hasPendingChanges(), false);
 });
 
@@ -350,11 +362,236 @@ test('gli orari raccolti in una voce rimossa non costituiscono una seconda bozza
   assert.equal(controller.hasPendingChanges(), false);
 });
 
-test('il reset svuota una bozza multi-giorno nascosta e il controller riparte sul calendario attivo', async () => {
+async function addTimedDraft(startTime, endTime) {
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = startTime;
+  element('endTime').value = endTime;
+  await element('manualChoices').children[0].click();
+  await addCurrentManualEntry();
+}
+
+async function addCurrentManualEntry() {
+  const adding = element('addManualEntry').click();
+  await waitForDialogTitle('Turno aggiunto');
+  await element('appDialogActions').children[0].click();
+  await adding;
+}
+
+function draftRows() {
+  return element('manualDayEntries').children.map(row => row.children[0].textContent);
+}
+
+test('Indietro e Inizia riprendono una giornata vuota e conservano gli orari ancora senza tipologia', async () => {
+  const { controller, state } = setupManual({ persistCalendar: () => assert.fail('Scrittura durante la navigazione') });
+  const original = structuredClone(state);
+  controller.open();
+  await element('startManual').click();
+  await element('manualBack').click();
+  await element('startManual').click();
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.deepEqual(draftRows(), []);
+  assert.equal(element('appDialog').open, false);
+
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '07:15';
+  element('endTime').value = '11:45';
+  await element('manualBack').click();
+  await element('startManual').click();
+  assert.equal(element('manualSetup').style.display, 'none');
+  assert.equal(element('startDate').value, '2026-12-01');
+  assert.equal(element('startTime').value, '07:15');
+  assert.equal(element('endTime').value, '11:45');
+  assert.equal(element('manualTimedFields').style.display, 'block');
+  assert.deepEqual(draftRows(), []);
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.deepEqual(state, original);
+});
+
+test('la ripresa mantiene i turni orari, notturni e multi-giorno e li salva una sola volta', async () => {
   const writes = [];
-  let calendarShown = false;
+  const { controller, state } = setupManual({
+    date: '2026-12-02',
+    persistCalendar: async (id, snapshot, revision) => {
+      writes.push({ id, snapshot: structuredClone(snapshot), revision });
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  const original = structuredClone(state);
+  controller.open();
+  await element('startManual').click();
+  await addTimedDraft('07:15', '11:45');
+  await addTimedDraft('22:00', '06:00');
+  const firstDay = draftRows();
+  assert.equal(firstDay.length, 2);
+  assert.match(firstDay[0], /M2.*07:15-11:45/);
+  assert.match(firstDay[1], /M2.*22:00-06:00/);
+  await element('manualNext').click();
+  await addTimedDraft('08:00', '12:00');
+  await element('manualBack').click();
+  await element('manualBack').click();
+  await element('startManual').click();
+  assert.deepEqual(draftRows(), firstDay);
+  assert.equal(element('manualDateTitle').textContent, 'mercoledì 2 dicembre 2026');
+
+  await element('manualBack').click();
+  element('startDate').value = '2026-12-01';
+  await element('startManual').click();
+  assert.deepEqual(draftRows(), firstDay);
+  assert.match(element('manualDateSubtitle').textContent, /^Giorno 2 di 31$/);
+  assert.equal(element('appDialog').open, false);
+  assert.equal(writes.length, 0);
+  assert.deepEqual(state, original);
+
+  const { finishing } = await beginConfirmedManualFinish();
+  await finishing;
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].id, original.activeCalendarId);
+  assert.equal(writes[0].revision, original.calendarRevision);
+  assert.deepEqual(writes[0].snapshot.shifts['2026-12-02'].map(({ typeId, startTime, endTime, endDate }) => (
+    { typeId, startTime, endTime, endDate }
+  )), [
+    { typeId: 'M2', startTime: '07:15', endTime: '11:45', endDate: undefined },
+    { typeId: 'M2', startTime: '22:00', endTime: '06:00', endDate: '2026-12-03' }
+  ]);
+  assert.equal(writes[0].snapshot.shifts['2026-12-03'][0].startTime, '08:00');
+  assert.equal(controller.hasPendingChanges(), false);
+});
+
+test('una data successiva compatibile conserva le voci a partire dal nuovo inizio', async () => {
+  const { controller } = setupManual({ persistCalendar: () => assert.fail('Scrittura durante la navigazione') });
+  controller.open();
+  await element('startManual').click();
+  await element('manualNext').click();
+  await element('manualChoices').children[0].click();
+  await element('manualBack').click();
+  await element('manualBack').click();
+  element('startDate').value = '2026-12-02';
+  await element('startManual').click();
+  assert.equal(element('appDialog').open, false);
+  assert.match(element('manualDateSubtitle').textContent, /^Giorno 1 di 30$/);
+  assert.match(draftRows()[0], /M2.*intera giornata/);
+});
+
+test('Resta qui ed Esc conservano la bozza, mentre lo scarto confermato apre la nuova data', async () => {
+  const { controller, state, coordinator } = setupManual({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  const before = structuredClone(state);
+  controller.open();
+  await element('startManual').click();
+  await addTimedDraft('07:15', '11:45');
+  element('startTime').value = '13:25';
+  element('endTime').value = '16:05';
+  await element('manualBack').click();
+  const rows = element('manualDayEntries').children;
+  for (const escape of [false, true]) {
+    element('startDate').value = '2026-12-02';
+    const starting = element('startManual').click();
+    await waitForDialogTitle('Cambiare la data di inizio?');
+    assert.equal(coordinator.busy, true);
+    await element('startManual').click();
+    if (escape) await element('appDialog').listeners.get('cancel')[0]({ preventDefault() {} });
+    else await element('appDialogActions').children[0].click();
+    await starting;
+    assert.equal(coordinator.busy, false);
+    assert.equal(element('appDialog').open, false);
+    assert.equal(element('manualSetup').style.display, 'block');
+    assert.equal(element('startDate').value, '2026-12-02');
+    assert.equal(element('startTime').value, '13:25');
+    assert.equal(element('endTime').value, '16:05');
+    assert.strictEqual(element('manualDayEntries').children, rows);
+  }
+  element('startDate').value = '2026-12-01';
+  await element('startManual').click();
+  assert.match(draftRows()[0], /M2.*07:15-11:45/);
+  assert.equal(element('startTime').value, '13:25');
+  await element('manualBack').click();
+  element('startDate').value = '2027-01-02';
+  const starting = element('startManual').click();
+  await confirmPrimaryDialog('Cambiare la data di inizio?');
+  await starting;
+  assert.equal(element('manualSetup').style.display, 'none');
+  assert.equal(element('manualDateTitle').textContent, 'sabato 2 gennaio 2027');
+  assert.deepEqual(draftRows(), []);
+  assert.equal(element('startTime').value, '08:00');
+  assert.equal(element('manualTimedFields').style.display, 'none');
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.deepEqual(state, before);
+});
+
+test('una data incompatibile protegge anche gli orari senza alcuna riga', async () => {
+  const { controller } = setupManual({ persistCalendar: () => assert.fail('Scrittura durante la navigazione') });
+  controller.open();
+  await element('startManual').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '07:15';
+  await element('manualBack').click();
+  element('startDate').value = '2026-12-02';
+  const starting = element('startManual').click();
+  await waitForDialogTitle('Cambiare la data di inizio?');
+  await element('appDialogActions').children[0].click();
+  await starting;
+  assert.equal(element('startTime').value, '07:15');
+  assert.deepEqual(draftRows(), []);
+  assert.equal(controller.hasPendingChanges(), true);
+});
+
+test('cambiare giornata con orari senza tipologia richiede conferma e conserva le righe della bozza', async () => {
+  const { controller, state } = await prepareManualSelection({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  const before = structuredClone(state);
+  await element('manualNext').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '09:30';
+  const backing = element('manualBack').click();
+  await waitForDialogTitle('Cambiare giornata?');
+  await element('appDialogActions').children[0].click();
+  await backing;
+  assert.match(element('manualDateSubtitle').textContent, /^Giorno 2 /);
+  assert.equal(element('startTime').value, '09:30');
+  assert.equal(controller.hasPendingChanges(), true);
+
+  const advancing = element('manualNext').click();
+  await confirmPrimaryDialog('Cambiare giornata?');
+  await advancing;
+  assert.match(element('manualDateSubtitle').textContent, /^Giorno 3 /);
+  assert.equal(element('startTime').value, '08:00');
+  await element('manualBack').click();
+  await element('manualBack').click();
+  assert.match(draftRows()[0], /M2.*intera giornata/);
+  assert.deepEqual(state, before);
+});
+
+test('la conferma di scarto obsoleta non riprende un inserimento già abbandonato', async () => {
+  const { controller, state, coordinator } = setupManual({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  for (const nextCalendar of ['calendar-active', 'calendar-b']) {
+    controller.open();
+    await element('startManual').click();
+    await addTimedDraft('07:15', '11:45');
+    await element('manualBack').click();
+    element('startDate').value = '2026-12-02';
+    const stale = element('startManual').click();
+    await waitForDialogTitle('Cambiare la data di inizio?');
+    state.activeCalendarId = nextCalendar;
+    controller.resetTransientState();
+    controller.open();
+    element('startDate').value = '2026-12-15';
+    await confirmPrimaryDialog('Cambiare la data di inizio?');
+    await stale;
+    assert.equal(coordinator.busy, false);
+    assert.equal(element('manualSetup').style.display, 'block');
+    assert.equal(element('startDate').value, '2026-12-15');
+    assert.deepEqual(draftRows(), []);
+    assert.equal(controller.hasPendingChanges(), false);
+  }
+});
+
+test('il reset svuota una bozza multi-giorno dalla schermata iniziale e il controller riparte sul calendario attivo', async () => {
+  const writes = [];
   const { state, controller, coordinator } = await prepareManualSelection({
-    showCalendar: () => { calendarShown = true; },
     persistCalendar: async (id, snapshot, revision) => {
       writes.push({ id, shifts: structuredClone(snapshot.shifts), revision });
       return { ok: true, revision: revision + 1 };
@@ -369,8 +606,6 @@ test('il reset svuota una bozza multi-giorno nascosta e il controller riparte su
   element('startTime').value = '22:00';
   element('endTime').value = '06:00';
   await element('manualBack').click();
-  await element('cancelManual').click();
-  assert.equal(calendarShown, true);
   assert.equal(controller.hasPendingChanges(), true);
 
   let acquisitions = 0;
@@ -403,11 +638,12 @@ test('il reset svuota una bozza multi-giorno nascosta e il controller riparte su
   state.shifts = {};
   state.shiftTypes = [{ id: 'B', code: 'B', description: 'Calendario B', color: '#123456' }];
   state.selectedKey = '2026-12-31';
-  await element('openManual').click();
+  controller.open();
   await element('startManual').click();
   assert.equal(element('manualDateSubtitle').textContent, 'Giorno 1 di 1');
   assert.equal(element('manualNext').textContent, 'Termina');
   await element('manualChoices').children[0].click();
+  await addCurrentManualEntry();
   await element('manualNext').click();
   assert.equal(controller.hasPendingChanges(), false);
   assert.equal(writes.length, 1);
@@ -415,6 +651,243 @@ test('il reset svuota una bozza multi-giorno nascosta e il controller riparte su
   assert.equal(writes[0].revision, 0);
   assert.deepEqual(Object.keys(writes[0].shifts), ['2026-12-31']);
   assert.equal(writes[0].shifts['2026-12-31'][0].typeId, 'B');
+});
+
+for (const { button, label, date } of [
+  { button: 'finishManual', label: 'Completa inserimento anticipato', date: '2026-12-01' },
+  { button: 'manualNext', label: 'Termina', date: '2026-12-31' }
+]) {
+  test(`${label} blocca entrambi i clic finché la seconda riga non viene aggiunta esplicitamente`, async () => {
+    const writes = [];
+    const { state, controller, coordinator } = setupManual({
+      date,
+      persistCalendar: async (id, snapshot, revision) => {
+        writes.push({ id, snapshot: structuredClone(snapshot), revision });
+        return { ok: true, revision: revision + 1 };
+      }
+    });
+    const before = structuredClone(state);
+    controller.open();
+    await element('startManual').click();
+    if (button === 'manualNext') assert.equal(element(button).textContent, label);
+    await addTimedDraft('07:15', '11:45');
+    const draft = draftRows();
+    element('startTime').value = '13:25';
+    element('endTime').value = '16:05';
+
+    for (const [selectType, title] of [[false, 'Tipologia mancante'], [true, 'Turno non aggiunto']]) {
+      if (selectType) await element('manualChoices').children[0].click();
+      const completing = element(button).click();
+      await waitForDialogTitle(title);
+      assert.equal(coordinator.busy, true);
+      await element(button).click();
+      assert.equal(element('appDialogTitle').textContent, title);
+      await element('appDialogActions').children[0].click();
+      await completing;
+      assert.equal(element('appDialog').open, false);
+      assert.equal(coordinator.busy, false);
+      assert.equal(element('manualEntry').style.display, 'block');
+      assert.deepEqual(draftRows(), draft);
+      assert.equal(element('startTime').value, '13:25');
+      assert.equal(element('endTime').value, '16:05');
+      assert.equal(element('manualChoices').children[0].attributes['aria-pressed'], String(selectType));
+      assert.equal(controller.hasPendingChanges(), true);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(state, before);
+    }
+
+    await addCurrentManualEntry();
+    const saving = element(button).click();
+    if (button === 'finishManual') await confirmPrimaryDialog('Salvare i turni?');
+    await saving;
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].id, before.activeCalendarId);
+    assert.equal(writes[0].revision, before.calendarRevision);
+    assert.deepEqual(writes[0].snapshot.shifts[date].map(({ startTime, endTime }) => [startTime, endTime]), [
+      ['07:15', '11:45'], ['13:25', '16:05']
+    ]);
+    assert.deepEqual(state.shifts[date], writes[0].snapshot.shifts[date]);
+    assert.equal(state.calendarRevision, before.calendarRevision + 1);
+    assert.equal(controller.hasPendingChanges(), false);
+  });
+
+  test(`${label} blocca gli orari parziali nativi e salva dopo la correzione`, async () => {
+    const writes = [];
+    const { state, controller } = setupManual({
+      date,
+      persistCalendar: async (_id, snapshot, revision) => {
+        writes.push(structuredClone(snapshot));
+        return { ok: true, revision: revision + 1 };
+      }
+    });
+    const before = structuredClone(state);
+    controller.open();
+    await element('startManual').click();
+    if (button === 'manualNext') assert.equal(element(button).textContent, label);
+    await addTimedDraft('07:15', '11:45');
+    const draft = draftRows();
+    const start = element('startTime');
+    const end = element('endTime');
+    start.value = end.value = '';
+    start.validity = end.validity = { valid: true, badInput: false };
+
+    for (const [field, value, validity, message] of [
+      [start, '', { valid: false, badInput: true }, /ora di inizio/],
+      [end, '', { valid: false, badInput: true }, /ora di fine/],
+      [end, '16:05', { valid: false, badInput: false, stepMismatch: true }, /ora di fine/]
+    ]) {
+      field.value = value;
+      field.validity = validity;
+      const completing = element(button).click();
+      await waitForDialogTitle('Orario incompleto o non valido');
+      assert.match(element('appDialogMessage').textContent, message);
+      await element('appDialogActions').children[0].click();
+      await completing;
+      assert.deepEqual(draftRows(), draft);
+      assert.deepEqual(state, before);
+      assert.deepEqual(writes, []);
+      assert.equal(element('manualEntry').style.display, 'block');
+      assert.equal(field.value, value);
+      assert.deepEqual(field.validity, validity);
+      field.value = '';
+      field.validity = { valid: true, badInput: false };
+    }
+
+    start.value = '13:25';
+    end.value = '16:05';
+    await element('manualChoices').children[0].click();
+    await addCurrentManualEntry();
+    const completing = element(button).click();
+    if (button === 'finishManual') await confirmPrimaryDialog('Salvare i turni?');
+    await completing;
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].shifts[date].map(({ startTime, endTime }) => [startTime, endTime]), [
+      ['07:15', '11:45'], ['13:25', '16:05']
+    ]);
+    assert.equal(state.calendarRevision, before.calendarRevision + 1);
+  });
+}
+
+test('Termina conserva gli orari incompleti o non validi e salva una notte valida con data finale', async () => {
+  const date = '2026-12-31';
+  const writes = [];
+  const { state, controller } = setupManual({
+    date,
+    persistCalendar: async (_id, snapshot, revision) => {
+      writes.push(structuredClone(snapshot));
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  const before = structuredClone(state);
+  controller.open();
+  await element('startManual').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '22:00';
+  element('endTime').value = '';
+  for (const [endTime, title, selected, messagePattern] of [
+    ['', 'Tipologia mancante', false, /tipologia.*ora di fine/],
+    ['', 'Orari mancanti', true, /ora di fine/],
+    ['22:00', 'Turno non valido', true, /orari uguali/],
+    ['06:00', 'Turno non aggiunto', true, /Aggiungi il turno/]
+  ]) {
+    element('endTime').value = endTime;
+    if (selected && title === 'Orari mancanti') await element('manualChoices').children[0].click();
+    const completing = element('manualNext').click();
+    await waitForDialogTitle(title);
+    assert.match(element('appDialogMessage').textContent, messagePattern);
+    await element('appDialogActions').children[0].click();
+    await completing;
+    assert.deepEqual(draftRows(), []);
+    assert.deepEqual(state, before);
+    assert.deepEqual(writes, []);
+    assert.equal(element('startTime').value, '22:00');
+    assert.equal(element('endTime').value, endTime);
+    assert.equal(element('manualChoices').children[0].attributes['aria-pressed'], String(selected));
+  }
+  await addCurrentManualEntry();
+  await element('manualNext').click();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].shifts[date], [{
+    id: state.shifts[date][0].id, typeId: 'M2', kind: 'timed',
+    startTime: '22:00', endTime: '06:00', endDate: '2027-01-01'
+  }]);
+  assert.equal(controller.hasPendingChanges(), false);
+});
+
+test('un turno intera giornata va aggiunto esplicitamente e i campi svuotati non bloccano il salvataggio', async () => {
+  const writes = [];
+  const { state } = await prepareManualSelection({
+    persistCalendar: async (_id, snapshot, revision) => {
+      writes.push(structuredClone(snapshot));
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  assert.equal(element('addManualEntry').style.display, 'block');
+  const completing = element('finishManual').click();
+  await waitForDialogTitle('Turno non aggiunto');
+  await element('appDialogActions').children[0].click();
+  await completing;
+  assert.deepEqual(draftRows(), []);
+  assert.deepEqual(writes, []);
+  await addCurrentManualEntry();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '';
+  element('endTime').value = '';
+  element('startTime').validity = { valid: true, badInput: false };
+  element('endTime').validity = { valid: true, badInput: false };
+  const { finishing } = await beginConfirmedManualFinish();
+  await finishing;
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].shifts['2026-12-01'], [{
+    id: state.shifts['2026-12-01'][0].id, typeId: 'M2', kind: 'all-day'
+  }]);
+});
+
+test('la conferma di completamento rivalida i campi e rifiuta una bozza cambiata nel frattempo', async () => {
+  const { state, controller, coordinator } = setupManual({ persistCalendar: () => assert.fail('Conferma obsoleta') });
+  const before = structuredClone(state);
+  const changedDraft = async change => {
+    await addTimedDraft('07:15', '11:45');
+    const finishing = element('finishManual').click();
+    await waitForDialogTitle('Salvare i turni?');
+    assert.equal(coordinator.busy, true);
+    return { finishing, expectedTitle: await change() };
+  };
+  const dismiss = async (finishing, expectedTitle) => {
+    await element('appDialogActions').children[1].click();
+    await waitForDialogTitle(expectedTitle);
+    await element('appDialogActions').children[0].click();
+    await finishing;
+    assert.deepEqual(state, before);
+    assert.equal(element('manualEntry').style.display, 'block');
+  };
+  controller.open();
+  await element('startManual').click();
+  const fieldsChanged = await changedDraft(() => {
+    element('startTime').value = '13:25';
+    element('endTime').value = '16:05';
+    return 'Tipologia mancante';
+  });
+  await dismiss(fieldsChanged.finishing, fieldsChanged.expectedTitle);
+  assert.equal(element('startTime').value, '13:25');
+  assert.equal(draftRows().length, 1);
+  await element('manualDayEntries').children[0].children[1].click();
+  const rowRemoved = await changedDraft(async () => {
+    await element('manualDayEntries').children[0].children[1].click();
+    return 'Bozza modificata';
+  });
+  await dismiss(rowRemoved.finishing, rowRemoved.expectedTitle);
+  assert.deepEqual(draftRows(), []);
+
+  const partialTime = await changedDraft(() => {
+    element('startTime').value = element('endTime').value = '';
+    element('startTime').validity = { valid: false, badInput: true };
+    return 'Orario incompleto o non valido';
+  });
+  await dismiss(partialTime.finishing, partialTime.expectedTitle);
+  assert.equal(draftRows().length, 1);
+  assert.equal(element('startTime').value, '');
+  assert.equal(element('startTime').validity.badInput, true);
 });
 
 test('un conflitto nel completamento ripristina lo stato, conserva la bozza e chiama il recupero dopo il rilascio del lock', async () => {
@@ -458,7 +931,7 @@ for (const { button, label, date } of [
   { button: 'finishManual', label: 'Completa inserimento', date: '2026-12-01' },
   { button: 'manualNext', label: 'Termina', date: '2026-12-31' }
 ]) {
-  test(`${label} salva la selezione diretta una sola volta dopo conflitto e riallineamento`, { timeout: 5000 }, async () => {
+  test(`${label} salva la riga aggiunta una sola volta dopo conflitto e riallineamento`, { timeout: 5000 }, async () => {
     const attempts = [];
     let recoveries = 0;
     const { state, coordinator, controller } = await prepareManualSelection({
@@ -479,6 +952,7 @@ for (const { button, label, date } of [
     });
 
     if (button === 'manualNext') assert.equal(element(button).textContent, label);
+    await addCurrentManualEntry();
     const first = element(button).click();
     if (button === 'finishManual') await confirmPrimaryDialog('Salvare i turni?');
     await first;
@@ -503,7 +977,7 @@ for (const { button, label, date } of [
   });
 }
 
-test('Termina rivalida la bozza diretta contro un turno sovrapposto caricato durante il riallineamento', async () => {
+test('Termina rivalida la bozza contro un turno sovrapposto caricato durante il riallineamento', async () => {
   const date = '2026-12-31';
   const remoteDate = '2026-12-30';
   const remote = {
@@ -525,6 +999,7 @@ test('Termina rivalida la bozza diretta contro un turno sovrapposto caricato dur
     }
   });
 
+  await addCurrentManualEntry();
   await element('manualNext').click();
   const retry = element('manualNext').click();
   await waitForDialogTitle('Conflitto tra turni');
@@ -537,7 +1012,7 @@ test('Termina rivalida la bozza diretta contro un turno sovrapposto caricato dur
   assert.equal(element('manualDayEntries').children.length, 1);
 });
 
-test('Completa inserimento conserva la bozza diretta dopo un errore ordinario e permette di salvarla', async () => {
+test('Completa inserimento conserva la bozza dopo un errore ordinario e permette di salvarla', async () => {
   const date = '2026-12-01';
   let persistCalls = 0;
   const { state, controller } = await prepareManualSelection({
@@ -549,6 +1024,7 @@ test('Completa inserimento conserva la bozza diretta dopo un errore ordinario e 
     }
   });
 
+  await addCurrentManualEntry();
   const { finishing } = await beginConfirmedManualFinish();
   await waitForDialogTitle('Salvataggio non riuscito');
   await element('appDialogActions').children[0].click();
@@ -766,6 +1242,7 @@ for (const { archived, unavailableLabel } of [
     assert.equal(persistCalls, 1);
 
     await choices.children[0].click();
+    await addCurrentManualEntry();
     const { finishing: retry } = await beginConfirmedManualFinish();
     await retry;
     assert.equal(persistCalls, 2);
@@ -775,14 +1252,12 @@ for (const { archived, unavailableLabel } of [
   });
 }
 
-test('la modifica confronta tipologia e orari caricati e resta pendente dopo un errore a pannello chiuso', async () => {
-  let closed = false;
+test('la modifica confronta tipologia e orari caricati e conserva la proposta dopo un errore', async () => {
   const { state, controller } = setupEdit({
-    persistCalendar: async () => ({ ok: false, error: new Error('Scrittura fallita.') }),
-    showCalendar: () => { closed = true; }
+    persistCalendar: async () => ({ ok: false, error: new Error('Scrittura fallita.') })
   });
   assert.equal(controller.hasPendingChanges(), false);
-  await element('openEdit').click();
+  controller.open();
   assert.equal(controller.hasPendingChanges(), false);
   await element('loadEdit').click();
   assert.equal(controller.hasPendingChanges(), false);
@@ -808,10 +1283,320 @@ test('la modifica confronta tipologia e orari caricati e resta pendente dopo un 
   await element('appDialogActions').children[0].click();
   await saving;
   await element('backEdit').click();
-  await element('cancelEdit').click();
-  assert.equal(closed, true);
   assert.equal(controller.hasPendingChanges(), true);
   assert.deepEqual(state, before);
+});
+
+const discardEditTitle = 'Scartare la modifica del turno?';
+
+function selectedEditRow() {
+  return element('editTimedEntries').children.findIndex(row => row.className === 'primary-btn');
+}
+
+function selectedEditType() {
+  return element('editChoices').children.find(button => button.className.includes('selected'))?.innerHTML;
+}
+
+test('l’apertura diretta carica, salva ed elimina il secondo turno per ID', async () => {
+  const writes = [];
+  const { controller, coordinator, date, state } = setupEdit({
+    persistCalendar: async (_id, snapshot, revision) => {
+      writes.push(structuredClone(snapshot.shifts));
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  const second = { id: 'night', kind: 'timed', typeId: 'M3', startTime: '22:00', endTime: '06:00', endDate: '2026-12-02' };
+  state.shifts[date].push(second);
+  const before = structuredClone(state);
+  assert.equal(await controller.openForShift(date, second.id, {
+    onOpen: () => assert.equal(coordinator.busy, true)
+  }), true);
+  assert.equal(coordinator.busy, false);
+  assert.equal(selectedEditRow(), 1);
+  assert.match(selectedEditType(), /M3/);
+  assert.equal(element('editDate').value, date);
+  assert.equal(element('editStartTime').value, '22:00');
+  assert.equal(element('editEndTime').value, '06:00');
+  assert.deepEqual(state, before);
+  assert.deepEqual(writes, []);
+  element('editEndTime').value = '05:30';
+  await element('saveEdit').click();
+  assert.deepEqual(writes[0][date], [before.shifts[date][0], { ...second, endTime: '05:30' }]);
+
+  assert.equal(await controller.openForShift(date, second.id), true);
+  const deleting = element('deleteSelectedShift').click();
+  await confirmPrimaryDialog('Conferma eliminazione turno');
+  await waitForDialogTitle('Turno eliminato');
+  await element('appDialogActions').children[0].click();
+  await deleting;
+  assert.deepEqual(writes[1][date], [before.shifts[date][0]]);
+  assert.equal(state.calendarRevision, before.calendarRevision + 2);
+});
+
+test('l’apertura diretta rifiuta riferimenti invalidi senza perdere la proposta', async () => {
+  const { controller, coordinator, date, state } = setupEdit({ persistCalendar: () => assert.fail('Scrittura inattesa') });
+  await controller.openForShift(date, 'shift-edit');
+  element('editEndTime').value = '11:45';
+  state.shifts['2026-12-02'] = [
+    { ...state.shifts[date][0], id: 'duplicate' }, { ...state.shifts[date][0], id: 'duplicate' },
+    { ...state.shifts[date][0], id: 'other-day' }
+  ];
+  const before = structuredClone(state);
+  for (const [requestedDate, id, title] of [
+    ['2026-02-30', 'shift-edit', 'Data non valida'],
+    [date, '', 'Identificativo non valido'],
+    [date, 'duplicate', 'Identificativo non univoco'],
+    [date, 'other-day', 'Turno non disponibile'],
+    [date, 'absent', 'Turno non disponibile']
+  ]) {
+    const opening = controller.openForShift(requestedDate, id);
+    await waitForDialogTitle(title);
+    assert.equal(coordinator.busy, true);
+    await element('appDialogActions').children[0].click();
+    assert.equal(await opening, false);
+    assert.equal(element('editEndTime').value, '11:45');
+    assert.equal(controller.hasPendingChanges(), true);
+    assert.deepEqual(state, before);
+  }
+  const opening = controller.openForShift('2026-12-02', 'other-day');
+  await waitForDialogTitle('Scartare la modifica del turno?');
+  await element('appDialogActions').children[0].click();
+  assert.equal(await opening, false);
+  assert.equal(element('editEndTime').value, '11:45');
+  const stale = controller.openForShift('2026-12-02', 'other-day');
+  await waitForDialogTitle('Scartare la modifica del turno?');
+  controller.resetTransientState();
+  await element('appDialogActions').children[1].click();
+  assert.equal(await stale, false);
+  assert.equal(element('editEntry').style.display, 'none');
+  assert.equal(coordinator.busy, false);
+  assert.deepEqual(state, before);
+});
+
+test('Indietro e Continua riprendono tipologia e orari del turno notturno con ID esatto', async () => {
+  const writes = [];
+  const { controller, state, date } = setupEdit({
+    persistCalendar: async (id, snapshot, revision) => {
+      writes.push({ id, snapshot: structuredClone(snapshot), revision });
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  const night = { id: 'shift-edit-night', kind: 'timed', typeId: 'M2', startTime: '22:00', endTime: '06:00', endDate: '2026-12-02' };
+  state.shifts[date].push(night);
+  const before = structuredClone(state);
+  controller.open();
+  await element('loadEdit').click();
+  await element('editTimedEntries').children[1].click();
+  assert.equal(element('appDialog').open, false);
+  await element('editChoices').children[1].click();
+  element('editStartTime').value = '21:00';
+  element('editEndTime').value = '05:30';
+
+  await element('backEdit').click();
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(element('editDate').value, date);
+  await element('loadEdit').click();
+  await element('editTimedEntries').children[1].click();
+  assert.equal(element('appDialog').open, false);
+  assert.equal(selectedEditRow(), 1);
+  assert.match(selectedEditType(), /M3/);
+  assert.equal(element('editStartTime').value, '21:00');
+  assert.equal(element('editEndTime').value, '05:30');
+  assert.equal(writes.length, 0);
+  assert.deepEqual(state, before);
+  await element('saveEdit').click();
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].id, before.activeCalendarId);
+  assert.equal(writes[0].revision, before.calendarRevision);
+  assert.deepEqual(writes[0].snapshot.shifts[date], [
+    before.shifts[date][0],
+    { ...night, typeId: 'M3', startTime: '21:00', endTime: '05:30' }
+  ]);
+});
+
+test('un turno intera giornata riprende la tipologia e chiede conferma prima di passare a un’altra voce', async () => {
+  const { controller, coordinator, date, state } = setupEdit({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  state.shifts[date].unshift({ id: 'shift-edit-all-day', kind: 'all-day', typeId: 'M2' });
+  const before = structuredClone(state);
+  controller.open();
+  await element('loadEdit').click();
+  await element('backEdit').click();
+  await element('loadEdit').click();
+  assert.equal(element('appDialog').open, false);
+  assert.equal(controller.hasPendingChanges(), false);
+  await element('editChoices').children[1].click();
+  await element('backEdit').click();
+  await element('loadEdit').click();
+  assert.equal(element('editTimedFields').hidden, true);
+  assert.match(selectedEditType(), /M3/);
+
+  for (const escape of [false, true]) {
+    const switching = element('editTimedEntries').children[1].click();
+    await waitForDialogTitle(discardEditTitle);
+    assert.equal(coordinator.busy, true);
+    await element('editTimedEntries').children[1].click();
+    await element('backEdit').click();
+    assert.equal(element('editEntry').style.display, 'block');
+    if (escape) await element('appDialog').listeners.get('cancel')[0]({ preventDefault() {} });
+    else await element('appDialogActions').children[0].click();
+    await switching;
+    assert.equal(coordinator.busy, false);
+    assert.equal(selectedEditRow(), 0);
+    assert.equal(element('editTimedFields').hidden, true);
+    assert.match(selectedEditType(), /M3/);
+  }
+  const switching = element('editTimedEntries').children[1].click();
+  await confirmPrimaryDialog(discardEditTitle);
+  await switching;
+  assert.equal(selectedEditRow(), 1);
+  assert.equal(element('editTimedFields').hidden, false);
+  assert.equal(element('editStartTime').value, '08:00');
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.deepEqual(state, before);
+});
+
+test('cambiare data conserva o scarta la proposta soltanto dopo la scelta esplicita', async () => {
+  const { controller, date, state } = await prepareEditConflict({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  const nextDate = '2026-12-02';
+  state.shifts[nextDate] = [{ id: 'shift-edit-next-day', kind: 'all-day', typeId: 'M2' }];
+  const before = structuredClone(state);
+  await element('backEdit').click();
+  for (const escape of [false, true]) {
+    element('editDate').value = nextDate;
+    const switching = element('loadEdit').click();
+    await waitForDialogTitle(discardEditTitle);
+    if (escape) await element('appDialog').listeners.get('cancel')[0]({ preventDefault() {} });
+    else await element('appDialogActions').children[0].click();
+    await switching;
+    assert.equal(element('editSetup').style.display, 'block');
+    assert.equal(element('editDate').value, date);
+    assert.equal(element('editStartTime').value, '10:00');
+    assert.equal(element('editEndTime').value, '14:00');
+    assert.match(selectedEditType(), /M3/);
+  }
+  await element('loadEdit').click();
+  assert.equal(element('appDialog').open, false);
+  assert.match(selectedEditType(), /M3/);
+  await element('backEdit').click();
+  element('editDate').value = nextDate;
+  const switching = element('loadEdit').click();
+  await confirmPrimaryDialog(discardEditTitle);
+  await switching;
+  assert.equal(element('editEntry').style.display, 'block');
+  assert.equal(element('editTimedFields').hidden, true);
+  assert.equal(element('editStartTime').value, '');
+  assert.match(selectedEditType(), /M2/);
+  assert.equal(controller.hasPendingChanges(), false);
+  await element('backEdit').click();
+  element('editDate').value = date;
+  await element('loadEdit').click();
+  assert.equal(element('appDialog').open, false, 'Il cambio pulito non richiede conferma');
+  assert.equal(element('editStartTime').value, '08:00');
+  assert.deepEqual(state, before);
+});
+
+test('un turno scomparso o ambiguo non riassegna la proposta a un altro turno', async () => {
+  const { controller, date, state } = await prepareEditConflict({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  const original = state.shifts[date][0];
+  await element('backEdit').click();
+  state.shifts[date] = [{ ...original, id: 'shift-edit-next' }];
+  for (const ambiguity of [false, true]) {
+    if (ambiguity) state.shifts[date].push(original, { ...original });
+    const loading = element('loadEdit').click();
+    await waitForDialogTitle(ambiguity ? 'Identificativo non univoco' : 'Turno non disponibile');
+    await element('appDialogActions').children[0].click();
+    await loading;
+    assert.equal(element('editSetup').style.display, 'block');
+    assert.equal(element('editStartTime').value, '10:00');
+    assert.match(selectedEditType(), /M3/);
+    assert.equal(controller.hasPendingChanges(), true);
+  }
+});
+
+test('il turno richiesto viene ricontrollato dopo la conferma senza perdere la proposta', async () => {
+  const { controller, date, state } = await prepareEditConflict({
+    persistCalendar: () => assert.fail('Scrittura durante la navigazione')
+  });
+  const nextDate = '2026-12-02';
+  state.shifts[nextDate] = [{ id: 'shift-to-reload', kind: 'all-day', typeId: 'M2' }];
+  await element('backEdit').click();
+  element('editDate').value = nextDate;
+  const switching = element('loadEdit').click();
+  await waitForDialogTitle(discardEditTitle);
+  state.shifts[nextDate] = [{ id: 'shift-new', kind: 'all-day', typeId: 'M2' }];
+  await confirmPrimaryDialog(discardEditTitle);
+  await waitForDialogTitle('Turno non disponibile');
+  await element('appDialogActions').children[0].click();
+  await switching;
+  assert.equal(element('editSetup').style.display, 'block');
+  element('editDate').value = date;
+  await element('loadEdit').click();
+  assert.equal(element('editEntry').style.display, 'block');
+  assert.equal(element('editStartTime').value, '10:00');
+  assert.match(selectedEditType(), /M3/);
+  assert.equal(controller.hasPendingChanges(), true);
+});
+
+test('dopo una variazione incompatibile del turno il salvataggio è bloccato e il caricamento richiede scarto', async () => {
+  const { controller, date, state } = await prepareEditConflict({
+    persistCalendar: () => assert.fail('La vecchia proposta non può essere salvata')
+  });
+  state.calendarRevision = 5;
+  state.shifts[date] = [{ id: 'shift-edit', kind: 'all-day', typeId: 'M2' }];
+  const saving = element('saveEdit').click();
+  await waitForDialogTitle('Modalità del turno cambiata');
+  await element('appDialogActions').children[0].click();
+  await saving;
+  assert.equal(element('editStartTime').value, '10:00');
+  assert.equal(controller.hasPendingChanges(), true);
+  await element('backEdit').click();
+  const loading = element('loadEdit').click();
+  await confirmPrimaryDialog(discardEditTitle);
+  await loading;
+  assert.equal(element('editTimedFields').hidden, true);
+  assert.equal(element('editStartTime').value, '');
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.equal(state.calendarRevision, 5);
+});
+
+test('il reset e il cambio A → B → A invalidano una conferma di scarto già aperta', async () => {
+  for (const roundTrip of [false, true]) {
+    const { controller, coordinator, state, date } = await prepareEditConflict({
+      persistCalendar: () => assert.fail('Una conferma obsoleta non deve scrivere')
+    });
+    const nextDate = '2026-12-02';
+    state.shifts[nextDate] = [{ id: 'shift-next', kind: 'all-day', typeId: 'M2' }];
+    await element('backEdit').click();
+    element('editDate').value = nextDate;
+    const stale = element('loadEdit').click();
+    await waitForDialogTitle(discardEditTitle);
+    if (roundTrip) {
+      state.activeCalendarId = 'calendar-b';
+      controller.resetTransientState();
+      state.activeCalendarId = 'calendar-active';
+    }
+    controller.resetTransientState();
+    controller.open();
+    // The setup can still show the same requested date in a new controller activation.
+    element('editDate').value = nextDate;
+    await element('appDialogActions').children[1].click();
+    await stale;
+    assert.equal(coordinator.busy, false);
+    assert.equal(element('editSetup').style.display, 'block');
+    assert.equal(element('editEntry').style.display, 'none');
+    assert.equal(element('editTimedEntries').children.length, 0);
+    element('editDate').value = date;
+    await element('loadEdit').click();
+    assert.equal(element('editStartTime').value, '08:00');
+    assert.equal(controller.hasPendingChanges(), false);
+  }
 });
 
 test('il conflitto in modifica ripristina i dati e conserva identità e orari proposti dopo il rilascio del lock', async () => {
@@ -917,6 +1702,12 @@ test('dopo il riallineamento la modifica mostra i valori remoti ma conserva la p
   await element('appDialogActions').children[0].click();
   await firstSave;
 
+  await element('backEdit').click();
+  await element('loadEdit').click();
+  assert.equal(element('appDialog').open, false);
+  assert.equal(element('editStartTime').value, '10:00');
+  assert.match(selectedEditType(), /M3/);
+  assert.equal(persistCalls, 1);
   await element('saveEdit').click();
   assert.equal(persistCalls, 2);
   assert.equal(state.calendarRevision, 10);
@@ -1069,7 +1860,7 @@ test('un conflitto in eliminazione non elimina dopo il riallineamento e richiede
 test('se il turno da eliminare è già scomparso dopo il riallineamento non avvengono altre scritture', async () => {
   let persistCalls = 0;
   let state;
-  const context = await prepareEditConflict({
+  const context = setupEdit({
     persistCalendar: async () => {
       persistCalls++;
       return { ok: false, conflict: true, error: new Error('Revisione obsoleta.') };
@@ -1082,7 +1873,8 @@ test('se il turno da eliminare è già scomparso dopo il riallineamento non avve
     }
   });
   state = context.state;
-  await element('editTimedEntries').children[0].click();
+  context.controller.open();
+  await element('loadEdit').click();
   assert.equal(context.controller.hasPendingChanges(), false);
 
   const deletion = element('deleteSelectedShift').click();
@@ -1146,12 +1938,11 @@ test('la configurazione distingue un modulo nuovo o precompilato dalle modifiche
     assert.equal(controller.hasPendingChanges(), false);
   }
 
-  await element('openConfig').click();
+  controller.open();
   element('typeCode').value = 'X';
   element('typeDescription').value = 'Nuova';
-  await element('cancelConfig').click();
   assert.equal(controller.hasPendingChanges(), true);
-  await element('openConfig').click();
+  controller.open();
   element('typeCode').value = 'X';
   element('typeDescription').value = 'Nuova';
   const saving = element('saveType').click();
@@ -1160,6 +1951,255 @@ test('la configurazione distingue un modulo nuovo o precompilato dalle modifiche
   await saving;
   assert.equal(controller.hasPendingChanges(), false);
   assert.ok(state.shiftTypes.some(type => type.code === 'X'));
+});
+
+function typeRow(code) {
+  return element('configList').children.find(row => row.children[1]?.children[0]?.textContent === code);
+}
+
+function typeFormValues() {
+  return ['typeCode', 'typeDescription', 'typeColor'].map(id => element(id).value);
+}
+
+const switchTypeTitle = 'Cambiare tipologia?';
+
+test('selezionare di nuovo la stessa tipologia conserva il modulo pulito o modificato', async () => {
+  const { controller, state } = await prepareTypeConflict({
+    persistCalendar: () => assert.fail('Scrittura durante la selezione')
+  });
+  const before = structuredClone(state);
+  const edit = findButton(typeRow('M2'), 'Modifica');
+  await edit.click();
+  await edit.click();
+  assert.deepEqual(typeFormValues(), ['M2', 'Mattina', '#f5d76e']);
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.equal(element('appDialog').open, false);
+
+  element('typeCode').value = 'M2X';
+  element('typeDescription').value = 'Mattina lunga';
+  element('typeColor').value = '#123456';
+  await edit.click();
+  assert.deepEqual(typeFormValues(), ['M2X', 'Mattina lunga', '#123456']);
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(element('appDialog').open, false);
+  assert.deepEqual(state, before);
+});
+
+test('il cambio tipologia protegge ogni campo e richiede lo scarto solo a modulo modificato', async () => {
+  const { controller, coordinator, state } = await prepareTypeConflict({
+    persistCalendar: () => assert.fail('Scrittura durante la selezione')
+  });
+  const before = structuredClone(state);
+  const editM2 = findButton(typeRow('M2'), 'Modifica');
+  const editM3 = findButton(typeRow('M3'), 'Modifica');
+  await editM2.click();
+  await editM3.click();
+  assert.deepEqual(typeFormValues(), ['M3', 'Pomeriggio', '#8fc7f5']);
+  assert.equal(element('appDialog').open, false);
+  await editM2.click();
+
+  for (const [fieldId, changed, escape] of [
+    ['typeDescription', 'Mattina lunga', false],
+    ['typeCode', 'M2X', true],
+    ['typeColor', '#123456', false]
+  ]) {
+    const field = element(fieldId);
+    const initial = field.value;
+    field.value = changed;
+    const proposal = typeFormValues();
+    const switching = editM3.click();
+    await waitForDialogTitle(switchTypeTitle);
+    assert.equal(coordinator.busy, true);
+    assert.deepEqual(element('appDialogActions').children.map(button => button.textContent), ['Resta qui', 'Scarta e continua']);
+    await editM3.click();
+    if (escape) await element('appDialog').listeners.get('cancel')[0]({ preventDefault() {} });
+    else await element('appDialogActions').children[0].click();
+    await switching;
+    assert.deepEqual(typeFormValues(), proposal);
+    assert.equal(controller.hasPendingChanges(), true);
+    assert.equal(coordinator.busy, false);
+    field.value = initial;
+  }
+  element('typeColor').value = '#123456';
+  const switching = editM3.click();
+  await confirmPrimaryDialog(switchTypeTitle);
+  await switching;
+  assert.deepEqual(typeFormValues(), ['M3', 'Pomeriggio', '#8fc7f5']);
+  assert.equal(controller.hasPendingChanges(), false);
+  assert.deepEqual(state, before);
+});
+
+test('la creazione non salvata resta disponibile fino allo scarto e il successivo salvataggio usa l’ID selezionato', async () => {
+  const writes = [];
+  const { state, controller } = await prepareTypeConflict({
+    persistCalendar: async (id, snapshot, revision) => {
+      writes.push({ id, snapshot: structuredClone(snapshot), revision });
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  element('typeCode').value = 'NEW';
+  element('typeDescription').value = 'Bozza nuova';
+  element('typeColor').value = '#123456';
+  const edit = findButton(typeRow('M3'), 'Modifica');
+  const cancelled = edit.click();
+  await waitForDialogTitle(switchTypeTitle);
+  await element('appDialogActions').children[0].click();
+  await cancelled;
+  assert.deepEqual(typeFormValues(), ['NEW', 'Bozza nuova', '#123456']);
+  assert.equal(element('saveType').textContent, 'Aggiungi turno');
+  const confirmed = edit.click();
+  await confirmPrimaryDialog(switchTypeTitle);
+  await confirmed;
+  assert.deepEqual(typeFormValues(), ['M3', 'Pomeriggio', '#8fc7f5']);
+  assert.equal(writes.length, 0);
+  assert.equal(state.calendarRevision, 4);
+
+  element('typeDescription').value = 'Pomeriggio esteso';
+  const saving = element('saveType').click();
+  await waitForDialogTitle('Tipologia salvata');
+  await element('appDialogActions').children[0].click();
+  await saving;
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].id, 'calendar-active');
+  assert.equal(writes[0].revision, 4);
+  assert.deepEqual(state.shiftTypes.map(({ id, description }) => [id, description]), [
+    ['M2', 'Mattina'], ['M3', 'Pomeriggio esteso'], ['N', 'Notte']
+  ]);
+  assert.equal(controller.hasPendingChanges(), false);
+});
+
+test('una tipologia scomparsa, ambigua o archiviata durante la conferma non sostituisce la proposta', async () => {
+  for (const [change, title] of [
+    [types => types.splice(1, 1), 'Tipologia non disponibile'],
+    [types => types.push({ ...types[1] }), 'Identificativo non univoco'],
+    [types => { types[1].archived = true; }, 'Tipologia non disponibile']
+  ]) {
+    const { state, controller } = await prepareTypeConflict({
+      persistCalendar: () => assert.fail('Scrittura durante la selezione')
+    });
+    await findButton(typeRow('M2'), 'Modifica').click();
+    element('typeDescription').value = 'Proposta ancora valida';
+    const switching = findButton(typeRow('M3'), 'Modifica').click();
+    await waitForDialogTitle(switchTypeTitle);
+    change(state.shiftTypes);
+    const expected = structuredClone(state);
+    await confirmPrimaryDialog(switchTypeTitle);
+    await waitForDialogTitle(title);
+    await element('appDialogActions').children[0].click();
+    await switching;
+    assert.deepEqual(typeFormValues(), ['M2', 'Proposta ancora valida', '#f5d76e']);
+    assert.equal(controller.hasPendingChanges(), true);
+    assert.deepEqual(state, expected);
+  }
+});
+
+test('una conferma obsoleta non sovrascrive una nuova modifica o il modulo dopo A → B → A', async () => {
+  for (const roundTrip of [false, true]) {
+    const { state, controller, coordinator } = await prepareTypeConflict({
+      persistCalendar: () => assert.fail('Scrittura durante la selezione')
+    });
+    await findButton(typeRow('M2'), 'Modifica').click();
+    element('typeDescription').value = 'Prima proposta';
+    const oldButton = findButton(typeRow('M3'), 'Modifica');
+    const stale = oldButton.click();
+    await waitForDialogTitle(switchTypeTitle);
+    if (roundTrip) {
+      state.activeCalendarId = 'calendar-b';
+      controller.resetTransientState();
+      state.activeCalendarId = 'calendar-active';
+      controller.resetTransientState();
+      controller.open();
+    }
+    element('typeDescription').value = 'Nuova proposta';
+    const draft = typeFormValues();
+    await confirmPrimaryDialog(switchTypeTitle);
+    await stale;
+    assert.deepEqual(typeFormValues(), draft);
+    assert.equal(controller.hasPendingChanges(), true);
+    assert.equal(coordinator.busy, false);
+    if (roundTrip) {
+      await oldButton.click();
+      assert.equal(element('appDialog').open, false);
+      assert.deepEqual(typeFormValues(), draft);
+    }
+  }
+});
+
+test('un conflitto conserva sia l’intenzione di archiviazione sia il modulo di creazione', async () => {
+  let persistCalls = 0;
+  const { state, controller } = await prepareTypeConflict({
+    persistCalendar: async (_id, _snapshot, revision) => {
+      persistCalls++;
+      return persistCalls === 1 ? { ok: false, conflict: true } : { ok: true, revision: revision + 1 };
+    },
+    recoverConflict: async () => {
+      state.calendarConflict = null;
+      state.calendarRevision = 5;
+      return true;
+    }
+  });
+  element('typeCode').value = 'NEW';
+  element('typeDescription').value = 'Bozza da conservare';
+  const proposal = typeFormValues();
+  const archiving = findButton(typeRow('M2'), 'Archivia').click();
+  await confirmPrimaryDialog('Archivia tipologia');
+  await archiving;
+  const notice = pendingTypeNotice();
+  assert.ok(notice);
+  const editing = findButton(typeRow('M3'), 'Modifica').click();
+  await waitForDialogTitle('Operazione sulle tipologie in sospeso');
+  await element('appDialogActions').children[0].click();
+  await editing;
+  assert.strictEqual(pendingTypeNotice(), notice);
+  assert.deepEqual(typeFormValues(), proposal);
+  assert.equal(persistCalls, 1);
+
+  const retry = findButton(notice, 'Riprova operazione').click();
+  await confirmPrimaryDialog('Archivia tipologia');
+  await waitForDialogTitle('Tipologia archiviata');
+  await element('appDialogActions').children[0].click();
+  await retry;
+  assert.equal(state.shiftTypes.find(type => type.id === 'M2').archived, true);
+  assert.equal(state.shifts['2026-12-01'][0].typeId, 'M2');
+  assert.equal(pendingTypeNotice(), null);
+  assert.deepEqual(typeFormValues(), proposal);
+  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(persistCalls, 2);
+});
+
+test('una tipologia utilizzata genera una nuova versione, mentre solo la tipologia inutilizzata è eliminabile', async () => {
+  const writes = [];
+  const { state } = await prepareTypeConflict({
+    persistCalendar: async (_id, snapshot, revision) => {
+      writes.push(structuredClone(snapshot));
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  assert.equal(findButton(typeRow('N'), 'Modifica'), null);
+  assert.equal(findButton(typeRow('M2'), 'Elimina'), null);
+  await findButton(typeRow('M2'), 'Modifica').click();
+  element('typeDescription').value = 'Mattina rinnovata';
+  assert.equal(writes.length, 0);
+  const versioning = element('saveType').click();
+  await confirmPrimaryDialog('Crea una nuova versione');
+  await waitForDialogTitle('Nuova versione creata');
+  await element('appDialogActions').children[0].click();
+  await versioning;
+  const versions = state.shiftTypes.filter(type => type.code === 'M2');
+  assert.equal(versions.length, 2);
+  assert.deepEqual(versions[0], { id: 'M2', code: 'M2', description: 'Mattina', color: '#f5d76e', archived: true });
+  assert.notEqual(versions[1].id, 'M2');
+  assert.equal(versions[1].description, 'Mattina rinnovata');
+  assert.equal(state.shifts['2026-12-01'][0].typeId, 'M2');
+
+  const deleting = findButton(typeRow('M3'), 'Elimina').click();
+  await confirmPrimaryDialog('Elimina tipologia');
+  await waitForDialogTitle('Tipologia eliminata');
+  await element('appDialogActions').children[0].click();
+  await deleting;
+  assert.equal(writes.length, 2);
+  assert.equal(state.shiftTypes.some(type => type.id === 'M3'), false);
+  assert.equal(state.shiftTypes.some(type => type.id === 'M2' && type.archived), true);
 });
 
 test('il reset di modifica e configurazione elimina le intenzioni senza scritture e consente di usare il nuovo calendario', async () => {
@@ -1173,8 +2213,8 @@ test('il reset di modifica e configurazione elimina le intenzioni senza scrittur
     },
     recoverConflict: recover
   });
-  const config = createConfigController(state, saveActiveCalendar, () => {}, coordinator, recover);
-  await element('openEdit').click();
+  const config = createConfigController(state, saveActiveCalendar, coordinator, recover);
+  edit.open();
   await element('loadEdit').click();
   assert.equal(edit.hasPendingChanges(), false);
   const deletion = element('deleteSelectedShift').click();
@@ -1182,17 +2222,15 @@ test('il reset di modifica e configurazione elimina le intenzioni senza scrittur
   await deletion;
   assert.equal(edit.hasPendingChanges(), true);
   await element('backEdit').click();
-  await element('cancelEdit').click();
   assert.equal(edit.hasPendingChanges(), true);
   element('editStartTime').value = '09:00';
 
-  await element('openConfig').click();
+  config.open();
   const archive = findButton(element('configList'), 'Archivia').click();
   await confirmPrimaryDialog('Archivia tipologia');
   await archive;
   assert.ok(pendingTypeNotice());
   element('typeCode').value = 'X';
-  await element('cancelConfig').click();
   assert.equal(config.hasPendingChanges(), true);
   assert.equal(writes.length, 1, 'il conflitto sospende la seconda operazione');
 
@@ -1233,7 +2271,7 @@ test('il reset di modifica e configurazione elimina le intenzioni senza scrittur
     [date]: [{ id: 'shift-edit', kind: 'timed', typeId: 'B', startTime: '15:00', endTime: '18:00' }]
   };
   state.shiftTypes = [{ id: 'B', code: 'B', description: 'Calendario B', color: '#123456' }];
-  await element('openEdit').click();
+  edit.open();
   await element('loadEdit').click();
   assert.equal(element('editStartTime').value, '15:00');
   assert.equal(edit.hasPendingChanges(), false);
@@ -1244,7 +2282,7 @@ test('il reset di modifica e configurazione elimina le intenzioni senza scrittur
   assert.equal(writes[1].revision, 0);
   assert.equal(writes[1].snapshot.shifts[date][0].typeId, 'B');
 
-  await element('openConfig').click();
+  config.open();
   element('typeCode').value = 'X';
   element('typeDescription').value = 'Nuova tipologia';
   const saving = element('saveType').click();
@@ -1740,26 +2778,27 @@ test('una conferma di inserimento manuale di A non salva la nuova bozza di B', a
   const { state, coordinator, controller } = await prepareManualSelection({
     persistCalendar: async (...args) => { writes.push(args); return { ok: true, revision: 1 }; }
   });
+  await addCurrentManualEntry();
   const stale = element('finishManual').click();
   await waitForDialogTitle('Salvare i turni?');
 
   Object.assign(state, { activeCalendarId: 'calendar-b', calendarRevision: 0, shifts: {} });
   controller.resetTransientState();
-  await element('openManual').click();
-  await element('startManual').click();
-  await element('manualChoices').children[0].click();
-  const fresh = element('finishManual').click();
-  await Promise.resolve();
+  controller.open();
   const before = structuredClone(state);
   await element('appDialogActions').children[1].click();
   await stale;
   assert.deepEqual(writes, []);
   assert.deepEqual(state, before);
-  assert.equal(controller.hasPendingChanges(), true);
+  assert.equal(element('manualSetup').style.display, 'block');
+  assert.equal(controller.hasPendingChanges(), false);
   assert.equal(coordinator.busy, false);
 
-  await element('appDialogActions').children[1].click();
-  await fresh;
+  await element('startManual').click();
+  await element('manualChoices').children[0].click();
+  await addCurrentManualEntry();
+  const { finishing } = await beginConfirmedManualFinish();
+  await finishing;
   assert.equal(writes.length, 1);
   assert.equal(writes[0][0], 'calendar-b');
   assert.equal(state.calendarRevision, 1);

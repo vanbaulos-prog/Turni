@@ -25,13 +25,23 @@ export function formatDate(key) {
   });
 }
 
+function linearSrgb(hexChannel) {
+  const channel = parseInt(hexChannel, 16) / 255;
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+}
+
 export function getContrastColor(hex) {
-  const color = hex.replace('#', '');
-  const red = parseInt(color.substring(0, 2), 16);
-  const green = parseInt(color.substring(2, 4), 16);
-  const blue = parseInt(color.substring(4, 6), 16);
-  const brightness = (red * 299 + green * 587 + blue * 114) / 1000;
-  return brightness > 155 ? '#20283a' : '#ffffff';
+  if (typeof hex !== 'string') return '#ffffff';
+  const color = hex.startsWith('#') ? hex.slice(1) : hex;
+  if (color.length !== 6 || /[^0-9a-f]/i.test(color)) return '#ffffff';
+
+  const red = linearSrgb(color.slice(0, 2));
+  const green = linearSrgb(color.slice(2, 4));
+  const blue = linearSrgb(color.slice(4, 6));
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  const blackContrast = (luminance + 0.05) / 0.05;
+  const whiteContrast = 1.05 / (luminance + 0.05);
+  return blackContrast >= whiteContrast ? '#000000' : '#ffffff';
 }
 
 export function escapeHtml(value) {

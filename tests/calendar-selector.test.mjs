@@ -3,19 +3,32 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createCalendar, createDefaultShiftTypes, createInitialState, listCalendars, loadCalendarState, saveCalendarState } from '../src/services/storage.js';
 import { FakeIndexedDB, FakeLocalStorage } from './fake-indexeddb.mjs';
+import { keyOf, parseKey } from '../src/services/date-utils.js';
 
 const dialogElements = new Map();
 const lastActiveCalendarKey = 'turni:lastActiveCalendarId';
 
+function calendarDayButtons(grid) {
+  return grid.children.flatMap(row => row.children)
+    .map(cell => cell.children[0]).filter(button => button?.dataset.calendarDate);
+}
+
+function detailEdit(element) {
+  return element('dayDetail').querySelectorAll('[data-day-action]')
+    .find(button => button.dataset.dayAction === 'edit');
+}
+
 class Element {
   constructor() {
     this.attributes = new Map();
+    this.dataset = {};
     this.children = [];
     this.listeners = new Map();
     this.captureListeners = new Map();
     this.style = {};
     this.value = '';
     this.open = false;
+    this.isConnected = true;
     this.className = '';
     this.classList = {
       contains: name => this.className.split(' ').includes(name),
@@ -35,13 +48,15 @@ class Element {
     this.listeners.set(name, (this.listeners.get(name) || []).filter(item => item !== listener));
   }
 
-  async dispatch(name, { skipCapture = false } = {}) {
+  async dispatch(name, { skipCapture = false, ...eventProperties } = {}) {
     let stopped = false;
+    let prevented = false;
     const event = {
       currentTarget: this,
       target: this,
-      preventDefault() {},
-      stopImmediatePropagation() { stopped = true; }
+      preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; },
+      ...eventProperties
     };
     if (!skipCapture) {
       const ancestors = [];
@@ -53,26 +68,63 @@ class Element {
         }
       }
     }
-    for (const listener of this.listeners.get(name) || []) {
-      await listener(event);
+    for (let target = this; target; target = target.parent) {
+      for (const listener of target.listeners.get(name) || []) await listener(event);
+      if (stopped) break;
     }
-    return { stopped };
+    return { stopped, prevented };
   }
 
   setAttribute(name, value) { this.attributes.set(name, value); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) { this.attributes.delete(name); }
-  appendChild(item) { item.parent = this; this.children.push(item); }
+  appendChild(item) {
+    if (item.parent) item.parent.children = item.parent.children.filter(child => child !== item);
+    item.parent = this;
+    this.children.push(item);
+  }
   append(...items) { items.forEach(item => this.appendChild(item)); }
   replaceChildren(...items) {
     this.children.forEach(child => { child.parent = null; });
     this.children = [];
     this.append(...items);
   }
-  set innerHTML(value) { this.html = value; this.replaceChildren(); }
+  set innerHTML(value) {
+    this.html = value;
+    this.replaceChildren();
+    if (this.id !== 'dayDetail') return;
+    for (const [, attributes] of value.matchAll(/<button\b([^>]+)>/g)) {
+      const button = new Element();
+      button.tag = 'button';
+      if (attributes.includes('data-close-day-detail')) button.dataset.closeDayDetail = '';
+      for (const [, name, data] of attributes.matchAll(/\b(data-[\w-]+|aria-label)="([^"]*)"/g)) {
+        if (name.startsWith('data-')) {
+          const key = name.slice(5).replace(/-([a-z])/g, (_, char) => char.toUpperCase());
+          button.dataset[key] = data;
+        } else button.setAttribute(name, data);
+      }
+      this.appendChild(button);
+    }
+  }
   get innerHTML() { return this.html; }
   get selectedOptions() { return this.children.filter(option => option.value === this.value); }
+  contains(item) {
+    for (let node = item; node; node = node.parent) if (node === this) return true;
+    return false;
+  }
+  querySelectorAll(selector) {
+    if (selector === '[data-day-action]') return this.children.filter(item => item.dataset.dayAction);
+    if (selector === '[data-calendar-date]') return calendarDayButtons(this);
+    assert.fail('Unexpected element selector: ' + selector);
+  }
+  getClientRects() {
+    for (let node = this; node; node = node.parent) {
+      if (node.hidden || node.style.display === 'none' || (node.tag === 'dialog' && !node.open)) return [];
+    }
+    return [{}];
+  }
   focus() {
-    if (this.disabled) return;
+    if (this.disabled || !this.isConnected || !this.getClientRects().length || this.style.visibility === 'hidden') return;
     document.activeElement = this;
     for (let target = this; target; target = target.parent) {
       for (const listener of target.listeners.get('focusin') || []) listener({ target: this });
@@ -85,12 +137,14 @@ class Element {
   }
 
   querySelector(selector) {
+    if (selector === '[data-close-day-detail]') return this.children.find(child => child.dataset.closeDayDetail !== undefined);
+    if (selector === '[tabindex="0"]') return calendarDayButtons(this).find(day => day.getAttribute('tabindex') === '0');
     assert.equal(selector, '.dialog-btn--secondary');
     return this.children.find(child => child.classList.contains('dialog-btn--secondary'));
   }
 }
 
-function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calendario con reload'), storage = new FakeLocalStorage()) {
+function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calendario con reload'), storage = new FakeLocalStorage(), systemTheme = new EventTarget(), mobile = new EventTarget()) {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const elements = new Map();
   for (const [, tag, attributes] of html.matchAll(/<([a-z][\w-]*)\b([^>]*\bid="[^"]+"[^>]*)>/g)) {
@@ -142,8 +196,8 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
       if (selector === '.panel') return panels;
       if (selector === 'input[name="manualInsertionMode"]') return [radio];
       if (selector.startsWith('#calendarSelect, ')) {
-        return ['calendarSelect', 'newCalendarButton', 'openManual', 'openEdit', 'openConfig', 'finishManual', 'saveEdit', 'saveType']
-          .map(element);
+        return ['calendarSelect', 'newCalendarButton', 'openManual', 'toggleNavigation', 'openCalendar', 'openConfig', 'openSettings', 'theme-system', 'theme-light', 'theme-dark', 'finishManual', 'saveEdit', 'saveType']
+          .map(element).concat(element('dayDetail').children);
       }
       if (selector === '.app button, .app input, .app select') {
         return [...elements.values()].filter(item => item.parent === app && ['button', 'input', 'select'].includes(item.tag));
@@ -154,9 +208,10 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
   document.activeElement = document.body;
   const globals = {
     document, indexedDB, navigator: {},
+    getComputedStyle: item => ({ visibility: item.style.visibility || 'visible' }),
     localStorage: storage,
     window: {
-      matchMedia: () => ({ matches: false }),
+      matchMedia: query => query === '(width < 600px)' ? mobile : systemTheme,
       location: { reload }
     }
   };
@@ -258,11 +313,11 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
 
   await t.test('i pannelli aperti e invariati consentono il cambio senza conferma', async () => {
     for (const [open, panel, prepare] of [
-      ['openManual', 'manualPanel', () => click('startManual')],
-      ['openEdit', 'editPanel', () => click('loadEdit')],
-      ['openConfig', 'configPanel', () => findButton(element('configList'), 'Modifica').dispatch('click')]
+      [() => click('openManual'), 'manualPanel', () => click('startManual')],
+      [() => detailEdit(element).dispatch('click'), 'editPanel', () => {}],
+      [() => click('openConfig'), 'configPanel', () => findButton(element('configList'), 'Modifica').dispatch('click')]
     ]) {
-      await click(open);
+      await open();
       await prepare();
       assert.equal(element(panel).classList.contains('active'), true);
       await change(otherId);
@@ -284,6 +339,7 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
     const rows = element('manualDayEntries').children;
     assert.equal(rows.length, 1);
     for (const escape of [false, true]) {
+      select.focus();
       const switching = change(otherId);
       await waitFor(() => element('appDialog').open && dialogTitle() === switchTitle);
       assert.equal(select.value, localId);
@@ -298,6 +354,7 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
       assert.equal(select.value, localId);
       assert.equal(localStorage.getItem(lastActiveCalendarKey), localId);
       assert.equal(select.disabled, false);
+      assert.equal(document.activeElement, select);
       assert.equal(element('manualPanel').classList.contains('active'), true);
       assert.equal(element('manualSetup').style.display, 'block');
       assert.equal(element('startDate').value, '2030-12-01');
@@ -316,8 +373,7 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
 
   await t.test('una proposta di modifica resta protetta e blocca cambi e salvataggi concorrenti durante la conferma', async () => {
     const original = await loadCalendarState(localId);
-    await click('openEdit');
-    await click('loadEdit');
+    await detailEdit(element).dispatch('click');
     element('editStartTime').value = '09:00';
     const first = change(otherId);
     await waitFor(() => element('appDialog').open && dialogTitle() === switchTitle);
@@ -353,15 +409,17 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
     const snapshot = await loadCalendarState(localId);
     assert.equal((await saveCalendarState(localId, snapshot, snapshot.revision)).ok, true);
     const remote = await loadCalendarState(localId);
-    await click('openEdit');
-    await click('loadEdit');
+    await detailEdit(element).dispatch('click');
     const deletion = click('deleteSelectedShift');
     await dismiss('Conferma eliminazione turno', 1);
     await dismiss('Il calendario è stato aggiornato', 1);
     await dismiss('Versione più recente caricata');
     await deletion;
     await click('backEdit');
-    await click('cancelEdit');
+    const leave = click('cancelEdit');
+    await dismiss('Uscire senza salvare?');
+    await leave;
+    assert.equal(element('editPanel').classList.contains('active'), true);
 
     const switching = change(otherId);
     await dismiss(switchTitle, 1);
@@ -384,7 +442,13 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
     await dismiss('Il calendario è stato aggiornato', 1);
     await dismiss('Versione più recente caricata');
     await archive;
-    await click('cancelConfig');
+    const leave = click('cancelConfig');
+    await dismiss('Uscire senza salvare?');
+    await leave;
+    assert.equal(element('configPanel').classList.contains('active'), true);
+    // Simulate transient data already hidden before the new guarded transitions.
+    element('configPanel').classList.remove('active');
+    element('calendarPanel').classList.add('active');
     assert.ok(findButton(element('configList'), 'Riprova operazione'));
     assert.equal(element('typeCode').value, '');
 
@@ -488,6 +552,9 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
     element('startDate').value = draftDate;
     await click('startManual');
     await element('manualChoices').children[0].dispatch('click');
+    const add = click('addManualEntry');
+    await dismiss('Turno aggiunto');
+    await add;
     const gate = indexedDB.holdNextComplete();
     const save = click('finishManual');
     await dismiss('Salvare i turni?', 1);
@@ -505,9 +572,13 @@ test('il selettore conserva il contesto attivo, protegge il cambio e indirizza i
     const result = await loadCalendarState(otherId);
     assert.equal(result.revision, 2);
     assert.equal(result.shifts[draftDate][0].typeId, 'M');
+    assert.match(element('dayDetail').innerHTML, /Intera giornata/);
+    const tabStops = () => calendarDayButtons(element('calendar')).filter(button => button.attributes.get('tabindex') === '0');
+    assert.deepEqual(tabStops().map(button => button.dataset.calendarDate), [draftDate]);
     assert.deepEqual(await loadCalendarState(localId), original);
     await change(localId);
     assert.equal(select.value, localId);
+    assert.deepEqual(tabStops().map(button => button.dataset.calendarDate), [draftDate]);
   });
 
   await t.test('un conflitto senza bozza non richiede conferma', async () => {
@@ -618,13 +689,13 @@ for (const [phase, injectFailure] of postLoadFailures) {
   });
 }
 
-async function setupCalendarCreation(t, scenario, { secondary = false } = {}) {
+async function setupCalendarCreation(t, scenario, { secondary = false, storage, systemTheme, mobile, entries } = {}) {
   const indexedDB = new FakeIndexedDB();
-  const element = installBrowser(t, indexedDB);
+  const element = installBrowser(t, indexedDB, undefined, storage, systemTheme, mobile);
   const localId = 'local-default';
   const defaultTypes = createDefaultShiftTypes();
   const date = createInitialState().selectedKey;
-  const shifts = { [date]: [{ id: 'existing', kind: 'all-day', typeId: 'M2' }] };
+  const shifts = { [date]: entries ?? [{ id: 'existing', kind: 'all-day', typeId: 'M2' }] };
   assert.equal((await createCalendar({ id: localId, name: 'Lavoro', shifts, shiftTypes: defaultTypes })).ok, true);
   assert.equal((await saveCalendarState(localId, { shifts, shiftTypes: defaultTypes }, 0)).ok, true);
   if (secondary) {
@@ -672,6 +743,50 @@ async function setupCalendarCreation(t, scenario, { secondary = false } = {}) {
     open, prompt, enterName, waitForDialog, makeDraft, assertDraft
   };
 }
+
+test('annullare il cambio calendario evita il focus su un selettore indisponibile o dietro un altro dialogo', { timeout: 5000 }, async t => {
+  const ui = await setupCalendarCreation(t, 'cancel-switch-focus', { secondary: true });
+  await ui.makeDraft();
+  const focus = t.mock.method(ui.select, 'focus');
+  const change = () => {
+    ui.select.value = 'calendar-b';
+    return ui.select.dispatch('change');
+  };
+
+  for (const [target, property, unavailable] of [
+    [ui.select, 'isConnected', false],
+    [ui.select, 'hidden', true],
+    [ui.select.style, 'visibility', 'hidden'],
+    [ui.select, 'disabled', true]
+  ]) {
+    const previous = target[property];
+    target[property] = unavailable;
+    document.body.focus();
+    const switching = change();
+    await ui.waitForDialog('Vuoi cambiare calendario?');
+    await ui.modal.dispatch('cancel');
+    await switching;
+    target[property] = previous;
+    assert.equal(focus.mock.callCount(), 0);
+    assert.equal(ui.select.value, ui.localId);
+    ui.assertDraft();
+  }
+
+  document.body.focus();
+  const switching = change();
+  await ui.waitForDialog('Vuoi cambiare calendario?');
+  const concurrent = change();
+  await ui.modal.dispatch('cancel');
+  await switching;
+  await ui.waitForDialog('Operazione in corso');
+  assert.equal(document.activeElement, ui.actions.children[0]);
+  assert.equal(focus.mock.callCount(), 0);
+  await ui.actions.children[0].dispatch('click');
+  await concurrent;
+  assert.equal(ui.select.value, ui.localId);
+  ui.assertDraft();
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
 
 test('annullare il nuovo calendario da Annulla, Esc o Resta qui conserva dati e focus', { timeout: 5000 }, async t => {
   const ui = await setupCalendarCreation(t, 'cancel');
@@ -897,6 +1012,14 @@ test('un guasto dopo avere attivato il calendario creato mantiene il blocco e pr
   await prompt.flow;
   await ui.button.dispatch('click', { skipCapture: true });
   assert.equal(ui.modal.open, false);
+  for (const id of ['openManual', 'openConfig']) {
+    await ui.element(id).dispatch('click', { skipCapture: true });
+  }
+  const contextualAdd = ui.element('dayDetail').querySelectorAll('[data-day-action]')
+    .find(control => control.dataset.dayAction === 'add');
+  await contextualAdd.dispatch('click', { skipCapture: true });
+  assert.equal(ui.element('calendarPanel').classList.contains('active'), true);
+  assert.equal(ui.element('configList').children.length, 0);
 
   ui.element('typeCode').value = 'OLD';
   ui.element('typeDescription').value = 'Non salvare';
@@ -1013,10 +1136,11 @@ test('la conferma di un riallineamento avviato su A non ricarica B', { timeout: 
 test('la conferma di eliminazione di un turno mantiene il lock sul calendario di origine', { timeout: 5000 }, async t => {
   const ui = await setupCalendarCreation(t, 'delete-shift-lock', { secondary: true });
   const beforeB = await loadCalendarState('calendar-b');
-  await ui.element('openEdit').dispatch('click');
-  await ui.element('loadEdit').dispatch('click');
+  await detailEdit(ui.element).dispatch('click');
   const deletion = ui.element('deleteSelectedShift').dispatch('click');
   await ui.waitForDialog('Conferma eliminazione turno');
+  await ui.element('cancelEdit').dispatch('click');
+  assert.equal(ui.element('editPanel').classList.contains('active'), true);
 
   await ui.button.dispatch('click', { skipCapture: true });
   ui.select.value = 'calendar-b';
@@ -1029,11 +1153,542 @@ test('la conferma di eliminazione di un turno mantiene il lock sul calendario di
   await ui.waitForDialog('Turno eliminato');
   await ui.actions.children[0].dispatch('click');
   await deletion;
+  assert.equal(ui.element('calendarPanel').classList.contains('active'), true);
+  const [day, ...otherDays] = calendarDayButtons(ui.element('calendar'))
+    .filter(button => button.attributes.get('tabindex') === '0');
+  assert.equal(document.activeElement, day);
+  assert.equal(day.parent.attributes.get('aria-selected'), 'true');
+  assert.equal(otherDays.length, 0);
+  assert.equal(ui.element('editTimedEntries').children.length, 0);
   const after = await loadCalendarState(ui.localId);
   assert.deepEqual(after.shifts, {});
+  assert.match(ui.element('dayDetail').innerHTML, /Nessun turno inserito per questa giornata/);
   assert.equal(after.revision, ui.before.revision + 1);
   assert.deepEqual(await loadCalendarState('calendar-b'), beforeB);
   assert.equal((await listCalendars()).length, 2);
+});
+
+test('il tema ripristina le preferenze esistenti e segue il sistema soltanto in modalità Sistema', async t => {
+  const key = 'gloriaCalendarTheme';
+  for (const [saved, expected] of [[null, 'system'], ['light', 'light'], ['dark', 'dark'], ['system', 'system'], ['legacy', 'system']]) {
+    await t.test(String(saved), async t => {
+      const storage = new FakeLocalStorage();
+      if (saved !== null) storage.setItem(key, saved);
+      const systemTheme = new EventTarget();
+      systemTheme.matches = true;
+      const { element } = await setupCalendarCreation(t, `theme-${saved}`, { storage, systemTheme });
+      assert.equal(element(`theme-${expected}`).checked, true);
+      assert.equal(document.documentElement.dataset.theme, expected === 'light' ? 'light' : 'dark');
+      assert.equal(storage.getItem(key), saved);
+      for (const choice of ['dark', 'light', 'system']) {
+        const radio = element(`theme-${choice}`);
+        radio.checked = true;
+        await radio.dispatch('change');
+        assert.equal(storage.getItem(key), choice);
+        for (const matches of [false, true]) {
+          systemTheme.matches = matches;
+          systemTheme.dispatchEvent(new Event('change'));
+          assert.equal(document.documentElement.dataset.theme, choice === 'system' ? (matches ? 'dark' : 'light') : choice);
+        }
+      }
+    });
+  }
+});
+
+test('il tema resta utilizzabile quando LocalStorage rifiuta lettura e scrittura', async t => {
+  const storage = new FakeLocalStorage();
+  const { getItem, setItem } = storage;
+  storage.getItem = key => {
+    if (key === 'gloriaCalendarTheme') throw new Error('Lettura negata');
+    return getItem.call(storage, key);
+  };
+  storage.setItem = (key, value) => {
+    if (key === 'gloriaCalendarTheme') throw new Error('Scrittura negata');
+    setItem.call(storage, key, value);
+  };
+  t.mock.method(console, 'warn', () => {});
+  const { element } = await setupCalendarCreation(t, 'theme-unavailable', { storage });
+  assert.equal(element('theme-system').checked, true);
+  const dark = element('theme-dark');
+  dark.checked = true;
+  await dark.dispatch('change');
+  assert.equal(document.documentElement.dataset.theme, 'dark');
+});
+
+test('il dettaglio mobile si apre solo con una selezione e restituisce il focus alla giornata', async t => {
+  const mobile = new EventTarget();
+  mobile.matches = true;
+  const { element, localId, before, select } = await setupCalendarCreation(t, 'mobile-day-sheet', { mobile, secondary: true });
+  const sheet = element('dayDetailSheet');
+  const detail = element('dayDetail');
+  const [date] = Object.keys(before.shifts);
+  const today = calendarDayButtons(element('calendar')).find(day => day.dataset.calendarDate === date);
+  assert.equal(detail.parent, sheet);
+  assert.equal(sheet.open, false);
+  today.focus();
+  await today.dispatch('keydown', { key: 'Home' });
+  assert.equal(sheet.open, false);
+  await today.dispatch('click');
+  assert.equal(sheet.open, true);
+  assert.equal(document.activeElement, detail.querySelector('[data-close-day-detail]'));
+  await detail.querySelector('[data-close-day-detail]').dispatch('click');
+  assert.equal(sheet.open, false);
+  assert.equal(document.activeElement, today);
+  await today.dispatch('click');
+  await sheet.dispatch('cancel');
+  assert.equal(sheet.open, false);
+  assert.equal(document.activeElement, today);
+
+  await today.dispatch('click');
+  const edit = detailEdit(element);
+  edit.focus();
+  mobile.matches = false;
+  mobile.dispatchEvent(new Event('change'));
+  assert.equal(sheet.open, false);
+  assert.equal(detail.parent, element('dayDetailSlot'));
+  assert.equal(document.activeElement, edit);
+  await today.dispatch('click');
+  assert.equal(sheet.open, false);
+  mobile.matches = true;
+  mobile.dispatchEvent(new Event('change'));
+  assert.equal(sheet.open, false);
+  await today.dispatch('click');
+  await detailEdit(element).dispatch('click');
+  assert.equal(sheet.open, false);
+  assert.equal(element('editPanel').classList.contains('active'), true);
+  await element('backEdit').dispatch('click');
+  await element('cancelEdit').dispatch('click');
+  assert.equal(document.activeElement.dataset.calendarDate, date);
+
+  await document.activeElement.dispatch('click');
+  const add = detail.querySelectorAll('[data-day-action]').find(control => control.dataset.dayAction === 'add');
+  await add.dispatch('click');
+  assert.equal(sheet.open, false);
+  assert.equal(element('startDate').value, date);
+  assert.equal(document.activeElement, element('startDate'));
+  await element('cancelManual').dispatch('click');
+  await document.activeElement.dispatch('click');
+  await element('openConfig').dispatch('click');
+  assert.equal(sheet.open, false);
+  await element('openCalendar').dispatch('click');
+  for (const id of ['calendar-b', localId]) {
+    select.value = id;
+    await select.dispatch('change');
+    assert.equal(sheet.open, false);
+  }
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('i comandi del dettaglio aprono i tre turni per ID e condividono l’inserimento con il FAB', async t => {
+  const nextDay = parseKey(createInitialState().selectedKey);
+  nextDay.setDate(nextDay.getDate() + 1);
+  const entries = [
+    { id: 'first', typeId: 'M2', kind: 'timed', startTime: '06:00', endTime: '10:00' },
+    { id: 'second', typeId: 'M2', kind: 'timed', startTime: '12:00', endTime: '16:00' },
+    { id: 'third', typeId: 'M2', kind: 'timed', startTime: '22:00', endTime: '02:00', endDate: keyOf(nextDay) }
+  ];
+  const { element, select, localId, before } = await setupCalendarCreation(t, 'detail-actions', { secondary: true, entries });
+  const [date] = Object.keys(before.shifts);
+  const buttons = () => element('dayDetail').querySelectorAll('[data-day-action]');
+  const edit = id => buttons().find(button => button.dataset.shiftId === id);
+  const add = () => buttons().find(button => button.dataset.dayAction === 'add');
+  const stale = edit('second');
+  for (const id of ['calendar-b', localId]) {
+    select.value = id;
+    await select.dispatch('change');
+  }
+  await stale.dispatch('click');
+  assert.equal(element('calendarPanel').classList.contains('active'), true);
+  assert.equal(buttons().filter(button => button.dataset.dayAction === 'edit').length, 3);
+  for (const entry of entries) {
+    const command = edit(entry.id);
+    assert.match(command.attributes.get('aria-label'), new RegExp(entry.startTime));
+    await command.dispatch('click');
+    assert.equal(element('editPanel').classList.contains('active'), true);
+    assert.equal(element('editStartTime').value, entry.startTime);
+    assert.equal(element('editEndTime').value, entry.endTime);
+    await element('backEdit').dispatch('click');
+    await element('cancelEdit').dispatch('click');
+    assert.notEqual(edit(entry.id), command);
+    assert.equal(document.activeElement, edit(entry.id));
+  }
+  for (const action of [add, () => element('openManual')]) {
+    await action().dispatch('click');
+    assert.equal(element('startDate').value, date);
+    assert.equal(document.activeElement, element('startDate'));
+    await element('cancelManual').dispatch('click');
+    assert.equal(document.activeElement, action());
+  }
+  const empty = calendarDayButtons(element('calendar')).find(day => day.dataset.calendarDate !== date);
+  await empty.dispatch('click');
+  assert.equal(buttons().length, 1);
+  await add().dispatch('click');
+  assert.equal(element('startDate').value, empty.dataset.calendarDate);
+  assert.doesNotMatch(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), /id="openEdit"/);
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('l’ingresso contestuale apre il pannello esistente soltanto dal giorno selezionato', async t => {
+  const scenario = 'open-shift-from-calendar';
+  const { element, localId, before, modal, actions, waitForDialog } = await setupCalendarCreation(t, scenario);
+  const { openShiftFromCalendar } = await import(`../src/app.js?create-calendar=${scenario}`);
+  const [date] = Object.keys(before.shifts);
+  assert.equal(await openShiftFromCalendar('2030-01-01', 'existing'), false);
+  const invalid = openShiftFromCalendar(date, 'unknown');
+  await waitForDialog('Turno non disponibile');
+  assert.equal(await openShiftFromCalendar(date, 'existing'), false);
+  await actions.children[0].dispatch('click');
+  assert.equal(await invalid, false);
+  assert.equal(element('calendarPanel').classList.contains('active'), true);
+  assert.equal(await openShiftFromCalendar(date, 'existing'), true);
+  assert.equal(element('editPanel').classList.contains('active'), true);
+  assert.equal(document.activeElement, element('editTimedEntries').children[0]);
+  assert.equal(await openShiftFromCalendar(date, 'existing'), false);
+  assert.equal(modal.open, false);
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('il dettaglio conserva identità, orari e tipologie storiche dei singoli turni', async t => {
+  const { element, localId, before } = await setupCalendarCreation(t, 'day-detail');
+  const { renderCalendar } = await import('../src/components/calendar.js');
+  const oldType = { id: 'old', code: 'N', description: 'Descrizione storica', color: '#888888', archived: true };
+  const longDescription = 'Descrizione estesa '.repeat(16).trim();
+  const state = {
+    shownYear: 2026, shownMonth: 11, selectedKey: '2026-12-14',
+    shiftTypes: [oldType, { id: 'current', code: 'N', description: longDescription, color: '#222222' }],
+    shifts: {
+      '2026-12-14': [
+        { id: 'storico', kind: 'all-day', typeId: 'old' },
+        { id: 'orario', kind: 'timed', typeId: 'current', startTime: '07:00', endTime: '13:00' },
+        { id: 'notte', kind: 'timed', typeId: 'old', startTime: '22:00', endTime: '06:00' },
+        { id: 'mancante"', kind: 'timed', typeId: 'missing', startTime: '23:30', endTime: '01:15', endDate: '2026-12-15' }
+      ],
+      '2026-12-16': [{ id: 'giorno', kind: 'all-day', typeId: 'current' }]
+    }
+  };
+  const snapshot = structuredClone(state.shifts);
+  const readDetail = () => element('dayDetail').innerHTML;
+  renderCalendar(state);
+  assert.match(readDetail(), /<time datetime="2026-12-14">lunedì 14 dicembre 2026/);
+  assert.match(readDetail(), /4 turni/);
+  assert.equal((readDetail().match(/<li\b/g) ?? []).length, 4);
+  assert.match(readDetail(), /data-shift-id="storico"[\s\S]*?background:#888888[\s\S]*?Descrizione storica[\s\S]*?Intera giornata/);
+  assert.ok(readDetail().includes(longDescription));
+  assert.match(readDetail(), /07:00–13:00<\/p>/);
+  assert.match(readDetail(), /22:00–06:00 · Termina il <time datetime="2026-12-15">/);
+  assert.match(readDetail(), /data-shift-id="mancante&quot;"[\s\S]*?Tipologia non disponibile[\s\S]*?23:30–01:15 · Termina il/);
+  assert.equal(element('dayDetail').children.filter(button => button.dataset.dayAction === 'edit').length, 3);
+  assert.match(readDetail(), /Modifica non disponibile/);
+
+  const days = calendarDayButtons(element('calendar'));
+  await days[14].dispatch('click');
+  assert.equal(document.activeElement, days[14]);
+  assert.match(readDetail(), /Nessun turno inserito per questa giornata/);
+  assert.doesNotMatch(readDetail(), /<ul\b/);
+  await days[15].dispatch('click');
+  assert.match(readDetail(), /1 turno/);
+  assert.match(readDetail(), /data-shift-id="giorno"[\s\S]*?background:#222222/);
+  assert.deepEqual(state.shifts, snapshot);
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('la griglia mantiene selezione e focus distinti e aggiorna solo il dettaglio', async t => {
+  const { element, localId, before } = await setupCalendarCreation(t, 'grid-keyboard');
+  const { renderCalendar, changeMonth } = await import('../src/components/calendar.js');
+  const state = {
+    shownYear: 2026, shownMonth: 11, selectedKey: '2026-12-01',
+    shiftTypes: createDefaultShiftTypes(),
+    shifts: { '2026-12-12': [{ id: 'shift', kind: 'all-day', typeId: 'M2' }] }
+  };
+  const grid = element('calendar');
+  renderCalendar(state);
+  const rows = [...grid.children];
+  const buttons = () => calendarDayButtons(grid);
+  const days = buttons();
+  const stop = () => buttons().filter(button => button.attributes.get('tabindex') === '0');
+  assert.ok(rows.every(row => row.attributes.get('role') === 'row'));
+  assert.ok(rows[0].children.every(cell => cell.attributes.get('role') === 'columnheader'));
+  assert.equal(days[0].parent.attributes.get('role'), 'gridcell');
+  assert.deepEqual(stop(), [days[0]]);
+  days[0].focus();
+  for (const [key, index] of [['ArrowLeft', 0], ['Home', 0], ['ArrowRight', 1], ['ArrowDown', 8],
+    ['ArrowUp', 1], ['End', 5], ['ArrowLeft', 4]]) {
+    assert.equal((await document.activeElement.dispatch('keydown', { key })).prevented, true);
+    assert.equal(document.activeElement, days[index]);
+    assert.deepEqual(stop(), [days[index]]);
+    assert.equal(state.selectedKey, '2026-12-01');
+  }
+  assert.equal((await document.activeElement.dispatch('keydown', { key: 'Tab' })).prevented, false);
+  assert.equal((await document.activeElement.dispatch('keydown', { key: 'ArrowDown', ctrlKey: true })).prevented, false);
+  await days[11].dispatch('click');
+  assert.equal(state.selectedKey, '2026-12-12');
+  assert.equal(document.activeElement, days[11]);
+  assert.deepEqual(stop(), [days[11]]);
+  assert.equal(days[11].parent.attributes.get('aria-selected'), 'true');
+  assert.equal(days[0].parent.attributes.get('aria-selected'), 'false');
+  assert.match(days[11].attributes.get('aria-label'), /sabato 12 dicembre 2026, 1 turno/);
+  assert.match(element('dayDetail').innerHTML, /12 dicembre 2026/);
+  assert.ok(rows.every((row, index) => grid.children[index] === row));
+
+  await days[30].dispatch('click');
+  for (const key of ['ArrowRight', 'ArrowDown', 'End']) await days[30].dispatch('keydown', { key });
+  assert.equal(document.activeElement, days[30]);
+  await days[30].dispatch('keydown', { key: 'ArrowLeft' });
+  renderCalendar(state);
+  assert.equal(document.activeElement.dataset.calendarDate, '2026-12-30');
+  assert.deepEqual(stop(), [document.activeElement]);
+  changeMonth(state, 1);
+  assert.equal(document.activeElement.dataset.calendarDate, '2027-01-01');
+  const external = element('prev');
+  external.focus();
+  changeMonth(state, -1);
+  assert.equal(document.activeElement, external);
+  assert.equal(stop().length, 1);
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('il FAB apre il flusso esistente sulla data selezionata senza scrivere dati', async t => {
+  const { element, before, localId, modal } = await setupCalendarCreation(t, 'calendar-fab');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal((html.match(/class="calendar-fab"/g) ?? []).length, 1);
+  assert.match(html, /id="openManual"[^>]+aria-label="Aggiungi turno"[^>]+disabled/);
+  const writes = t.mock.method(localStorage, 'setItem');
+  const day = calendarDayButtons(element('calendar')).find(button => button.dataset.calendarDate.endsWith('-12'));
+  await day.dispatch('click');
+  const fab = element('openManual');
+  await fab.dispatch('click');
+  assert.equal(element('manualPanel').classList.contains('active'), true);
+  assert.equal(element('startDate').value.slice(-2), '12');
+  assert.equal(document.activeElement, element('startDate'));
+  await element('cancelManual').dispatch('click');
+  assert.equal(document.activeElement, fab);
+  for (const [control, panel] of [['openConfig', 'configPanel'], ['openSettings', 'settingsPanel']]) {
+    await element(control).dispatch('click');
+    await fab.dispatch('click');
+    assert.equal(element(panel).classList.contains('active'), true);
+    assert.equal(modal.open, false);
+    await element('openCalendar').dispatch('click');
+  }
+  assert.equal(fab.listeners.get('click').length, 1);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('espandere la navigazione conserva la bozza, i listener e lo snapshot', async t => {
+  const { element, before, localId, modal, actions, waitForDialog } = await setupCalendarCreation(t, 'adaptive-navigation');
+  const toggle = element('toggleNavigation');
+  const nav = element('mainNavigation');
+  const writes = t.mock.method(localStorage, 'setItem');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal((html.match(/<nav\b/g) ?? []).length, 1);
+  assert.match(html, /id="toggleNavigation"[^>]+aria-expanded="false"/);
+  assert.equal(nav.dataset.expanded, undefined);
+  await element('openConfig').dispatch('click');
+  element('typeDescription').value = 'Bozza';
+  const listeners = element('saveType').listeners.get('click');
+  for (const expanded of ['true', 'false']) {
+    await toggle.dispatch('click');
+    assert.equal(nav.dataset.expanded, expanded);
+    assert.equal(toggle.attributes.get('aria-expanded'), expanded);
+    assert.equal(element('openConfig').attributes.get('aria-current'), 'page');
+    assert.equal(element('typeDescription').value, 'Bozza');
+    assert.strictEqual(element('saveType').listeners.get('click'), listeners);
+  }
+  const leaving = element('openCalendar').dispatch('click');
+  await waitForDialog('Uscire senza salvare?');
+  assert.equal(toggle.disabled, true);
+  await toggle.dispatch('click', { skipCapture: true });
+  assert.equal(nav.dataset.expanded, 'false');
+  await modal.dispatch('cancel');
+  await leaving;
+  assert.equal(element('typeDescription').value, 'Bozza');
+  const discard = element('openCalendar').dispatch('click');
+  await waitForDialog('Uscire senza salvare?');
+  await actions.children[1].dispatch('click');
+  await discard;
+  assert.equal(element('openCalendar').attributes.get('aria-current'), 'page');
+  assert.equal(writes.mock.callCount(), 0);
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('le destinazioni proteggono la bozza delle tipologie e riutilizzano la preferenza del tema', { timeout: 5000 }, async t => {
+  const { element, modal, actions, waitForDialog, localId, before } = await setupCalendarCreation(t, 'main-destinations');
+  const click = id => element(id).dispatch('click');
+  const active = id => assert.equal(element(id).classList.contains('active'), true);
+  const writes = t.mock.method(localStorage, 'setItem');
+
+  await click('openConfig');
+  active('configPanel');
+  element('typeDescription').value = 'Bozza da conservare';
+  const cancelled = click('openSettings');
+  await waitForDialog('Uscire senza salvare?');
+  assert.equal(element('openSettings').disabled, true);
+  await modal.dispatch('cancel');
+  await cancelled;
+  active('configPanel');
+  assert.equal(element('typeDescription').value, 'Bozza da conservare');
+  assert.equal(document.activeElement, element('openSettings'));
+
+  const confirmed = click('openSettings');
+  await waitForDialog('Uscire senza salvare?');
+  await actions.children[1].dispatch('click');
+  await confirmed;
+  active('settingsPanel');
+  assert.equal(element('openSettings').attributes.get('aria-current'), 'page');
+  assert.equal(document.activeElement, element('settingsTitle'));
+  assert.equal(writes.mock.callCount(), 0);
+  element('theme-dark').checked = true;
+  await element('theme-dark').dispatch('change');
+  assert.equal(localStorage.getItem('gloriaCalendarTheme'), document.documentElement.dataset.theme);
+  assert.equal(writes.mock.callCount(), 1);
+
+  await click('openCalendar');
+  active('calendarPanel');
+  assert.equal(element('openCalendar').attributes.get('aria-current'), 'page');
+  await click('openManual');
+  active('manualPanel');
+  assert.equal(element('openCalendar').attributes.get('aria-current'), 'page');
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('la navigazione protegge la bozza manuale anche dalla schermata iniziale e ripristina il focus', { timeout: 5000 }, async t => {
+  const { element, modal, actions, waitForDialog, localId, before } = await setupCalendarCreation(t, 'panel-manual');
+  const preferenceWrites = t.mock.method(localStorage, 'setItem');
+  const click = id => element(id).dispatch('click');
+  await click('openManual');
+  assert.equal(document.activeElement, element('startDate'));
+  await click('cancelManual');
+  assert.equal(modal.open, false);
+  assert.equal(document.activeElement, element('openManual'));
+
+  await click('openManual');
+  element('startDate').value = '2030-12-01';
+  await click('startManual');
+  await element('manualChoices').children[0].dispatch('click');
+  await click('manualBack');
+  const draft = element('manualDayEntries').children;
+  assert.equal(draft.length, 1);
+  for (const answer of ['stay', 'escape', 'discard']) {
+    const leaving = click('cancelManual');
+    await waitForDialog('Uscire senza salvare?');
+    assert.deepEqual(actions.children.map(button => button.textContent), ['Resta qui', 'Scarta e continua']);
+    await click('cancelManual');
+    await click('openConfig');
+    assert.equal(element('manualPanel').classList.contains('active'), true);
+    if (answer === 'escape') await modal.dispatch('cancel');
+    else await actions.children[answer === 'discard' ? 1 : 0].dispatch('click');
+    await leaving;
+    assert.equal(modal.open, false);
+    if (answer !== 'discard') {
+      assert.equal(document.activeElement, element('cancelManual'));
+      assert.equal(element('startDate').value, '2030-12-01');
+      assert.strictEqual(element('manualDayEntries').children, draft);
+    }
+  }
+  assert.equal(element('calendarPanel').classList.contains('active'), true);
+  assert.equal(document.activeElement, element('openManual'));
+  assert.equal(element('manualDayEntries').children.length, 0);
+  assert.deepEqual(await loadCalendarState(localId), before);
+  assert.equal(preferenceWrites.mock.callCount(), 0);
+  await click('openManual');
+  await click('openManual');
+  assert.equal(element('openManual').listeners.get('click').length, 1);
+  assert.equal(element('startManual').listeners.get('click').length, 1);
+});
+
+test('la proposta di modifica resta intatta se annullata e il salvataggio torna al calendario', { timeout: 5000 }, async t => {
+  const { element, indexedDB, actions, waitForDialog, localId, before } = await setupCalendarCreation(t, 'panel-edit', { secondary: true });
+  const click = id => element(id).dispatch('click');
+  const other = await loadCalendarState('calendar-b');
+  await detailEdit(element).dispatch('click');
+  assert.equal(document.activeElement, element('editTimedEntries').children[0]);
+  const replacement = element('editChoices').children[1];
+  await replacement.dispatch('click');
+  await click('backEdit');
+  for (const discard of [false, true]) {
+    const leaving = click('cancelEdit');
+    await waitForDialog('Uscire senza salvare?');
+    await actions.children[Number(discard)].dispatch('click');
+    await leaving;
+    assert.equal(document.activeElement, discard ? detailEdit(element) : element('cancelEdit'));
+    assert.equal(element('editPanel').classList.contains('active'), !discard);
+    if (!discard) assert.match(element('editChoices').children[1].className, /selected/);
+  }
+  assert.equal(element('editChoices').children.length, 0);
+  assert.deepEqual(await loadCalendarState(localId), before);
+
+  await detailEdit(element).dispatch('click');
+  await element('editChoices').children[1].dispatch('click');
+  const gate = indexedDB.holdNextComplete();
+  const saving = click('saveEdit');
+  try {
+    await Promise.race([gate.held, saving]);
+    await click('cancelEdit');
+    await click('openConfig');
+    assert.equal(element('editPanel').classList.contains('active'), true);
+  } finally {
+    gate.release();
+  }
+  await saving;
+  assert.equal(element('editDone').style.display, 'block');
+  await click('returnAfterEdit');
+  assert.equal(element('calendarPanel').classList.contains('active'), true);
+  assert.equal(document.activeElement, detailEdit(element));
+  assert.equal((await loadCalendarState(localId)).revision, before.revision + 1);
+  assert.deepEqual(await loadCalendarState('calendar-b'), other);
+});
+
+test('Tipologie protegge un modulo visibile e una bozza già nascosta', { timeout: 5000 }, async t => {
+  const { element, actions, waitForDialog, localId, before } = await setupCalendarCreation(t, 'panel-types');
+  const click = id => element(id).dispatch('click');
+  await click('openConfig');
+  assert.equal(document.activeElement, element('typeCode'));
+  await findButton(element('configList'), 'Modifica').dispatch('click');
+  element('typeDescription').value = 'Modifica da conservare';
+  await click('openConfig');
+  const leave = click('cancelConfig');
+  await waitForDialog('Uscire senza salvare?');
+  await actions.children[0].dispatch('click');
+  await leave;
+  assert.equal(document.activeElement, element('cancelConfig'));
+  assert.equal(element('typeDescription').value, 'Modifica da conservare');
+
+  // An older path can have left the form hidden with its data intact.
+  element('configPanel').classList.remove('active');
+  element('calendarPanel').classList.add('active');
+  for (const discard of [false, true]) {
+    const opening = click('openConfig');
+    await waitForDialog('Uscire senza salvare?');
+    await actions.children[Number(discard)].dispatch('click');
+    await opening;
+    assert.equal(element('configPanel').classList.contains('active'), discard);
+    assert.equal(element('typeDescription').value, discard ? '' : 'Modifica da conservare');
+  }
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('una conferma di Tipologie in ritardo non scrive dopo essere usciti e rientrati sullo stesso calendario', { timeout: 5000 }, async t => {
+  const { element, modal, actions, waitForDialog, localId, before } = await setupCalendarCreation(t, 'panel-stale');
+  const click = id => element(id).dispatch('click');
+  await click('openConfig');
+  const archiving = findButton(element('configList'), 'Archivia').dispatch('click');
+  await waitForDialog('Archivia tipologia');
+  await click('cancelConfig');
+  assert.equal(element('configPanel').classList.contains('active'), true);
+
+  // A native dialog becomes closed before its asynchronous close event is delivered.
+  const delayedClose = t.mock.method(modal, 'close', () => { modal.open = false; });
+  await actions.children[1].dispatch('click');
+  await click('cancelConfig');
+  assert.equal(element('calendarPanel').classList.contains('active'), true);
+  await click('openConfig');
+  element('typeCode').value = 'NUOVA';
+  await modal.dispatch('close');
+  await archiving;
+  delayedClose.mock.restore();
+  assert.equal(element('configPanel').classList.contains('active'), true);
+  assert.equal(element('typeCode').value, 'NUOVA');
+  assert.deepEqual(await loadCalendarState(localId), before);
 });
 
 function prepareStartup(t, preferredId) {
