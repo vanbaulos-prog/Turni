@@ -31,7 +31,7 @@ function setStateOperationBusy(busy) {
 
   if (busy) {
     const controls = document.querySelectorAll(
-      '#calendarSelect, #newCalendarButton, #openManual, #dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input'
+      '#calendarSelect, #newCalendarButton, #dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input'
     );
     setStateOperationBusy.disabledControls = [...controls].map(control => [control, control.disabled]);
     setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
@@ -236,7 +236,8 @@ function registerPanelTransitions(panels) {
           manualOrigin = undefined;
           return;
         }
-        const focusId = panels[to]?.focusId ?? (to === 'settingsPanel' ? 'settingsTitle'
+        const focusId = to === 'configPanel' ? (state.shiftTypes.length ? 'configTitle' : 'typeCode')
+          : panels[to]?.focusId ?? (to === 'settingsPanel' ? 'settingsTitle'
           : requiredFrom ? panels[from].openId : 'openCalendar');
         document.getElementById(focusId).focus();
       } else if (activePanelId() === from && control.isConnected && !control.disabled) {
@@ -704,7 +705,7 @@ async function initializeApp() {
   }
   requestShiftEditor = registerPanelTransitions({
     manualPanel: {
-      controller: manualController, openId: 'openManual', focusId: 'startDate',
+      controller: manualController, focusId: 'startDate',
       exitIds: ['cancelManual', 'exitManual', 'returnCalendarBtn']
     },
     editPanel: {
@@ -712,13 +713,12 @@ async function initializeApp() {
       exitIds: ['cancelEdit', 'returnAfterEdit']
     },
     configPanel: {
-      controller: configController, openId: 'openConfig', focusId: 'typeCode',
+      controller: configController, openId: 'openConfig',
       exitIds: ['cancelConfig']
     }
   });
   initializeNavigation();
   initializeDayDetail();
-  document.getElementById('openManual').disabled = false;
   if (select) {
     const controllers = [manualController, editController, configController];
     select.addEventListener('change', event => changeActiveCalendar(event, controllers).catch(error => {

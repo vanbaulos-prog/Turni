@@ -80,11 +80,6 @@
         </div>
       </div>
       <dialog id="dayDetailSheet" class="day-detail-sheet" aria-labelledby="dayDetailTitle"></dialog>
-      <div class="calendar-fab-dock">
-        <button id="openManual" class="calendar-fab" type="button" aria-label="Aggiungi turno" aria-controls="manualPanel" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
-      </div>
     </section>
 
     <section id="manualPanel" class="panel" aria-label="Inserimento nuovi turni">
@@ -189,7 +184,7 @@
 
     <section id="configPanel" class="panel" aria-label="Configurazione turnistica">
       <div class="card">
-        <h2>Configura turnistica</h2>
+        <h2 id="configTitle" tabindex="-1">Configura turnistica</h2>
         <p class="panel-intro">Crea e gestisci le tipologie di turno. Puoi scegliere una sigla, una descrizione e un colore, eliminare quelle mai utilizzate oppure archiviare quelle già usate.</p>
         <div id="configList" class="config-list"></div>
         <hr class="form-divider">
