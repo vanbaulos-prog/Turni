@@ -1,5 +1,30 @@
-.theme-picker.calendar-view-picker { margin-block-end: var(--space-4); }
-.calendar-view-picker legend { margin-bottom: var(--space-2); }
+.theme-picker.calendar-view-picker { margin-block-end: var(--space-2); }
+.calendar-view-picker legend { margin-bottom: 0; }
+.calendar-view-picker .theme-options {
+  position: relative;
+  border: 0;
+  font-size: .8125rem;
+}
+.calendar-view-picker .theme-options::before {
+  content: '';
+  position: absolute;
+  inset: 4px 0;
+  border: 1px solid var(--outline);
+  border-radius: 2rem;
+  pointer-events: none;
+}
+.calendar-view-picker .theme-options label + label { border-inline-start: 0; }
+.calendar-view-picker .theme-options label + label::before {
+  content: '';
+  position: absolute;
+  inset: 4px auto 4px 0;
+  border-inline-start: 1px solid var(--outline);
+  pointer-events: none;
+}
+.calendar-view-picker .theme-options span {
+  min-block-size: 36px;
+  margin-block: 4px;
+}
 
 .month-header {
   display: flex;
