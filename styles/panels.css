@@ -58,6 +58,38 @@
   background: var(--accent);
 }
 
+.manual-summary {
+  margin: var(--space-3) 0;
+  overflow-wrap: anywhere;
+}
+
+.manual-summary h3 {
+  margin: 0 0 var(--space-1);
+  font-size: .9rem;
+}
+
+.manual-summary-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.manual-saved-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.manual-saved-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: .875rem;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .progress-bar { transition: width .2s; }
 }

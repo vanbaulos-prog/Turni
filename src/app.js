@@ -11,11 +11,11 @@ import {
 import { createOperationCoordinator } from './services/operation-coordinator.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
 import { dialog } from './components/dialog.js';
-import { renderCalendar, changeMonth, initializeDayDetail, closeDayDetail } from './components/calendar.js';
+import { renderCalendarView, changeMonth, initializeDayDetail, closeDayDetail } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
 
-const state = createInitialState();
+const state = { ...createInitialState(), calendarView: 'month' };
 const THEME_KEY = 'gloriaCalendarTheme';
 let calendarInterfaceBlocked = false;
 let requestShiftEditor;
@@ -36,7 +36,9 @@ function setStateOperationBusy(busy) {
     const controls = document.querySelectorAll(
       '#dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input, #settingsPanel button'
     );
-    setStateOperationBusy.disabledControls = [...controls].map(control => [control, control.disabled]);
+    const viewControls = ['calendarViewMonth', 'calendarViewWeek', 'calendarViewList'].map(id => document.getElementById(id));
+    setStateOperationBusy.disabledControls = [...new Set([...controls, ...viewControls])]
+      .map(control => [control, control.disabled]);
     setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
     return;
   }
@@ -163,7 +165,7 @@ function initializeNavigation() {
 
 function showCalendar() {
   showPanel('calendarPanel');
-  renderCalendar(state);
+  renderCalendarView(state);
 }
 
 function activePanelId() {
@@ -198,7 +200,9 @@ function registerPanelTransitions(panels) {
 
   async function move(control, to, requiredFrom, origin) {
     const from = activePanelId();
-    const currentOrigin = () => !origin || (detail.contains(control) && state.selectedKey === origin.date);
+    const currentOrigin = () => !origin || ((detail.contains(control)
+      || (control.dataset.emptyAdd !== undefined && document.getElementById('calendar').contains(control)))
+      && state.selectedKey === origin.date);
     if (!canStart() || !from || from === to || (requiredFrom && from !== requiredFrom) || !currentOrigin()) return;
 
     try {
@@ -265,6 +269,13 @@ function registerPanelTransitions(panels) {
     if (control.disabled || !detail.contains(control)) return;
     if (dayAction === 'add') return move(control, 'manualPanel', calendarPanel, { date, action: 'add' });
     if (dayAction === 'edit') return openShiftFromCalendar(date, shiftId, control);
+  });
+
+  document.getElementById('calendar').addEventListener('click', event => {
+    const control = event.target;
+    if (control.dataset?.emptyAdd !== undefined && !control.disabled) {
+      return move(control, 'manualPanel', calendarPanel, { date: state.selectedKey, action: 'add' });
+    }
   });
 
   return async (date, shiftId, control) => {
@@ -789,7 +800,7 @@ async function recoverActiveCalendarConflict({ operation = 'manual', isCurrent, 
   }
 
   if (!reloadOperation.result || !isCurrent()) return false;
-  renderCalendar(state);
+  renderCalendarView(state);
   await dialog.success({
     title: 'Versione più recente caricata',
     message: context.success
@@ -1022,7 +1033,18 @@ async function initializeApp() {
   document.getElementById('prev').addEventListener('click', () => changeMonth(state, -1));
   document.getElementById('next').addEventListener('click', () => changeMonth(state, 1));
 
-  renderCalendar(state);
+  for (const [id, view] of [['calendarViewMonth', 'month'], ['calendarViewWeek', 'week'], ['calendarViewList', 'list']]) {
+    document.getElementById(id).addEventListener('change', event => {
+      if (!event.target.checked || calendarInterfaceBlocked || coordinator.busy) return;
+      state.calendarView = view;
+      const date = new Date(...state.selectedKey.split('-').map((part, index) => Number(part) - (index === 1 ? 1 : 0)));
+      state.shownYear = date.getFullYear();
+      state.shownMonth = date.getMonth();
+      renderCalendarView(state);
+    });
+  }
+
+  renderCalendarView(state);
 }
 
 initializeApp();

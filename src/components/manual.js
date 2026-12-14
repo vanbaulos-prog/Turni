@@ -1,6 +1,6 @@
-import { formatDate, keyOf, parseKey, escapeHtml } from '../services/date-utils.js';
+import { formatDate, getContrastColor, keyOf, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
-import { findShiftConflicts } from '../services/shift-utils.js';
+import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { getUsableActiveTypes } from '../services/type-utils.js';
 
 const DEFAULT_TIMES = { startTime: '08:00', endTime: '16:00' };
@@ -151,6 +151,7 @@ export function createManualController(state, saveState, operationCoordinator, r
     document.getElementById('manualNext').textContent = 'Avanti';
     document.getElementById('manualChoices').replaceChildren();
     document.getElementById('manualDayEntries').replaceChildren();
+    document.getElementById('manualSavedEntries').replaceChildren();
   }
 
   function showChoices(selectedId) {
@@ -175,7 +176,7 @@ export function createManualController(state, saveState, operationCoordinator, r
   }
 
   function updateAddButton() {
-    document.getElementById('addManualEntry').style.display = insertionMode === 'timed' || manualSelected ? 'block' : 'none';
+    document.getElementById('addManualEntry').style.display = insertionMode === 'timed' ? 'block' : 'none';
   }
 
   function renderDayEntries(key) {
@@ -217,6 +218,46 @@ export function createManualController(state, saveState, operationCoordinator, r
     });
   }
 
+  function renderSavedEntries(key) {
+    const container = document.getElementById('manualSavedEntries');
+    container.replaceChildren();
+    const entries = entriesForDate(state.shifts, key);
+    if (!entries.length) {
+      const empty = document.createElement('p');
+      empty.className = 'manual-summary-empty';
+      empty.textContent = 'Nessun turno presente in questa giornata.';
+      container.appendChild(empty);
+      return;
+    }
+
+    const list = document.createElement('ul');
+    list.className = 'manual-saved-list';
+    for (const entry of entries) {
+      const type = state.shiftTypes.find(item => item && typeof item === 'object' && item.id === entry?.typeId);
+      const row = document.createElement('li');
+      const code = document.createElement('span');
+      code.className = 'shift-label';
+      code.textContent = type?.code || entry?.typeId || 'Tipologia non disponibile';
+      if (typeof type?.color === 'string' && /^#[0-9a-f]{6}$/i.test(type.color)) {
+        code.style.background = type.color;
+        code.style.color = getContrastColor(type.color);
+      }
+      const description = document.createElement('span');
+      description.textContent = type?.description || 'Tipologia non disponibile';
+      if (type?.archived === true) description.textContent += ' · Tipologia archiviata';
+      const time = document.createElement('span');
+      const interval = getShiftInterval(key, entry);
+      time.textContent = interval.kind === 'all-day' ? 'Intera giornata'
+        : interval.kind === 'timed' ? `${entry.startTime}–${entry.endTime}` : 'Orario non disponibile';
+      if (interval.kind === 'timed' && interval.endDate !== key) {
+        time.textContent += ` · Termina il ${formatDate(interval.endDate)}`;
+      }
+      row.append(code, description, time);
+      list.appendChild(row);
+    }
+    container.appendChild(list);
+  }
+
   function showDay({ preserveFields = false } = {}) {
     hideSections();
     document.getElementById('manualEntry').style.display = 'block';
@@ -235,6 +276,7 @@ export function createManualController(state, saveState, operationCoordinator, r
     if (!preserveFields) resetEntryFields();
 
     renderDayEntries(key);
+    renderSavedEntries(key);
     if (existingEntries.length > 0) document.getElementById('manualDayEntries').hidden = false;
 
     const endDay = new Date(manualStart.getFullYear(), manualStart.getMonth() + 1, 0).getDate();
@@ -297,13 +339,16 @@ export function createManualController(state, saveState, operationCoordinator, r
       return false;
     }
 
-    const { entry, key, times } = result;
+    addToDraft(result);
+    return true;
+  }
+
+  function addToDraft({ entry, key, times }) {
     manualEntries[key] = [...entriesForDate(manualEntries, key), { ...entry, id: createEntryId() }];
     if (times) timeBaseline = times;
     manualSelected = null;
     showChoices(null);
     renderDayEntries(key);
-    return true;
   }
 
   async function moveDay(step, isCurrent, controlId) {
@@ -374,7 +419,16 @@ export function createManualController(state, saveState, operationCoordinator, r
     if (!canComplete()) return;
     const operation = await operationCoordinator.run(async () => {
     if (!canComplete()) return;
-    if (hasPendingEntryFields()) return warnPendingCompletion();
+    if (manualSelected) {
+      const result = validateCurrentEntry();
+      if (!result.entry) {
+        await warnInvalidEntry(result);
+        return { focusTarget: result.focusTarget ?? document.getElementById('manualChoices').children[0] };
+      }
+      addToDraft(result);
+    } else if (hasPendingEntryFields()) {
+      return warnPendingCompletion();
+    }
     if (Object.keys(manualEntries).length === 0) {
       await dialog.warning({ title: 'Nessun turno inserito', message: 'Non hai ancora inserito nessun turno.' });
       return { focusTarget: document.getElementById('manualChoices').children[0] };
@@ -475,10 +529,16 @@ export function createManualController(state, saveState, operationCoordinator, r
 
     hideSections();
     document.getElementById('manualFinish').style.display = 'block';
-    return { recoverConflict: false };
+    return { recoverConflict: false, completed: true };
     });
 
     if (!isCurrent()) return;
+    if (operation.result?.completed) {
+      const target = document.getElementById('returnCalendarBtn');
+      if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
+        && document.getElementById('manualPanel').classList.contains('active')
+        && target.getClientRects().length) target.focus();
+    }
     operation.result?.focusTarget?.focus();
 
     if (operation.result?.calendarMissing && recoverConflict) {
@@ -512,6 +572,7 @@ export function createManualController(state, saveState, operationCoordinator, r
           manualStart.getDate() + manualIndex
         );
         renderDayEntries(keyOf(currentDate));
+        if (reloaded) renderSavedEntries(keyOf(currentDate));
       }
       if (selectionUnavailable) {
         await dialog.warning({

@@ -1752,9 +1752,186 @@ test('l’ingresso contestuale apre il pannello esistente soltanto dal giorno se
   assert.deepEqual(await loadCalendarState(localId), before);
 });
 
+test('il selettore delle viste offre mese, settimana ed elenco', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /name="calendarView" value="month" checked/);
+  assert.match(html, /name="calendarView" value="week"><span>Settimana/);
+  assert.match(html, /name="calendarView" value="list"><span>Elenco/);
+});
+
+test('la settimana va da lunedì a domenica anche attraverso mesi, anni e giorni bisestili', async () => {
+  const { weekDates } = await import('../src/components/calendar.js');
+  assert.deepEqual(weekDates('2026-12-15'), [
+    '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'
+  ]);
+  assert.deepEqual([weekDates('2027-01-01')[0], weekDates('2027-01-01')[6]], ['2026-12-28', '2027-01-03']);
+  assert.deepEqual([weekDates('2024-02-29')[0], weekDates('2024-02-29')[6]], ['2024-02-26', '2024-03-03']);
+});
+
+for (const [view, control] of [['month', 'calendarViewMonth'], ['week', 'calendarViewWeek'], ['list', 'calendarViewList']]) {
+  test(`inserimento, modifica ed eliminazione conservano la vista ${view}`, { timeout: 5000 }, async t => {
+    const ui = await setupCalendarCreation(t, `integrated-${view}`, { entries: [] });
+    const selected = createInitialState().selectedKey;
+    const snapshot = await loadCalendarState(ui.localId);
+    const radio = ui.element(control);
+    radio.checked = true;
+    await radio.dispatch('change');
+    assert.deepEqual(await loadCalendarState(ui.localId), snapshot);
+
+    if (view === 'list') await ui.element('calendar').children[1].dispatch('click');
+    else await detailAdd(ui.element).dispatch('click');
+    assert.equal(ui.element('manualPanel').classList.contains('active'), true);
+    assert.equal(ui.element('startDate').value, selected);
+    await ui.element('startManual').dispatch('click');
+    await ui.element('manualChoices').children[0].dispatch('click');
+    const saving = ui.element('finishManual').dispatch('click');
+    await ui.waitForDialog('Salvare i turni?');
+    await ui.actions.children[1].dispatch('click');
+    await saving;
+    await ui.element('returnCalendarBtn').dispatch('click');
+    assert.match(ui.element('dayDetail').innerHTML, /Intera giornata/);
+    assert.equal((await loadCalendarState(ui.localId)).shifts[selected].length, 1);
+    assert.equal(ui.element('calendar').attributes.get('role'), view === 'month' ? 'grid' : 'list');
+
+    await detailEdit(ui.element).dispatch('click');
+    await ui.element('editChoices').children[1].dispatch('click');
+    await ui.element('saveEdit').dispatch('click');
+    await ui.element('returnAfterEdit').dispatch('click');
+    assert.equal((await loadCalendarState(ui.localId)).shifts[selected][0].typeId, 'M4');
+    assert.equal(ui.element('calendar').attributes.get('role'), view === 'month' ? 'grid' : 'list');
+
+    await detailEdit(ui.element).dispatch('click');
+    const deleting = ui.element('deleteSelectedShift').dispatch('click');
+    await ui.waitForDialog('Conferma eliminazione turno');
+    await ui.actions.children[1].dispatch('click');
+    await ui.waitForDialog('Turno eliminato');
+    await ui.actions.children[0].dispatch('click');
+    await deleting;
+    assert.equal((await loadCalendarState(ui.localId)).shifts[selected], undefined);
+    assert.match(ui.element('dayDetail').innerHTML, /Nessun turno/);
+    if (view === 'list') assert.equal(ui.element('calendar').children[1].dataset.emptyAdd, '');
+    else assert.equal(ui.element('calendar').attributes.get('role'), view === 'month' ? 'grid' : 'list');
+  });
+}
+
+test('il cambio calendario aggiorna le tre viste conservando la data e i dati indipendenti', { timeout: 5000 }, async t => {
+  const ui = await setupCalendarCreation(t, 'integrated-calendar-views', { secondary: true });
+  const date = createInitialState().selectedKey;
+  const old = await loadCalendarState(ui.localId);
+  const other = await loadCalendarState('calendar-b');
+  const types = other.shiftTypes.map(type => type.id === 'M2' ? { ...type, description: 'Turno calendario B' } : type);
+  assert.equal((await saveCalendarState('calendar-b', { shifts: other.shifts, shiftTypes: types }, other.revision)).ok, true);
+  const updated = await loadCalendarState('calendar-b');
+  for (const [view, control] of [['month', 'calendarViewMonth'], ['week', 'calendarViewWeek'], ['list', 'calendarViewList']]) {
+    const radio = ui.element(control);
+    radio.checked = true;
+    await radio.dispatch('change');
+    assert.deepEqual(await loadCalendarState(ui.localId), old);
+    await ui.catalog.open('calendar-b');
+    assert.match(ui.element('dayDetail').innerHTML, /Turno calendario B/);
+    assert.equal(ui.element('calendar').attributes.get('role'), view === 'month' ? 'grid' : 'list');
+    const days = view === 'month' ? calendarDayButtons(ui.element('calendar'))
+      : ui.element('calendar').children.map(item => item.children[0]);
+    assert.ok(days.some(day => day.dataset.calendarDate === date));
+    await ui.catalog.open(ui.localId);
+    assert.doesNotMatch(ui.element('dayDetail').innerHTML, /Turno calendario B/);
+    assert.deepEqual(await loadCalendarState('calendar-b'), updated);
+  }
+});
+
+for (const [view, control] of [['month', 'calendarViewMonth'], ['week', 'calendarViewWeek'], ['list', 'calendarViewList']]) {
+  test(`il riallineamento conserva vista e bozza in modalità ${view}`, { timeout: 5000 }, async t => {
+    const ui = await setupCalendarCreation(t, `integrated-conflict-${view}`, { entries: [] });
+    const radio = ui.element(control);
+    radio.checked = true;
+    await radio.dispatch('change');
+    const latest = await loadCalendarState(ui.localId);
+    assert.equal((await saveCalendarState(ui.localId, latest, latest.revision)).ok, true);
+    if (view === 'list') await ui.element('calendar').children[1].dispatch('click');
+    else await detailAdd(ui.element).dispatch('click');
+    await ui.element('startManual').dispatch('click');
+    await ui.element('manualChoices').children[0].dispatch('click');
+    const saving = ui.element('finishManual').dispatch('click');
+    await ui.waitForDialog('Salvare i turni?');
+    await ui.actions.children[1].dispatch('click');
+    await ui.waitForDialog('Il calendario è stato aggiornato');
+    await ui.actions.children[1].dispatch('click');
+    await ui.waitForDialog('Versione più recente caricata');
+    await ui.actions.children[0].dispatch('click');
+    await saving;
+    assert.equal(ui.element('manualDayEntries').children.length, 1);
+    assert.equal(ui.element('manualPanel').classList.contains('active'), true);
+    assert.equal(ui.element('calendar').attributes.get('role'), view === 'month' ? 'grid' : view === 'week' ? 'list' : 'group');
+    assert.deepEqual((await loadCalendarState(ui.localId)).shifts, {});
+  });
+}
+
+test('elenco ordina i turni senza modificare lo snapshot e offre inserimento nel mese vuoto', async t => {
+  const { element } = await setupCalendarCreation(t, 'monthly-list');
+  const { renderCalendarView, changeMonth } = await import('../src/components/calendar.js');
+  const state = {
+    calendarView: 'list', selectedKey: '2026-12-15', shownYear: 2026, shownMonth: 11,
+    shifts: {
+      '2026-12-20': [{ id: 'later', kind: 'all-day', typeId: 'old' }],
+      '2026-12-15': [
+        { id: 'late', kind: 'timed', typeId: 'old', startTime: '22:00', endTime: '06:00' },
+        { id: 'first', kind: 'timed', typeId: 'missing', startTime: '07:00', endTime: '08:00' },
+        { id: 'second', kind: 'timed', typeId: 'old', startTime: '07:00', endTime: '09:00' },
+        { id: 'whole', kind: 'all-day', typeId: 'old' }
+      ],
+      '2027-01-02': []
+    },
+    shiftTypes: [{ id: 'old', code: 'N', description: 'Notte', color: '#888888', archived: true }]
+  };
+  const before = structuredClone(state.shifts);
+  renderCalendarView(state);
+  assert.equal(element('monthTitle').textContent, 'Dicembre 2026');
+  const days = element('calendar').children.map(item => item.children[0]);
+  assert.deepEqual(days.map(day => day.dataset.calendarDate), ['2026-12-15', '2026-12-20']);
+  const rows = days[0].children.slice(1);
+  assert.deepEqual(rows.map(row => row.children[2].textContent.split(' · ')[0]), [
+    'Intera giornata', '07:00–08:00', '07:00–09:00', '22:00–06:00'
+  ]);
+  assert.match(rows[1].children[1].textContent, /non disponibile/);
+  assert.match(rows[2].children[1].textContent, /archiviata/);
+  assert.match(rows[3].children[2].textContent, /16 dicembre/);
+  changeMonth(state, 1);
+  assert.equal(state.selectedKey, '2027-01-01');
+  assert.equal(element('calendar').children[1].dataset.emptyAdd, '');
+  assert.deepEqual(state.shifts, before);
+});
+
+test('la vista settimanale mostra i turni e naviga senza modificare lo snapshot', async t => {
+  const { element } = await setupCalendarCreation(t, 'weekly-render');
+  const { renderCalendarView, changeMonth } = await import('../src/components/calendar.js');
+  const state = {
+    calendarView: 'week', selectedKey: '2026-12-15', shownYear: 2026, shownMonth: 11,
+    shifts: { '2026-12-15': [
+      { id: 'one', kind: 'timed', typeId: 'old', startTime: '22:00', endTime: '06:00' },
+      { id: 'two', kind: 'all-day', typeId: 'missing' }
+    ] },
+    shiftTypes: [{ id: 'old', code: 'N', description: 'Notte', color: '#888888', archived: true }]
+  };
+  const snapshot = structuredClone(state.shifts);
+  renderCalendarView(state);
+  assert.equal(element('calendar').children.length, 7);
+  assert.equal(element('monthTitle').textContent, '14–20 dicembre 2026');
+  const day = element('calendar').children[1].children[0];
+  assert.equal(day.dataset.calendarDate, '2026-12-15');
+  assert.equal(day.attributes.get('aria-pressed'), 'true');
+  assert.match(day.children[1].children[1].textContent, /archiviata/);
+  assert.match(day.children[1].children[2].textContent, /06:00.*16 dicembre/);
+  assert.match(day.children[2].children[1].textContent, /non disponibile/);
+  changeMonth(state, 1);
+  assert.equal(state.selectedKey, '2026-12-22');
+  changeMonth(state, -1);
+  assert.equal(state.selectedKey, '2026-12-15');
+  assert.deepEqual(state.shifts, snapshot);
+});
+
 test('il dettaglio conserva identità, orari e tipologie storiche dei singoli turni', async t => {
   const { element, localId, before } = await setupCalendarCreation(t, 'day-detail');
-  const { renderCalendar } = await import('../src/components/calendar.js');
+  const { renderCalendarView } = await import('../src/components/calendar.js');
   const oldType = { id: 'old', code: 'N', description: 'Descrizione storica', color: '#888888', archived: true };
   const longDescription = 'Descrizione estesa '.repeat(16).trim();
   const state = {
@@ -1772,10 +1949,14 @@ test('il dettaglio conserva identità, orari e tipologie storiche dei singoli tu
   };
   const snapshot = structuredClone(state.shifts);
   const readDetail = () => element('dayDetail').innerHTML;
-  renderCalendar(state);
+  state.calendarView = 'month';
+  renderCalendarView(state);
+  assert.equal(state.selectedKey, '2026-12-14');
   assert.match(readDetail(), /<time datetime="2026-12-14">lunedì 14 dicembre 2026/);
   assert.match(readDetail(), /4 turni/);
   assert.equal((readDetail().match(/<li\b/g) ?? []).length, 4);
+  assert.equal((readDetail().match(/data-day-action="add"/g) ?? []).length, 1);
+  assert.match(readDetail(), /class="day-detail-actions"><button[^>]*data-day-action="add"/);
   assert.match(readDetail(), /data-shift-id="storico"[\s\S]*?background:#888888[\s\S]*?Descrizione storica[\s\S]*?Intera giornata/);
   assert.ok(readDetail().includes(longDescription));
   assert.match(readDetail(), /07:00–13:00<\/p>/);
@@ -1785,9 +1966,18 @@ test('il dettaglio conserva identità, orari e tipologie storiche dei singoli tu
   assert.match(readDetail(), /Modifica non disponibile/);
 
   const days = calendarDayButtons(element('calendar'));
+  const busyDay = days[13];
+  assert.deepEqual(
+    busyDay.children.filter(child => child.className === 'shift-label').map(child => child.title),
+    ['N', 'N 07:00-13:00']
+  );
+  assert.equal(busyDay.children.find(child => child.className === 'day-more').textContent, '+2');
+  assert.match(busyDay.attributes.get('aria-label'), /4 turni/);
+  assert.equal(days[15].children.some(child => child.className === 'day-more'), false);
   await days[14].dispatch('click');
   assert.equal(document.activeElement, days[14]);
   assert.match(readDetail(), /Nessun turno inserito per questa giornata/);
+  assert.equal((readDetail().match(/data-day-action="add"/g) ?? []).length, 1);
   assert.doesNotMatch(readDetail(), /<ul\b/);
   await days[15].dispatch('click');
   assert.match(readDetail(), /1 turno/);

@@ -10,7 +10,8 @@ class FakeElement {
     this.className = '';
     this.classList = {
       add: name => { this.className = [...new Set([...this.className.split(' ').filter(Boolean), name])].join(' '); },
-      remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); }
+      remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); },
+      contains: name => this.className.split(' ').includes(name)
     };
     this.isConnected = true;
     this.open = false;
@@ -657,7 +658,7 @@ for (const { button, label, date } of [
   { button: 'finishManual', label: 'Completa inserimento anticipato', date: '2026-12-01' },
   { button: 'manualNext', label: 'Termina', date: '2026-12-31' }
 ]) {
-  test(`${label} blocca entrambi i clic finché la seconda riga non viene aggiunta esplicitamente`, async () => {
+  test(`${label} blocca i clic con campi pendenti non completabili`, async () => {
     const writes = [];
     const { state, controller, coordinator } = setupManual({
       date,
@@ -675,7 +676,8 @@ for (const { button, label, date } of [
     element('startTime').value = '13:25';
     element('endTime').value = '16:05';
 
-    for (const [selectType, title] of [[false, 'Tipologia mancante'], [true, 'Turno non aggiunto']]) {
+    const invalidCases = [[false, 'Tipologia mancante']];
+    for (const [selectType, title] of invalidCases) {
       if (selectType) await element('manualChoices').children[0].click();
       const completing = element(button).click();
       await waitForDialogTitle(title);
@@ -696,7 +698,7 @@ for (const { button, label, date } of [
       assert.deepEqual(state, before);
     }
 
-    await addCurrentManualEntry();
+    await element('manualChoices').children[0].click();
     const saving = element(button).click();
     if (button === 'finishManual') await confirmPrimaryDialog('Salvare i turni?');
     await saving;
@@ -787,8 +789,7 @@ test('Termina conserva gli orari incompleti o non validi e salva una notte valid
   for (const [endTime, title, selected, messagePattern] of [
     ['', 'Tipologia mancante', false, /tipologia.*ora di fine/],
     ['', 'Orari mancanti', true, /ora di fine/],
-    ['22:00', 'Turno non valido', true, /orari uguali/],
-    ['06:00', 'Turno non aggiunto', true, /Aggiungi il turno/]
+    ['22:00', 'Turno non valido', true, /orari uguali/]
   ]) {
     element('endTime').value = endTime;
     if (selected && title === 'Orari mancanti') await element('manualChoices').children[0].click();
@@ -804,7 +805,7 @@ test('Termina conserva gli orari incompleti o non validi e salva una notte valid
     assert.equal(element('endTime').value, endTime);
     assert.equal(element('manualChoices').children[0].attributes['aria-pressed'], String(selected));
   }
-  await addCurrentManualEntry();
+  element('endTime').value = '06:00';
   await element('manualNext').click();
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].shifts[date], [{
@@ -814,7 +815,110 @@ test('Termina conserva gli orari incompleti o non validi e salva una notte valid
   assert.equal(controller.hasPendingChanges(), false);
 });
 
-test('un turno intera giornata va aggiunto esplicitamente e i campi svuotati non bloccano il salvataggio', async () => {
+test('il riepilogo distingue turni salvati e bozza e segue la giornata corrente', async () => {
+  const { state, controller } = setupManual({ date: '2026-12-01' });
+  state.shiftTypes.push({ id: 'old', code: 'N', description: 'Notte', color: '#888888', archived: true });
+  state.shifts['2026-12-01'] = [
+    { id: 'night', kind: 'timed', typeId: 'old', startTime: '22:00', endTime: '06:00' },
+    { id: 'missing', kind: 'timed', typeId: 'missing', startTime: '07:00', endTime: '08:00' }
+  ];
+  const before = structuredClone(state);
+  controller.open();
+  await element('startManual').click();
+  const saved = element('manualSavedEntries');
+  assert.equal(saved.children[0].children.length, 2);
+  assert.match(saved.children[0].children[0].children[1].textContent, /archiviata/);
+  assert.match(saved.children[0].children[0].children[2].textContent, /06:00.*2 dicembre/);
+  assert.match(saved.children[0].children[1].children[1].textContent, /non disponibile/);
+  assert.equal(element('manualDayEntries').children.length, 0);
+  await element('manualNext').click();
+  assert.match(saved.children[0].textContent, /Nessun turno/);
+  await element('manualBack').click();
+  assert.equal(saved.children[0].children.length, 2);
+  assert.deepEqual(state, before);
+});
+
+test('il riallineamento aggiorna il riepilogo conservando la bozza', async () => {
+  let state;
+  const context = await prepareManualSelection({
+    persistCalendar: async () => ({ ok: false, conflict: true }),
+    recoverConflict: async () => {
+      state.shifts['2026-12-01'] = [{ id: 'remote', kind: 'timed', typeId: 'M2', startTime: '07:00', endTime: '08:00' }];
+      return true;
+    }
+  });
+  state = context.state;
+  const completing = element('finishManual').click();
+  await confirmPrimaryDialog('Salvare i turni?');
+  await completing;
+  assert.equal(element('manualDayEntries').children.length, 1);
+  assert.match(element('manualSavedEntries').children[0].children[0].children[2].textContent, /07:00–08:00/);
+});
+
+test('completamento diretto orario conserva la bozza dopo annullamento e salva una sola voce al retry', async () => {
+  const writes = [];
+  const { controller } = setupManual({
+    persistCalendar: async (_id, snapshot, revision) => {
+      writes.push(structuredClone(snapshot));
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  let focused = 0;
+  const returnButton = element('returnCalendarBtn');
+  element('manualPanel').classList.add('active');
+  returnButton.getClientRects = () => [{}];
+  returnButton.focus = () => { focused++; };
+  controller.open();
+  await element('startManual').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '22:00';
+  element('endTime').value = '06:00';
+  await element('manualChoices').children[0].click();
+  const first = element('finishManual').click();
+  await waitForDialogTitle('Salvare i turni?');
+  await element('appDialogActions').children[0].click();
+  await first;
+  assert.equal(focused, 0);
+  assert.equal(writes.length, 0);
+  assert.equal(draftRows().length, 1);
+  const retry = element('finishManual').click();
+  await confirmPrimaryDialog('Salvare i turni?');
+  await retry;
+  assert.equal(focused, 1);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].shifts['2026-12-01'].length, 1);
+  assert.equal(writes[0].shifts['2026-12-01'][0].endDate, '2026-12-02');
+});
+
+test('Avanti e Termina salvano tre giornate intere senza usare il pulsante Aggiungi', async () => {
+  const writes = [];
+  const { controller } = setupManual({
+    date: '2026-12-29',
+    persistCalendar: async (_id, snapshot, revision) => {
+      writes.push(structuredClone(snapshot));
+      return { ok: true, revision: revision + 1 };
+    }
+  });
+  controller.open();
+  await element('startManual').click();
+  for (const label of ['Avanti', 'Avanti', 'Termina']) {
+    assert.equal(element('manualNext').textContent, label);
+    await element('manualChoices').children[0].click();
+    assert.equal(element('addManualEntry').style.display, 'none');
+    await element('manualNext').click();
+  }
+  assert.equal(writes.length, 1);
+  const dates = ['2026-12-29', '2026-12-30', '2026-12-31'];
+  assert.deepEqual(Object.keys(writes[0].shifts), ['2026-11-30', ...dates]);
+  for (const date of dates) {
+    const entries = writes[0].shifts[date];
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].kind, 'all-day');
+  }
+  assert.equal(controller.hasPendingChanges(), false);
+});
+
+test('Completa inserimento anticipato include una giornata intera selezionata', async () => {
   const writes = [];
   const { state } = await prepareManualSelection({
     persistCalendar: async (_id, snapshot, revision) => {
@@ -822,21 +926,10 @@ test('un turno intera giornata va aggiunto esplicitamente e i campi svuotati non
       return { ok: true, revision: revision + 1 };
     }
   });
-  assert.equal(element('addManualEntry').style.display, 'block');
+  assert.equal(element('addManualEntry').style.display, 'none');
   const completing = element('finishManual').click();
-  await waitForDialogTitle('Turno non aggiunto');
-  await element('appDialogActions').children[0].click();
+  await confirmPrimaryDialog('Salvare i turni?');
   await completing;
-  assert.deepEqual(draftRows(), []);
-  assert.deepEqual(writes, []);
-  await addCurrentManualEntry();
-  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
-  element('startTime').value = '';
-  element('endTime').value = '';
-  element('startTime').validity = { valid: true, badInput: false };
-  element('endTime').validity = { valid: true, badInput: false };
-  const { finishing } = await beginConfirmedManualFinish();
-  await finishing;
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].shifts['2026-12-01'], [{
     id: state.shifts['2026-12-01'][0].id, typeId: 'M2', kind: 'all-day'

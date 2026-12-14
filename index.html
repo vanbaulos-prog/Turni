@@ -8,8 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Turni Gloria">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="./icons/icon.svg">
+  <link rel="icon" href="./icons/logoIcon.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icons/logoIcon.png">
   <title>Turni Gloria - Calendario</title>
   <link rel="stylesheet" href="./styles/base.css">
   <link rel="stylesheet" href="./styles/calendar.css">
@@ -44,7 +44,7 @@
     </nav>
     <div class="app-content">
     <header class="app-header">
-      <h1>Turni</h1>
+      <h1><img class="app-brand-icon" src="./icons/logoIcon.png" width="32" height="32" alt="">Turni</h1>
       <p id="activeCalendarName" tabindex="-1"></p>
     </header>
 
@@ -52,6 +52,14 @@
 
     <section id="calendarPanel" class="panel active" aria-label="Calendario turni">
       <div class="card">
+        <fieldset class="theme-picker calendar-view-picker">
+          <legend>Vista calendario</legend>
+          <div class="theme-options">
+            <label><input id="calendarViewMonth" type="radio" name="calendarView" value="month" checked><span>Mese</span></label>
+            <label><input id="calendarViewWeek" type="radio" name="calendarView" value="week"><span>Settimana</span></label>
+            <label><input id="calendarViewList" type="radio" name="calendarView" value="list"><span>Elenco</span></label>
+          </div>
+        </fieldset>
         <div class="month-header">
           <button class="nav-btn" id="prev" type="button" aria-label="Mese precedente">‹</button>
           <div class="month-title" id="monthTitle"></div>
@@ -80,7 +88,7 @@
     <section id="manualPanel" class="panel" aria-label="Inserimento nuovi turni">
       <div class="card" id="manualSetup">
         <h2>Inserisci nuovi turni</h2>
-        <p class="panel-intro">Scegli la data dalla quale vuoi iniziare. Inserirai un turno per ogni giorno fino alla fine del mese.</p>
+        <p class="panel-intro">Scegli una data. Puoi inserire uno o più turni nello stesso giorno, proseguire nei giorni successivi, saltarli e terminare quando vuoi entro la fine del mese.</p>
         <div class="field">
           <label for="startDate">Data di inizio</label>
           <input type="date" id="startDate">
@@ -95,6 +103,10 @@
         <h2 id="manualDateTitle">Inserimento turno</h2>
         <p class="panel-intro" id="manualDateSubtitle"></p>
         <div class="progress"><div class="progress-bar" id="manualProgress"></div></div>
+        <section class="manual-summary" aria-labelledby="manualSavedTitle">
+          <h3 id="manualSavedTitle">Turni già presenti</h3>
+          <div id="manualSavedEntries"></div>
+        </section>
         <div class="field">
           <label>Tipo di turno</label>
           <div class="insertion-mode">
@@ -114,7 +126,10 @@
         </div>
         <div id="manualChoices" class="shift-choices"></div>
         <button class="primary-btn finish-wide" id="addManualEntry" type="button" style="display:none">Aggiungi turno a questo giorno</button>
-        <div id="manualDayEntries" class="manual-day-entries"></div>
+        <section class="manual-summary" aria-labelledby="manualDraftTitle">
+          <h3 id="manualDraftTitle">Turni in preparazione</h3>
+          <div id="manualDayEntries" class="manual-day-entries"></div>
+        </section>
         <div class="panel-buttons">
           <button class="secondary-btn" id="manualBack" type="button">Indietro</button>
           <button class="primary-btn" id="manualNext" type="button">Avanti</button>

@@ -620,9 +620,15 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
 
     hideSections();
     document.getElementById('editDone').style.display = 'block';
-    return { recoverConflict: false };
+    return { recoverConflict: false, completed: true };
     });
     if (!isCurrent()) return;
+    if (operation.result?.completed) {
+      const target = document.getElementById('returnAfterEdit');
+      if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
+        && document.getElementById('editPanel').classList.contains('active')
+        && target.getClientRects().length) target.focus();
+    }
     if (!operation.started) {
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return;

@@ -1,3 +1,6 @@
+.theme-picker.calendar-view-picker { margin-block-end: var(--space-4); }
+.calendar-view-picker legend { margin-bottom: var(--space-2); }
+
 .month-header {
   display: flex;
   align-items: center;
@@ -27,6 +30,28 @@
 
 .calendar-cell { display: grid; min-width: 0; }
 
+.week-day {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: var(--control-size);
+  padding: var(--space-3);
+  text-align: left;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+  color: var(--ink);
+}
+.week-day.selected {
+  border: 2px solid var(--accent);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+}
+.week-day strong { text-transform: capitalize; }
+.week-empty { color: var(--muted); font-size: .875rem; }
+.week-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+
 .weekday {
   text-align: center;
   color: var(--muted);
@@ -36,8 +61,12 @@
 }
 
 .day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
-  min-height: 66px;
+  min-height: 5.25rem;
   border: 1px solid var(--outline);
   border-radius: var(--radius-small);
   background: var(--soft-alt);
@@ -59,8 +88,23 @@
 .day-number {
   display: block;
   font-size: 13px;
-  margin-bottom: var(--space-1);
+  line-height: 1.2;
   color: inherit;
+}
+
+.day .shift-label,
+.day-more {
+  line-height: 1.1;
+}
+
+.day-more {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: .6875rem;
+  font-weight: 700;
 }
 
 .shift-label {
@@ -159,7 +203,7 @@
 
 .day-detail-sheet .day-detail {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   min-block-size: 0;
   margin: 0;
   padding: 0;
@@ -185,6 +229,15 @@
   line-height: 1;
 }
 .day-detail-sheet .day-detail-content { overflow: auto; overscroll-behavior: contain; padding: var(--space-3); }
+.day-detail-sheet .day-detail-actions {
+  padding: var(--space-2) var(--space-3) calc(var(--space-2) + var(--safe-bottom));
+  border-block-start: 1px solid var(--line);
+  background: var(--surface);
+}
+.day-detail-sheet .day-detail-add {
+  width: 100%;
+  margin: 0;
+}
 
 .actions {
   display: grid;

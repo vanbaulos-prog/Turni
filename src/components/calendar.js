@@ -1,4 +1,4 @@
-import { formatDate, getContrastColor, keyOf, months, escapeHtml } from '../services/date-utils.js';
+import { formatDate, getContrastColor, keyOf, months, escapeHtml, parseKey } from '../services/date-utils.js';
 import { getShiftInterval } from '../services/shift-utils.js';
 import { isUsableTypeRecord } from '../services/type-utils.js';
 
@@ -75,6 +75,38 @@ export function closeDayDetail() {
   daySheets.get(document.getElementById('dayDetail'))?.close();
 }
 
+export function renderCalendarView(state) {
+  if (state.calendarView !== 'week' && state.calendarView !== 'list') {
+    document.getElementById('prev').setAttribute('aria-label', 'Mese precedente');
+    document.getElementById('next').setAttribute('aria-label', 'Mese successivo');
+    return renderCalendar(state);
+  }
+  closeDayDetail();
+  const calendar = document.getElementById('calendar');
+  const focusedKey = document.activeElement?.dataset?.calendarDate;
+  const list = state.calendarView === 'list';
+  const select = (key, button) => selectDay(state, key, button);
+  const title = list ? renderList(state, calendar, select) : renderWeek(state, calendar, select);
+  document.getElementById('monthTitle').textContent = title;
+  document.getElementById('prev').setAttribute('aria-label', list ? 'Mese precedente' : 'Settimana precedente');
+  document.getElementById('next').setAttribute('aria-label', list ? 'Mese successivo' : 'Settimana successiva');
+  updateDayDetail(state);
+  if (focusedKey) {
+    const target = [...calendar.querySelectorAll('[data-calendar-date]')].find(button => button.dataset.calendarDate === focusedKey);
+    target?.focus();
+  }
+}
+
+function selectDay(state, key, button) {
+  state.selectedKey = key;
+  const date = parseKey(key);
+  state.shownYear = date.getFullYear();
+  state.shownMonth = date.getMonth();
+  updateDayDetail(state);
+  button.focus();
+  daySheets.get(document.getElementById('dayDetail'))?.open(button);
+}
+
 function getType(state, id) {
   return state.shiftTypes.find(type => type && typeof type === 'object' && !Array.isArray(type) && type.id === id);
 }
@@ -93,6 +125,8 @@ export function renderCalendar(state) {
   document.getElementById('monthTitle').textContent = `${months[state.shownMonth]} ${state.shownYear}`;
 
   const calendar = document.getElementById('calendar');
+  calendar.setAttribute('role', 'grid');
+  calendar.setAttribute('aria-label', 'Calendario mensile');
   const focusedKey = document.activeElement?.dataset?.calendarDate;
   calendar.replaceChildren();
 
@@ -176,7 +210,7 @@ export function renderCalendar(state) {
     number.textContent = String(day);
     button.appendChild(number);
 
-    entries.forEach(entry => {
+    entries.slice(0, 2).forEach(entry => {
       if (entry.kind !== 'all-day' && entry.kind !== 'timed') return;
       const type = getType(state, entry.typeId);
       if (!type) return;
@@ -196,15 +230,20 @@ export function renderCalendar(state) {
       button.appendChild(label);
     });
 
+    if (entries.length > 2) {
+      const more = document.createElement('span');
+      more.className = 'day-more';
+      more.textContent = `+${entries.length - 2}`;
+      more.setAttribute('aria-hidden', 'true');
+      button.appendChild(more);
+    }
+
     button.addEventListener('click', () => {
       if (selectedCell) setSelected(selectedCell, false);
-      state.selectedKey = key;
       selectedCell = cell;
       setSelected(cell, true);
       setTabStop(button);
-      updateDayDetail(state);
-      button.focus();
-      daySheets.get(document.getElementById('dayDetail'))?.open(button);
+      selectDay(state, key, button);
     });
 
     button.addEventListener('keydown', event => {
@@ -250,8 +289,8 @@ export function updateDayDetail(state) {
       ${title}
       <div class="day-detail-content">
         <p class="day-detail-description">Nessun turno inserito per questa giornata.</p>
-        ${add}
       </div>
+      <div class="day-detail-actions">${add}</div>
     `;
     return;
   }
@@ -298,12 +337,21 @@ export function updateDayDetail(state) {
     <div class="day-detail-content">
       <p class="day-detail-description">${entries.length === 1 ? '1 turno' : `${entries.length} turni`}</p>
       <ul class="day-detail-list" role="list">${details}</ul>
-      ${add}
     </div>
+    <div class="day-detail-actions">${add}</div>
   `;
 }
 
 export function changeMonth(state, amount) {
+  if (state.calendarView === 'week') {
+    const date = parseKey(state.selectedKey);
+    date.setDate(date.getDate() + amount * 7);
+    state.selectedKey = keyOf(date);
+    state.shownYear = date.getFullYear();
+    state.shownMonth = date.getMonth();
+    renderCalendarView(state);
+    return;
+  }
   state.shownMonth += amount;
 
   if (state.shownMonth < 0) {
@@ -319,5 +367,118 @@ export function changeMonth(state, amount) {
     && state.shownMonth === today.getMonth();
   const selectedDay = targetIsTodayMonth ? today.getDate() : 1;
   state.selectedKey = keyOf(new Date(state.shownYear, state.shownMonth, selectedDay));
-  renderCalendar(state);
+  renderCalendarView(state);
+}
+
+export function weekDates(key) {
+  const monday = parseKey(key);
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
+    return keyOf(date);
+  });
+}
+
+export function renderWeek(state, container, selectDay, dates = weekDates(state.selectedKey), listMode = false) {
+  if (listMode && !dates.length) {
+    container.replaceChildren();
+    container.setAttribute('role', 'group');
+    container.setAttribute('aria-label', 'Turni del mese');
+    const message = document.createElement('p');
+    message.textContent = 'Nessun turno in questo mese. Non hai ancora inserito turni per il periodo selezionato.';
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'primary-btn';
+    add.dataset.emptyAdd = '';
+    add.dataset.calendarDate = state.selectedKey;
+    add.textContent = 'Aggiungi turno';
+    container.append(message, add);
+    return '';
+  }
+  const first = parseKey(dates[0]);
+  const last = parseKey(dates[dates.length - 1]);
+  const month = date => months[date.getMonth()].toLocaleLowerCase('it-IT');
+  const title = first.getFullYear() === last.getFullYear() && first.getMonth() === last.getMonth()
+    ? `${first.getDate()}–${last.getDate()} ${month(last)} ${last.getFullYear()}`
+    : `${first.getDate()} ${month(first)} ${first.getFullYear()} – ${last.getDate()} ${month(last)} ${last.getFullYear()}`;
+  container.replaceChildren();
+  container.setAttribute('role', 'list');
+  container.setAttribute('aria-label', listMode ? 'Turni del mese' : 'Calendario settimanale');
+  const buttons = [];
+  for (const date of dates) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'week-day';
+    button.dataset.calendarDate = date;
+    button.setAttribute('aria-label', formatDate(date));
+    button.setAttribute('aria-pressed', String(date === state.selectedKey));
+    if (date === state.selectedKey) button.classList.add('selected');
+    if (date === keyOf(new Date())) button.setAttribute('aria-current', 'date');
+    const heading = document.createElement('strong');
+    heading.textContent = formatDate(date) + (date === keyOf(new Date()) ? ' · Oggi' : '');
+    button.appendChild(heading);
+    const entries = Array.isArray(state.shifts[date]) ? [...state.shifts[date]] : [];
+    if (listMode) {
+      entries.sort((a, b) => {
+        const dayOrder = Number(a?.kind !== 'all-day') - Number(b?.kind !== 'all-day');
+        if (dayOrder) return dayOrder;
+        if (a?.kind !== 'timed' || b?.kind !== 'timed') return 0;
+        return (a.startTime || '').localeCompare(b.startTime || '');
+      });
+    }
+    if (!entries.length) {
+      const empty = document.createElement('span');
+      empty.className = 'week-empty';
+      empty.textContent = 'Nessun turno';
+      button.appendChild(empty);
+    }
+    for (const entry of entries) {
+      const row = document.createElement('span');
+      row.className = 'week-shift';
+      const type = state.shiftTypes.find(item => item && typeof item === 'object' && item.id === entry?.typeId);
+      const code = document.createElement('span');
+      code.className = 'shift-label';
+      code.textContent = type?.code || entry?.typeId || 'Tipologia non disponibile';
+      if (typeof type?.color === 'string' && /^#[0-9a-f]{6}$/i.test(type.color)) {
+        code.style.background = type.color;
+        code.style.color = getContrastColor(type.color);
+      }
+      const description = document.createElement('span');
+      description.textContent = type?.description || 'Tipologia non disponibile';
+      if (type?.archived === true) description.textContent += ' · Tipologia archiviata';
+      const time = document.createElement('span');
+      const interval = getShiftInterval(date, entry);
+      time.textContent = interval.kind === 'all-day' ? 'Intera giornata'
+        : interval.kind === 'timed' ? `${entry.startTime}–${entry.endTime}` : 'Orario non disponibile';
+      if (interval.kind === 'timed' && interval.endDate !== date) {
+        time.textContent += ` · Termina il ${formatDate(interval.endDate)}`;
+      }
+      row.append(code, description, time);
+      button.appendChild(row);
+    }
+    button.addEventListener('click', () => {
+      for (const other of buttons) {
+        const selected = other === button;
+        other.classList[selected ? 'add' : 'remove']('selected');
+        other.setAttribute('aria-pressed', String(selected));
+      }
+      selectDay(date, button);
+    });
+    const item = document.createElement('div');
+    item.setAttribute('role', 'listitem');
+    item.appendChild(button);
+    container.appendChild(item);
+    buttons.push(button);
+  }
+  return title;
+}
+
+export function renderList(state, container, selectDay) {
+  const month = state.selectedKey.slice(0, 7);
+  const dates = Object.keys(state.shifts)
+    .filter(date => date.startsWith(month + '-') && Array.isArray(state.shifts[date]) && state.shifts[date].length)
+    .sort();
+  renderWeek(state, container, selectDay, dates, true);
+  const date = parseKey(state.selectedKey);
+  return `${months[date.getMonth()]} ${date.getFullYear()}`;
 }
