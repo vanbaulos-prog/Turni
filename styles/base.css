@@ -368,7 +368,21 @@ input[type="color"] {
 /* Gestione calendari nelle Impostazioni (9.4.1). */
 .calendar-management h3 { margin: 0 0 var(--space-2); }
 .calendar-management-list { display: grid; gap: var(--space-2); margin-block: var(--space-4); }
-.calendar-management-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-medium); min-inline-size: 0; }
+.calendar-management-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-medium); min-inline-size: 0; }
 .calendar-management-name { overflow-wrap: anywhere; min-inline-size: 0; font-weight: 600; }
 .calendar-management-current { color: var(--on-accent-container); background: var(--accent-container); border-radius: var(--radius-pill); padding: var(--space-1) var(--space-3); font-size: .8125rem; white-space: nowrap; }
-.calendar-management-row button { flex-shrink: 0; }
+.calendar-actions { position: relative; }
+.calendar-actions-toggle { inline-size: var(--control-size); padding: 0; font-size: 1.5rem; line-height: 1; }
+.calendar-actions-menu {
+  position: absolute;
+  display: grid;
+  gap: var(--space-1);
+  inset: calc(100% + var(--space-1)) 0 auto auto;
+  z-index: 3;
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.calendar-actions-help { inline-size: 10rem; margin: 0; padding: var(--space-1); color: var(--muted); font-size: .8125rem; }

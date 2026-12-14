@@ -83,7 +83,7 @@ export async function reloadActiveCalendarState(state) {
   }
 
   const result = await loadCalendarState(activeCalendarId);
-  if (!result) throw new Error('Il calendario attivo non è più disponibile.');
+  if (!result) throw Object.assign(new Error('Il calendario attivo non è più disponibile.'), { code: 'calendar-not-found' });
   const snapshot = validateLoadedCalendar({ ok: true, ...result }, activeCalendarId);
   validateSnapshotShifts(snapshot.shifts);
 
@@ -96,8 +96,8 @@ export async function reloadActiveCalendarState(state) {
   return result;
 }
 
-/** Loads and activates an existing calendar. Callers coordinate with pending operations. */
-export async function switchActiveCalendar(state, calendarId) {
+/** Reads and validates a calendar without changing the active state. */
+export async function loadValidatedCalendarSnapshot(calendarId) {
   const result = await loadCalendarState(calendarId);
   if (!result) throw new Error('Il calendario richiesto non è disponibile.');
 
@@ -107,15 +107,25 @@ export async function switchActiveCalendar(state, calendarId) {
     throw new Error('Il calendario richiesto non ha un nome valido.');
   }
   validateSnapshotShifts(snapshot.shifts);
+  return result;
+}
 
+/** Installs a snapshot returned by loadValidatedCalendarSnapshot. */
+export function installCalendarSnapshot(state, snapshot) {
   Object.assign(state, {
-    activeCalendarId: snapshot.calendarId,
-    activeCalendarName: name,
+    activeCalendarId: snapshot.calendar.id,
+    activeCalendarName: snapshot.calendar.name,
     calendarRevision: snapshot.revision,
     shifts: snapshot.shifts,
     shiftTypes: snapshot.shiftTypes,
     calendarConflict: null
   });
+}
+
+/** Loads and activates an existing calendar. Callers coordinate with pending operations. */
+export async function switchActiveCalendar(state, calendarId) {
+  const result = await loadValidatedCalendarSnapshot(calendarId);
+  installCalendarSnapshot(state, result);
   return result;
 }
 
@@ -153,6 +163,9 @@ export function createActiveCalendarSaver(state, persistCalendar = saveCalendarS
     }
 
     if (!result?.ok) {
+      if (result?.error?.code === 'calendar-not-found') {
+        return { ...result, conflict: false, pending: false, status: 'calendar-not-found' };
+      }
       if (result?.conflict === true) {
         state.calendarConflict = {
           calendarId: state.activeCalendarId,

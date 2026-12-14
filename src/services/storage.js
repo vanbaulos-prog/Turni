@@ -103,6 +103,28 @@ function validateCalendarId(calendarId) {
   return calendarId;
 }
 
+function validateCalendarName(name) {
+  const calendarName = typeof name === 'string' ? name.trim() : '';
+  if (!calendarName) {
+    throw Object.assign(new Error('Il nome del calendario è obbligatorio.'), { code: 'invalid-calendar-name' });
+  }
+  if ([...calendarName].length > 60) {
+    throw Object.assign(new Error('Il nome del calendario può contenere al massimo 60 caratteri.'), { code: 'invalid-calendar-name' });
+  }
+  return calendarName;
+}
+
+function validateUniqueCalendarName(records, calendarName, excludedId) {
+  const nameKey = calendarName.normalize('NFC');
+  if (records.some(record => typeof record?.name === 'string'
+    && (excludedId === undefined || record.id !== excludedId)
+    && calendarNameCollator.compare(record.name.trim().normalize('NFC'), nameKey) === 0)) {
+    throw Object.assign(new Error('Esiste già un calendario con questo nome.'), {
+      code: 'duplicate-calendar-name', conflict: true
+    });
+  }
+}
+
 function validateCalendarSnapshot(shifts, shiftTypes) {
   const shiftsPrototype = shifts !== null && typeof shifts === 'object'
     ? Object.getPrototypeOf(shifts)
@@ -190,18 +212,11 @@ export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } 
   let database;
   try {
     const calendarId = validateCalendarId(id === undefined ? createCalendarId() : id);
-    const calendarName = typeof name === 'string' ? name.trim() : '';
-    if (!calendarName) {
-      throw Object.assign(new Error('Il nome del calendario è obbligatorio.'), { code: 'invalid-calendar-name' });
-    }
-    if ([...calendarName].length > 60) {
-      throw Object.assign(new Error('Il nome del calendario può contenere al massimo 60 caratteri.'), { code: 'invalid-calendar-name' });
-    }
+    const calendarName = validateCalendarName(name);
     validateCalendarSnapshot(shifts, shiftTypes);
 
     const now = new Date().toISOString();
     const calendar = { id: calendarId, name: calendarName, createdAt: now, updatedAt: now, revision: 0 };
-    const nameKey = calendarName.normalize('NFC');
     const shiftsSnapshot = { ...shifts };
     const typesSnapshot = copyTypeRecords(shiftTypes);
     database = await openDatabase();
@@ -223,19 +238,8 @@ export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } 
         const catalogRequest = calendars.getAll();
         catalogRequest.onerror = () => fail(catalogRequest.error || new Error('Verifica del nome calendario non riuscita.'), false);
         catalogRequest.onsuccess = () => {
-          const duplicateName = catalogRequest.result.some(record =>
-            typeof record?.name === 'string'
-            && calendarNameCollator.compare(record.name.trim().normalize('NFC'), nameKey) === 0
-          );
-          if (duplicateName) {
-            fail(Object.assign(new Error('Esiste già un calendario con questo nome.'), {
-              code: 'duplicate-calendar-name',
-              conflict: true
-            }));
-            return;
-          }
-
           try {
+            validateUniqueCalendarName(catalogRequest.result, calendarName);
             calendars.put(calendar, calendarId);
             transaction.objectStore(SHIFTS_STORE).put(shiftsSnapshot, calendarDataKey(calendarId));
             transaction.objectStore(SHIFT_TYPES_STORE).put(typesSnapshot, calendarDataKey(calendarId));
@@ -252,6 +256,115 @@ export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } 
     return { ok: false, conflict: Boolean(error?.conflict), error };
   } finally {
     if (database) database.close();
+  }
+}
+
+/** Updates catalog metadata without writing the turn or type snapshots. */
+export async function renameCalendar(id, name, expectedRevision) {
+  try {
+    const calendarId = validateCalendarId(id);
+    const calendarName = validateCalendarName(name);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new Error('La revisione attesa del calendario non è valida.');
+    }
+
+    const result = await withDatabase(database => runCalendarTransaction(
+      database, [CALENDARS_STORE], 'readwrite', (transaction, setResult, fail) => {
+        const calendars = transaction.objectStore(CALENDARS_STORE);
+        const request = calendars.getAll();
+        request.onerror = () => fail(request.error || new Error('Lettura del catalogo calendari non riuscita.'), false);
+        request.onsuccess = () => {
+          try {
+            const records = request.result;
+            const calendar = records.find(record => record?.id === calendarId);
+            if (!calendar) throw new Error('Il calendario "' + calendarId + '" non esiste.');
+            if (!Number.isSafeInteger(calendar.revision) || calendar.revision < 0) {
+              throw new Error('La revisione del calendario "' + calendarId + '" non è valida.');
+            }
+            if (calendar.revision !== expectedRevision) {
+              throw Object.assign(new Error('Il calendario è stato modificato da un’altra operazione.'), { conflict: true });
+            }
+            if (calendar.name === calendarName) {
+              setResult({ calendar, changed: false });
+              return;
+            }
+            if (calendar.revision === Number.MAX_SAFE_INTEGER) {
+              throw new Error('La revisione del calendario ha raggiunto il limite supportato.');
+            }
+            validateUniqueCalendarName(records, calendarName, calendarId);
+
+            const updated = { ...calendar, name: calendarName, updatedAt: new Date().toISOString(), revision: calendar.revision + 1 };
+            calendars.put(updated, calendarId);
+            setResult({ calendar: updated, changed: true });
+          } catch (error) {
+            fail(error);
+          }
+        };
+      }
+    ));
+    return { ok: true, ...result };
+  } catch (error) {
+    return { ok: false, conflict: Boolean(error?.conflict), error };
+  }
+}
+
+/** Deletes a calendar and both snapshots, optionally checking a replacement before the commit. */
+export async function deleteCalendar(id, expectedRevision, options = {}) {
+  try {
+    const { replacement } = options;
+    const calendarId = validateCalendarId(id);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw Object.assign(new Error('La revisione attesa del calendario non è valida.'), { code: 'invalid-calendar-revision' });
+    }
+    if (replacement !== undefined && (
+      typeof replacement?.id !== 'string' || !replacement.id.trim() || replacement.id === calendarId
+      || !Number.isSafeInteger(replacement.expectedRevision) || replacement.expectedRevision < 0
+    )) {
+      throw Object.assign(new Error('Il riferimento al calendario sostitutivo non è valido.'), { code: 'invalid-calendar-replacement' });
+    }
+
+    await withDatabase(database => runCalendarTransaction(
+      database, [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE], 'readwrite', (transaction, _setResult, fail) => {
+        const request = transaction.objectStore(CALENDARS_STORE).getAll();
+        request.onerror = () => fail(request.error || new Error('Lettura del catalogo calendari non riuscita.'), false);
+        request.onsuccess = () => {
+          try {
+            const records = request.result;
+            const calendar = records.find(record => record?.id === calendarId);
+            if (!calendar) {
+              throw Object.assign(new Error('Il calendario richiesto non esiste.'), { code: 'calendar-not-found' });
+            }
+            if (calendar.revision !== expectedRevision) {
+              throw Object.assign(new Error('Il calendario è stato modificato da un’altra operazione.'), {
+                code: 'calendar-revision-conflict', conflict: true
+              });
+            }
+            if (!records.some(record => record?.id && record.id !== calendarId)) {
+              throw Object.assign(new Error('Non è possibile eliminare l’ultimo calendario.'), { code: 'last-calendar' });
+            }
+            if (replacement) {
+              const candidate = records.find(record => record?.id === replacement.id);
+              if (!candidate || candidate.revision !== replacement.expectedRevision) {
+                throw Object.assign(new Error('Il calendario sostitutivo non è più disponibile alla revisione attesa.'), {
+                  code: 'calendar-replacement-conflict', conflict: true
+                });
+              }
+            }
+
+            const snapshotKey = calendarDataKey(calendarId);
+            for (const [store, key] of [[CALENDARS_STORE, calendarId], [SHIFTS_STORE, snapshotKey], [SHIFT_TYPES_STORE, snapshotKey]]) {
+              const deletion = transaction.objectStore(store).delete(key);
+              deletion.onerror = () => fail(deletion.error || new Error('Eliminazione dei dati del calendario non riuscita.'), false);
+            }
+          } catch (error) {
+            fail(error);
+          }
+        };
+      }
+    ));
+    return { ok: true, calendarId };
+  } catch (error) {
+    return { ok: false, conflict: Boolean(error?.conflict), error };
   }
 }
 
@@ -350,7 +463,7 @@ export async function saveCalendarState(calendarId, state, expectedRevision) {
         request.onsuccess = () => {
           const calendar = request.result;
           if (calendar === undefined) {
-            fail(new Error('Il calendario "' + calendarId + '" non esiste.'));
+            fail(Object.assign(new Error('Il calendario non è più disponibile.'), { code: 'calendar-not-found' }));
             return;
           }
           if (!Number.isSafeInteger(calendar.revision) || calendar.revision < 0) {

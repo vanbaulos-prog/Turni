@@ -65,6 +65,190 @@ class UnavailableLocalStorage extends FakeLocalStorage {
   }
 }
 
+test('renameCalendar aggiorna solo i metadati e conserva un nome invariato senza scrivere', async () => {
+  const testFixture = fixture();
+  const shifts = { '2026-06-01': [shift('shift-id', 'M2')] };
+  const shiftTypes = [type('M2', 'M2')];
+  await withStorage(testFixture, async ({ createCalendar, renameCalendar, loadCalendarState }) => {
+    assert.equal((await createCalendar({ id: 'alpha', name: 'Lavoro', shifts, shiftTypes })).ok, true);
+    const records = testFixture.indexedDB.databasesByName.get(DATABASE_NAME).stores.get(CALENDARS_STORE);
+    records.set('alpha', { ...records.get('alpha'), updatedAt: '2020-01-01T00:00:00.000Z' });
+    const before = await loadCalendarState('alpha');
+    const renamed = await renameCalendar('alpha', '  LAVORO  ', 0);
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.changed, true);
+    assert.ok(renamed.calendar.updatedAt > before.calendar.updatedAt);
+    assert.deepEqual(renamed.calendar, { ...before.calendar, name: 'LAVORO', revision: 1, updatedAt: renamed.calendar.updatedAt });
+    const after = await loadCalendarState('alpha');
+    assert.deepEqual(after, { ...before, calendar: renamed.calendar, revision: 1 });
+
+    testFixture.indexedDB.failNextPut({ storeName: CALENDARS_STORE, key: 'alpha' });
+    assert.deepEqual(await renameCalendar('alpha', ' LAVORO ', 1), { ok: true, calendar: renamed.calendar, changed: false });
+    assert.equal((await renameCalendar('alpha', 'Altro', 1)).ok, false);
+    assert.deepEqual(await loadCalendarState('alpha'), after);
+  });
+});
+
+test('renameCalendar convalida nome, unicità Unicode, esistenza e revisione', async () => {
+  await withStorage(fixture(), async ({ createCalendar, renameCalendar, listCalendars }) => {
+    for (const [id, name] of [['alpha', 'Lavoro'], ['beta', 'Caffè'], ['greek', 'ΟΣ']]) {
+      assert.equal((await createCalendar({ id, name })).ok, true);
+    }
+    const before = await listCalendars();
+    for (const name of ['', '  ', 42, '😀'.repeat(61)]) {
+      const result = await renameCalendar('alpha', name, 0);
+      assert.equal(result.ok, false);
+      assert.equal(result.conflict, false);
+      assert.equal(result.error.code, 'invalid-calendar-name');
+    }
+    for (const name of ['CAFFÈ', 'Caffe\u0300', 'οσ']) {
+      const result = await renameCalendar('alpha', name, 0);
+      assert.equal(result.ok, false);
+      assert.equal(result.conflict, true);
+      assert.equal(result.error.code, 'duplicate-calendar-name');
+    }
+    const missing = await renameCalendar('missing', 'Altro', 0);
+    assert.equal(missing.ok, false);
+    assert.match(missing.error.message, /non esiste/);
+    for (const name of ['Lavoro', 'Altro']) {
+      const stale = await renameCalendar('alpha', name, 1);
+      assert.equal(stale.ok, false);
+      assert.equal(stale.conflict, true);
+    }
+    assert.equal((await renameCalendar('alpha', 'Lavoro', -1)).ok, false);
+    assert.deepEqual(await listCalendars(), before);
+    assert.equal((await renameCalendar('alpha', '😀'.repeat(60), 0)).ok, true);
+  });
+});
+
+test('renameCalendar restituisce un errore e ripristina i metadati se la transazione abortisce dopo il put', async () => {
+  const testFixture = fixture();
+  await withStorage(testFixture, async ({ createCalendar, renameCalendar, loadCalendarState }) => {
+    assert.equal((await createCalendar({ id: 'alpha', name: 'Lavoro' })).ok, true);
+    const before = await loadCalendarState('alpha');
+    testFixture.indexedDB.abortAfterPut({ storeName: CALENDARS_STORE, key: 'alpha' });
+    const result = await renameCalendar('alpha', 'Altro', 0);
+    assert.equal(result.ok, false);
+    assert.equal(result.conflict, false);
+    assert.ok(result.error instanceof Error);
+    assert.deepEqual(await loadCalendarState('alpha'), before);
+    assert.equal((await renameCalendar('alpha', 'Altro', 0)).calendar.revision, 1);
+  });
+});
+
+async function seedCalendars(createCalendar, ids) {
+  for (const id of ids) {
+    const result = await createCalendar({ id, name: id, shifts: { '2026-06-01': [shift(`${id}-shift`, 'M2')] }, shiftTypes: [type('M2', 'M2')] });
+    assert.equal(result.ok, true);
+  }
+}
+
+test('deleteCalendar attende il commit e rimuove soltanto i tre record associati', async () => {
+  const testFixture = fixture();
+  await withStorage(testFixture, async ({ createCalendar, deleteCalendar, loadCalendarState }) => {
+    await seedCalendars(createCalendar, ['alpha', 'beta']);
+    const survivor = await loadCalendarState('beta');
+    const records = () => [[CALENDARS_STORE, 'alpha'], [SHIFTS_STORE, 'calendar:alpha'], [SHIFT_TYPES_STORE, 'calendar:alpha']]
+      .map(([store, key]) => testFixture.indexedDB.read(DATABASE_NAME, store, key));
+    const gate = testFixture.indexedDB.holdNextComplete();
+    let completed = false;
+    const deleting = deleteCalendar('alpha', 0, { replacement: { id: 'beta', expectedRevision: 0 } })
+      .then(result => { completed = true; return result; });
+    try {
+      await Promise.race([gate.held, deleting]);
+      assert.equal(completed, false);
+      assert.ok(records().every(record => record !== undefined));
+    } finally {
+      gate.release();
+    }
+    assert.deepEqual(await deleting, { ok: true, calendarId: 'alpha' });
+    assert.deepEqual(records(), [undefined, undefined, undefined]);
+    assert.deepEqual(await loadCalendarState('beta'), survivor);
+    assert.equal((await deleteCalendar('alpha', 0)).error.code, 'calendar-not-found');
+  });
+});
+
+test('deleteCalendar respinge revisioni obsolete, sostituti cambiati e l’ultimo calendario', async () => {
+  await withStorage(fixture(), async ({ createCalendar, deleteCalendar, renameCalendar, loadCalendarState, listCalendars }) => {
+    await seedCalendars(createCalendar, ['alpha', 'beta', 'gamma']);
+    const beta = await loadCalendarState('beta');
+    assert.equal((await renameCalendar('alpha', 'Nuovo nome', 0)).ok, true);
+    assert.equal((await deleteCalendar('gamma', 0)).ok, true);
+    const before = await Promise.all(['alpha', 'beta'].map(loadCalendarState));
+    for (const [replacement, code] of [
+      [undefined, 'calendar-revision-conflict'],
+      [{ id: 'gamma', expectedRevision: 0 }, 'calendar-replacement-conflict'],
+      [{ id: 'alpha', expectedRevision: 0 }, 'calendar-replacement-conflict']
+    ]) {
+      const result = await deleteCalendar(replacement ? 'beta' : 'alpha', 0, { replacement });
+      assert.equal(result.ok, false);
+      assert.equal(result.conflict, true);
+      assert.equal(result.error.code, code);
+      assert.deepEqual(await Promise.all(['alpha', 'beta'].map(loadCalendarState)), before);
+    }
+    assert.equal((await deleteCalendar('alpha', 1)).ok, true);
+    const last = await deleteCalendar('beta', 0);
+    assert.equal(last.ok, false);
+    assert.equal(last.conflict, false);
+    assert.equal(last.error.code, 'last-calendar');
+    assert.deepEqual(await listCalendars(), [beta.calendar]);
+    assert.deepEqual(await loadCalendarState('beta'), beta);
+  });
+});
+
+test('deleteCalendar annulla tutte le cancellazioni se uno qualsiasi dei tre store fallisce', async () => {
+  const testFixture = fixture();
+  await withStorage(testFixture, async ({ createCalendar, deleteCalendar, loadCalendarState, listCalendars }) => {
+    await seedCalendars(createCalendar, ['alpha', 'beta']);
+    const before = await Promise.all(['alpha', 'beta'].map(loadCalendarState));
+    for (const [storeName, key] of [[CALENDARS_STORE, 'alpha'], [SHIFTS_STORE, 'calendar:alpha'], [SHIFT_TYPES_STORE, 'calendar:alpha']]) {
+      const error = new Error(`Cancellazione fallita in ${storeName}`);
+      testFixture.indexedDB.failNextDelete({ storeName, key, error });
+      assert.deepEqual(await deleteCalendar('alpha', 0), { ok: false, conflict: false, error });
+      assert.deepEqual(await listCalendars(), before.map(snapshot => snapshot.calendar));
+      assert.deepEqual(await Promise.all(['alpha', 'beta'].map(loadCalendarState)), before);
+    }
+    assert.equal((await deleteCalendar('alpha', 0)).ok, true);
+  });
+});
+
+test('deleteCalendar ricontrolla l’ultimo calendario in una seconda transazione concorrente', { timeout: 5000 }, async () => {
+  const testFixture = fixture();
+  await withStorage(testFixture, async ({ createCalendar, deleteCalendar, loadCalendarState, listCalendars }) => {
+    await seedCalendars(createCalendar, ['alpha', 'beta']);
+    const beta = await loadCalendarState('beta');
+    const database = testFixture.indexedDB.databasesByName.get(DATABASE_NAME);
+    const transaction = database.transaction.bind(database);
+    const gate = testFixture.indexedDB.holdNextComplete();
+    const first = deleteCalendar('alpha', 0);
+    await Promise.race([gate.held, first]);
+    let notifySecond;
+    const secondStarted = new Promise(resolve => { notifySecond = resolve; });
+    database.transaction = (stores, mode) => {
+      const next = transaction(stores, mode);
+      if (mode === 'readwrite' && stores.includes(CALENDARS_STORE)) {
+        // The fake does not schedule overlapping write transactions as native IndexedDB does.
+        const enqueue = next.enqueue.bind(next);
+        next.enqueue = (...args) => { void first.then(() => enqueue(...args)); };
+        notifySecond();
+      }
+      return next;
+    };
+    const second = deleteCalendar('beta', 0);
+    try {
+      await Promise.race([secondStarted, second]);
+    } finally {
+      gate.release();
+    }
+    const [deleted, blocked] = await Promise.all([first, second]);
+    assert.equal(deleted.ok, true);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error.code, 'last-calendar');
+    assert.deepEqual(await listCalendars(), [beta.calendar]);
+    assert.deepEqual(await loadCalendarState('beta'), beta);
+  });
+});
+
 test('crea lo schema v2, elenca il catalogo e carica soltanto il calendario richiesto', async () => {
   const testFixture = fixture();
   const shifts = { '2026-06-01': [shift('legacy-shift-id', 'M2')] };

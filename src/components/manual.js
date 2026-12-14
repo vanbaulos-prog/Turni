@@ -451,6 +451,7 @@ export function createManualController(state, saveState, operationCoordinator, r
 
     if (!result?.ok) {
       state.shifts = previousShifts;
+      if (result?.status === 'calendar-not-found') return { calendarMissing: true };
       if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
         return { recoverConflict: true };
       }
@@ -479,6 +480,11 @@ export function createManualController(state, saveState, operationCoordinator, r
 
     if (!isCurrent()) return;
     operation.result?.focusTarget?.focus();
+
+    if (operation.result?.calendarMissing && recoverConflict) {
+      await recoverConflict({ calendarMissing: true, isCurrent });
+      return;
+    }
 
     if (operation.result?.recoverConflict) {
       let reloaded = false;

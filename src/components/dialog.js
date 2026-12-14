@@ -82,6 +82,7 @@ function preparePrompt(request, primary) {
   input.type = 'text';
   input.required = true;
   input.autofocus = true;
+  input.value = request.options.initialValue ?? '';
   input.setAttribute('aria-describedby', 'appDialogPromptHelp appDialogPromptError');
 
   const help = document.createElement('p');
@@ -92,6 +93,10 @@ function preparePrompt(request, primary) {
   error.id = 'appDialogPromptError';
   error.className = 'dialog-field-error';
   error.setAttribute('role', 'alert');
+  if (request.options.errorMessage) {
+    input.setAttribute('aria-invalid', 'true');
+    error.textContent = request.options.errorMessage;
+  }
 
   const actions = document.createElement('div');
   actions.className = 'dialog-actions';
@@ -230,8 +235,8 @@ function enqueueDialog(options) {
 }
 
 /** Returns the trimmed name or null on cancel. An optional validator returns a field error message. */
-function promptDialog({ validate } = {}) {
-  return enqueueDialog({ type: 'prompt', validate });
+function promptDialog({ validate, title, primaryText, initialValue, errorMessage } = {}) {
+  return enqueueDialog({ type: 'prompt', validate, title, primaryText, initialValue, errorMessage });
 }
 
 export const dialog = Object.freeze({

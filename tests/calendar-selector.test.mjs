@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createCalendar, createDefaultShiftTypes, createInitialState, listCalendars, loadCalendarState, saveCalendarState } from '../src/services/storage.js';
+import { createCalendar, createDefaultShiftTypes, createInitialState, deleteCalendar, listCalendars, loadCalendarState, saveCalendarState } from '../src/services/storage.js';
 import { FakeIndexedDB, FakeLocalStorage } from './fake-indexeddb.mjs';
 import { keyOf, parseKey } from '../src/services/date-utils.js';
 
@@ -125,6 +125,7 @@ class Element {
     }
   }
   get innerHTML() { return this.html; }
+  get parentElement() { return this.parent; }
   contains(item) {
     for (let node = item; node; node = node.parent) if (node === this) return true;
     return false;
@@ -135,6 +136,7 @@ class Element {
     return null;
   }
   querySelectorAll(selector) {
+    if (selector === '[data-calendar-menu]') return this.children.map(row => row.children[2].children[0]);
     if (selector === '[data-day-action]') return this.children.filter(item => item.dataset.dayAction);
     if (selector === '[data-calendar-date]') return calendarDayButtons(this);
     assert.fail('Unexpected element selector: ' + selector);
@@ -196,6 +198,8 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
   element('appDialogActions').parent = element('appDialog');
   const panels = [...elements.values()].filter(item => item.classList.contains('panel'));
   const app = new Element();
+  const documentEvents = new Element();
+  app.parent = documentEvents;
   for (const [id, item] of elements) {
     if (!dialogElements.has(id)) item.parent = app;
   }
@@ -203,6 +207,7 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
   const radio = new Element();
   const progress = new Element();
   const document = {
+    addEventListener: documentEvents.addEventListener.bind(documentEvents),
     body: new Element(),
     documentElement: { dataset: {} },
     getElementById: id => elements.get(id) || findElement(element('appDialogActions'), id) || null,
@@ -219,7 +224,10 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
       if (selector === 'input[name="manualInsertionMode"]') return [radio];
       if (selector.startsWith('#dayDetail button, ')) {
         return ['createCalendarFromSettings', 'toggleNavigation', 'openCalendar', 'openConfig', 'openSettings', 'theme-system', 'theme-light', 'theme-dark', 'finishManual', 'saveEdit', 'saveType']
-          .map(element).concat(element('dayDetail').children, element('calendarManagementList').children.flatMap(row => row.children[1].children));
+          .map(element).concat(element('dayDetail').children, element('calendarManagementList').children.flatMap(row => {
+            const [toggle, menu] = row.children[2].children;
+            return [...row.children[1].children, toggle, ...menu.children];
+          }));
       }
       if (selector === '.app button, .app input, .app select') {
         return [...elements.values()].filter(item => item.parent === app && ['button', 'input', 'select'].includes(item.tag));
@@ -764,6 +772,377 @@ async function setupCalendarCreation(t, scenario, { secondary = false, storage, 
     open, prompt, enterName, waitForDialog, makeDraft, assertDraft
   };
 }
+
+function calendarMenu(ui, id = ui.localId) {
+  const row = ui.element('calendarManagementList').children.find(item => item.dataset.calendarId === id);
+  const [toggle, menu] = row.children[2].children;
+  return { toggle, menu, rename: menu.children[0], remove: menu.children[1] };
+}
+
+async function openDelete(ui, id) {
+  const { toggle, remove } = calendarMenu(ui, id);
+  await toggle.dispatch('click');
+  const flow = remove.dispatch('click');
+  await ui.waitForDialog('Eliminare il calendario?');
+  return { flow };
+}
+
+async function openRename(ui, id) {
+  const { toggle, rename } = calendarMenu(ui, id);
+  await toggle.dispatch('click');
+  const flow = rename.dispatch('click');
+  await ui.waitForDialog('Rinomina calendario');
+  return { flow, ...ui.prompt() };
+}
+
+async function prepareDeletedCalendarDraft(t, scenario, extraCalendar) {
+  const ui = await setupCalendarCreation(t, scenario, { secondary: true, extraCalendar });
+  await detailAdd(ui.element).dispatch('click');
+  ui.element('startDate').value = '2030-12-31';
+  await ui.element('startManual').dispatch('click');
+  await ui.element('manualChoices').children[0].dispatch('click');
+  const adding = ui.element('addManualEntry').dispatch('click');
+  await ui.waitForDialog('Turno aggiunto');
+  await ui.actions.children[0].dispatch('click');
+  await adding;
+  assert.equal((await deleteCalendar(ui.localId, ui.before.revision)).ok, true);
+  return ui;
+}
+
+test('salvare una bozza su un calendario eliminato richiede due conferme e conserva la bozza se il caricamento fallisce', async t => {
+  const ui = await prepareDeletedCalendarDraft(t, 'remote-delete-manual');
+  const draft = ui.element('manualDayEntries').children;
+  const other = await loadCalendarState('calendar-b');
+  const assertPreserved = async () => {
+    assert.strictEqual(ui.element('manualDayEntries').children, draft);
+    assert.equal(ui.element('manualPanel').classList.contains('active'), true);
+    assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro');
+    assert.equal(localStorage.getItem(lastActiveCalendarKey), ui.localId);
+    assert.equal(await loadCalendarState(ui.localId), null);
+    assert.deepEqual(await loadCalendarState('calendar-b'), other);
+  };
+  for (const action of ['cancel', 'stay', 'read-error', 'recover']) {
+    const saving = ui.element('manualNext').dispatch('click');
+    await ui.waitForDialog('Calendario non più disponibile');
+    const message = ui.element('appDialogMessage').textContent;
+    assert.match(message, /eliminato da un’altra scheda.*turni.*non sono stati salvati/);
+    assert.ok(!message.includes(ui.localId));
+    assert.equal(ui.actions.children[1].textContent, 'Vai ai calendari');
+    if (action === 'cancel') {
+      await ui.modal.dispatch('cancel');
+    } else {
+      await ui.actions.children[1].dispatch('click');
+      await ui.waitForDialog('Scartare le modifiche non salvate?');
+      await assertPreserved();
+      if (action === 'read-error') {
+        const database = ui.indexedDB.databasesByName.get('turni-gloria');
+        const original = database.transaction.bind(database);
+        database.transaction = (stores, mode) => {
+          if (mode === 'readonly' && stores.length === 3) {
+            database.transaction = original;
+            throw new Error('Lettura del sostituto fallita');
+          }
+          return original(stores, mode);
+        };
+      }
+      await ui.actions.children[action === 'stay' ? 0 : 1].dispatch('click');
+      if (action === 'read-error') {
+        await ui.waitForDialog('Calendario non caricato');
+        await ui.actions.children[0].dispatch('click');
+      }
+    }
+    await saving;
+    if (action !== 'recover') await assertPreserved();
+  }
+  assert.equal(ui.element('calendarPanel').classList.contains('active'), true);
+  assert.equal(ui.element('activeCalendarName').textContent, 'Personale');
+  assert.equal(ui.element('manualDayEntries').children.length, 0);
+  assert.deepEqual(ui.catalog.entries.map(calendar => calendar.id), ['calendar-b']);
+  assert.equal(localStorage.getItem(lastActiveCalendarKey), 'calendar-b');
+  assert.equal(await loadCalendarState(ui.localId), null);
+  assert.deepEqual(await loadCalendarState('calendar-b'), other);
+});
+
+test('il recupero conserva la bozza se il sostituto sparisce dopo il caricamento', async t => {
+  const ui = await prepareDeletedCalendarDraft(t, 'remote-delete-replacement', { id: 'later', name: 'Ultimo' });
+  const draft = ui.element('manualDayEntries').children;
+  const saving = ui.element('manualNext').dispatch('click');
+  await ui.waitForDialog('Calendario non più disponibile');
+  await ui.actions.children[1].dispatch('click');
+  await ui.waitForDialog('Scartare le modifiche non salvate?');
+  const database = ui.indexedDB.databasesByName.get('turni-gloria');
+  const original = database.transaction.bind(database);
+  let catalogReads = 0;
+  database.transaction = (stores, mode) => {
+    if (mode === 'readonly' && stores.length === 1 && ++catalogReads === 2) {
+      const catalog = database.stores.get('calendars');
+      const candidate = [...catalog.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
+      catalog.delete(candidate.id);
+    }
+    return original(stores, mode);
+  };
+  await ui.actions.children[1].dispatch('click');
+  await ui.waitForDialog('Calendario non caricato');
+  await ui.actions.children[0].dispatch('click');
+  await saving;
+  assert.strictEqual(ui.element('manualDayEntries').children, draft);
+  assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro');
+  assert.equal(localStorage.getItem(lastActiveCalendarKey), ui.localId);
+});
+
+for (const operation of ['edit', 'delete', 'types']) {
+  test(`il calendario eliminato attiva il recupero comune durante ${operation}`, async t => {
+    const ui = await setupCalendarCreation(t, `remote-deleted-${operation}`, { secondary: true });
+    const { element, localId } = ui;
+    if (operation === 'types') {
+      await ui.makeDraft();
+    } else {
+      await detailEdit(element).dispatch('click');
+      if (operation === 'edit') await element('editChoices').children[1].dispatch('click');
+    }
+    assert.equal((await deleteCalendar(localId, ui.before.revision)).ok, true);
+    const saving = element({ edit: 'saveEdit', delete: 'deleteSelectedShift', types: 'saveType' }[operation]).dispatch('click');
+    if (operation === 'delete') {
+      await ui.waitForDialog('Conferma eliminazione turno');
+      await ui.actions.children[1].dispatch('click');
+    }
+    await ui.waitForDialog('Calendario non più disponibile');
+    assert.ok(!element('appDialogMessage').textContent.includes(localId));
+    await ui.actions.children[0].dispatch('click');
+    await saving;
+    assert.equal(await loadCalendarState(localId), null);
+    if (operation === 'types') ui.assertDraft();
+    else assert.equal(element('editPanel').classList.contains('active'), true);
+  });
+}
+
+test('Elimina rimuove un calendario inattivo, conserva le bozze e protegge l’ultimo', async t => {
+  const ui = await setupCalendarCreation(t, 'delete-inactive', { secondary: true });
+  await ui.makeDraft();
+  ui.element('configPanel').classList.remove('active');
+  ui.element('settingsPanel').classList.add('active');
+  const { flow } = await openDelete(ui, 'calendar-b');
+  assert.match(ui.element('appDialogMessage').textContent, /Personale.*turni.*tipologie.*definitivamente.*saranno conservate/);
+  await ui.actions.children[1].dispatch('click');
+  await flow;
+  assert.equal(await loadCalendarState('calendar-b'), null);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+  assert.equal(ui.element('typeCode').value, 'DRAFT');
+  assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro');
+  assert.equal(localStorage.getItem(lastActiveCalendarKey), ui.localId);
+  assert.equal(ui.catalog.entries.length, 1);
+  const { toggle, remove } = calendarMenu(ui);
+  assert.equal(document.activeElement, toggle);
+  await toggle.dispatch('click');
+  assert.equal(remove.disabled, true);
+  assert.ok(remove.getAttribute('aria-describedby'));
+  await remove.dispatch('click');
+  assert.equal(ui.modal.open, false);
+});
+
+test('Elimina il calendario attivo solo dopo la conferma e il commit, poi apre il sostituto', async t => {
+  const ui = await setupCalendarCreation(t, 'delete-active', { secondary: true });
+  const replacement = await loadCalendarState('calendar-b');
+  await ui.makeDraft();
+  ui.element('configPanel').classList.remove('active');
+  ui.element('settingsPanel').classList.add('active');
+  const cancelled = await openDelete(ui, ui.localId);
+  assert.match(ui.element('appDialogMessage').textContent, /Lavoro.*non salvate andranno perse/);
+  await ui.modal.dispatch('cancel');
+  await cancelled.flow;
+  assert.equal(ui.element('typeCode').value, 'DRAFT');
+  assert.equal(document.activeElement, calendarMenu(ui).toggle);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+
+  const confirmed = await openDelete(ui, ui.localId);
+  await ui.actions.children[1].dispatch('click');
+  await confirmed.flow;
+  assert.equal(await loadCalendarState(ui.localId), null);
+  assert.deepEqual(await loadCalendarState('calendar-b'), replacement);
+  assert.equal(ui.element('typeCode').value, '');
+  assert.equal(ui.catalog.activeId, 'calendar-b');
+  assert.equal(ui.element('activeCalendarName').textContent, 'Personale');
+  assert.equal(ui.element('calendarPanel').classList.contains('active'), true);
+  assert.equal(localStorage.getItem(lastActiveCalendarKey), 'calendar-b');
+  assert.equal(document.activeElement, ui.element('activeCalendarName'));
+});
+
+for (const failure of ['delete', 'revision', 'replacement', 'invalid-snapshot']) {
+  test(`un errore di eliminazione attiva (${failure}) conserva stato, catalogo e bozza`, async t => {
+    const ui = await setupCalendarCreation(t, `delete-failed-${failure}`, { secondary: true });
+    await ui.makeDraft();
+    ui.element('configPanel').classList.remove('active');
+    ui.element('settingsPanel').classList.add('active');
+    const { flow } = await openDelete(ui, ui.localId);
+    if (failure === 'delete') {
+      ui.indexedDB.failNextDelete({ storeName: 'tipologieTurno', key: `calendar:${ui.localId}` });
+    } else if (failure === 'revision') {
+      assert.equal((await saveCalendarState(ui.localId, ui.before, ui.before.revision)).ok, true);
+    } else if (failure === 'replacement') {
+      const database = ui.indexedDB.databasesByName.get('turni-gloria');
+      const originalTransaction = database.transaction.bind(database);
+      database.transaction = (stores, mode) => {
+        if (mode === 'readwrite' && stores.length === 3) {
+          const records = database.stores.get('calendars');
+          const replacement = records.get('calendar-b');
+          records.set('calendar-b', { ...replacement, revision: replacement.revision + 1 });
+        }
+        return originalTransaction(stores, mode);
+      };
+    } else {
+      const database = ui.indexedDB.databasesByName.get('turni-gloria');
+      const replacement = await loadCalendarState('calendar-b');
+      const [date] = Object.keys(replacement.shifts);
+      database.stores.get('turni').set('calendar:calendar-b', { [date]: [null] });
+    }
+    await ui.actions.children[1].dispatch('click');
+    await ui.waitForDialog('Calendario non eliminato');
+    await ui.actions.children[0].dispatch('click');
+    await flow;
+    assert.equal(ui.element('typeCode').value, 'DRAFT');
+    assert.equal(ui.catalog.activeId, ui.localId);
+    assert.equal(ui.catalog.entries.length, 2);
+    assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro');
+    assert.equal(localStorage.getItem(lastActiveCalendarKey), ui.localId);
+    assert.deepEqual((await loadCalendarState(ui.localId)).shifts, ui.before.shifts);
+    assert.equal(document.activeElement, calendarMenu(ui).toggle);
+  });
+}
+
+test('un guasto di reset dopo l’eliminazione attiva mantiene il blocco e chiede un ricaricamento esplicito', async t => {
+  const ui = await setupCalendarCreation(t, 'delete-reset-failure', { secondary: true });
+  t.mock.method(console, 'error', () => {});
+  await ui.element('openSettings').dispatch('click');
+  const { flow } = await openDelete(ui, ui.localId);
+  ui.element('manualDayEntries').replaceChildren = () => { throw new Error('Reset fallito'); };
+  await ui.actions.children[1].dispatch('click');
+  await ui.waitForDialog('Ricarica l’app');
+  assert.match(ui.element('appDialogMessage').textContent, /Il calendario è stato eliminato/);
+  await ui.actions.children[0].dispatch('click');
+  await flow;
+  assert.equal(await loadCalendarState(ui.localId), null);
+  assert.equal(localStorage.getItem(lastActiveCalendarKey), 'calendar-b');
+  assert.equal(document.querySelector('.app').inert, true);
+  assert.equal(ui.button.disabled, true);
+});
+
+test('il menu di rinomina si chiude con Esc e all’esterno, e il prompt annullato restituisce il focus', async t => {
+  const ui = await setupCalendarCreation(t, 'rename-menu');
+  await ui.element('openSettings').dispatch('click');
+  const { toggle, menu, rename } = calendarMenu(ui);
+  assert.equal(toggle.getAttribute('aria-label'), 'Azioni calendario Lavoro');
+  assert.equal(menu.hidden, true);
+  await toggle.dispatch('click');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  rename.focus();
+  await rename.dispatch('keydown', { key: 'Escape' });
+  assert.equal(menu.hidden, true);
+  assert.equal(document.activeElement, toggle);
+  await toggle.dispatch('click');
+  await ui.element('settingsTitle').dispatch('click');
+  assert.equal(menu.hidden, true);
+
+  const prompt = await openRename(ui);
+  assert.equal(prompt.field.value, 'Lavoro');
+  assert.equal(menu.hidden, true);
+  await ui.modal.dispatch('cancel');
+  await prompt.flow;
+  assert.equal(document.activeElement, toggle);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+test('la rinomina attiva aggiorna nome e revisione, conserva la bozza e consente il salvataggio successivo', async t => {
+  const ui = await setupCalendarCreation(t, 'rename-active', { secondary: true });
+  const other = await loadCalendarState('calendar-b');
+  await ui.makeDraft();
+  // Simulate a retained draft while Settings is visible.
+  ui.element('configPanel').classList.remove('active');
+  ui.element('settingsPanel').classList.add('active');
+  const prompt = await openRename(ui);
+  await ui.enterName(prompt, 'Personale');
+  await ui.waitForDialog('Rinomina calendario');
+  const retry = ui.prompt();
+  assert.equal(retry.field.value, 'Personale');
+  assert.match(retry.error.textContent, /con questo nome/);
+  await ui.enterName(retry, 'Lavoro nuovo');
+  await prompt.flow;
+  assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro nuovo');
+  assert.equal(document.activeElement, calendarMenu(ui).toggle);
+  assert.equal(ui.element('typeCode').value, 'DRAFT');
+  const after = await loadCalendarState(ui.localId);
+  assert.equal(after.revision, ui.before.revision + 1);
+  assert.deepEqual(after.shifts, ui.before.shifts);
+  assert.deepEqual(after.shiftTypes, ui.before.shiftTypes);
+  assert.deepEqual(await loadCalendarState('calendar-b'), other);
+
+  const unchanged = await openRename(ui);
+  await ui.enterName(unchanged, ' Lavoro nuovo ');
+  await unchanged.flow;
+  assert.deepEqual(await loadCalendarState(ui.localId), after);
+  assert.equal(document.activeElement, calendarMenu(ui).toggle);
+
+  await ui.element('openCalendar').dispatch('click');
+  await detailAdd(ui.element).dispatch('click');
+  ui.element('startDate').value = '2030-12-01';
+  await ui.element('startManual').dispatch('click');
+  await ui.element('manualChoices').children[0].dispatch('click');
+  const adding = ui.element('addManualEntry').dispatch('click');
+  await ui.waitForDialog('Turno aggiunto');
+  await ui.actions.children[0].dispatch('click');
+  await adding;
+  const saving = ui.element('finishManual').dispatch('click');
+  await ui.waitForDialog('Salvare i turni?');
+  await ui.actions.children[1].dispatch('click');
+  await saving;
+  assert.equal((await loadCalendarState(ui.localId)).revision, after.revision + 1);
+});
+
+test('la rinomina inattiva conserva l’intestazione e gestisce gli errori di scrittura', async t => {
+  const ui = await setupCalendarCreation(t, 'rename-inactive', { secondary: true });
+  await ui.element('openSettings').dispatch('click');
+  const before = await loadCalendarState('calendar-b');
+  const prompt = await openRename(ui, 'calendar-b');
+  assert.equal(prompt.field.value, 'Personale');
+  ui.indexedDB.failNextPut({ storeName: 'calendars', key: 'calendar-b' });
+  await ui.enterName(prompt, 'Nome B');
+  await ui.waitForDialog('Calendario non rinominato');
+  assert.deepEqual(await loadCalendarState('calendar-b'), before);
+  assert.equal(calendarMenu(ui, 'calendar-b').toggle.getAttribute('aria-label'), 'Azioni calendario Personale');
+  await ui.actions.children[0].dispatch('click');
+  await prompt.flow;
+  const retry = await openRename(ui, 'calendar-b');
+  await ui.enterName(retry, 'Nome B');
+  await retry.flow;
+  assert.equal((await loadCalendarState('calendar-b')).calendar.name, 'Nome B');
+  assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro');
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+  assert.equal(document.activeElement, calendarMenu(ui, 'calendar-b').toggle);
+});
+
+test('un conflitto di rinomina adotta la revisione soltanto dopo un riallineamento confermato', async t => {
+  const ui = await setupCalendarCreation(t, 'rename-conflict');
+  await ui.element('openSettings').dispatch('click');
+  const prompt = await openRename(ui);
+  const remote = await saveCalendarState(ui.localId, ui.before, ui.before.revision);
+  await ui.enterName(prompt, 'Nome in conflitto');
+  await ui.waitForDialog('Il calendario è stato aggiornato');
+  await ui.actions.children[0].dispatch('click');
+  await prompt.flow;
+  assert.equal(ui.element('activeCalendarName').textContent, 'Lavoro');
+  assert.equal((await loadCalendarState(ui.localId)).revision, remote.revision);
+  const retry = await openRename(ui);
+  await ui.enterName(retry, 'Nuovo nome');
+  await ui.waitForDialog('Il calendario è stato aggiornato');
+  await ui.actions.children[1].dispatch('click');
+  await ui.waitForDialog('Versione più recente caricata');
+  await ui.actions.children[0].dispatch('click');
+  await retry.flow;
+  assert.equal((await loadCalendarState(ui.localId)).revision, remote.revision);
+  const afterReload = await openRename(ui);
+  await ui.enterName(afterReload, 'Nuovo nome');
+  await afterReload.flow;
+  assert.equal((await loadCalendarState(ui.localId)).revision, remote.revision + 1);
+});
 
 test('annullare il cambio calendario evita il focus su un pulsante Apri indisponibile o dietro un altro dialogo', { timeout: 5000 }, async t => {
   const ui = await setupCalendarCreation(t, 'cancel-switch-focus', { secondary: true });

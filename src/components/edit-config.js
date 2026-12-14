@@ -466,6 +466,10 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
 
     if (!result?.ok) {
       state.shifts = originalShifts;
+      if (result?.status === 'calendar-not-found') {
+        pendingDeletionIds.add(selectedSnapshot.id);
+        return { calendarMissing: true };
+      }
       if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
         pendingDeletionIds.add(selectedSnapshot.id);
         return { recoverConflict: true, selectedSnapshot };
@@ -500,7 +504,9 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return;
     }
-    if (operation.result?.recoverConflict) {
+    if (operation.result?.calendarMissing) {
+      await recoverEditConflict({ operation: 'delete', calendarMissing: true, isCurrent });
+    } else if (operation.result?.recoverConflict) {
       await reconcileDeleteAfterReload(operation.result.selectedSnapshot, isCurrent);
     }
   });
@@ -599,9 +605,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     }
     if (!result?.ok) {
       state.shifts = originalShifts;
-      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
-        return { recoverConflict: true, originalEntry, proposal };
-      }
+      if (result?.status === 'calendar-not-found') return { calendarMissing: true };
+      if (result?.status === 'conflict' || result?.status === 'pending-realignment') return { recoverConflict: true, originalEntry, proposal };
       await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}` });
       return;
     }
@@ -622,7 +627,9 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
       return;
     }
-    if (operation.result?.recoverConflict) {
+    if (operation.result?.calendarMissing) {
+      await recoverEditConflict({ operation: 'edit', calendarMissing: true, isCurrent });
+    } else if (operation.result?.recoverConflict) {
       await reconcileEditAfterReload(operation.result.originalEntry, operation.result.proposal, isCurrent);
     }
   });
@@ -871,7 +878,8 @@ export function createConfigController(state, saveState, operationCoordinator, r
 
     if (!result?.ok) {
       state.shiftTypes = previousTypes;
-      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+      const calendarMissing = result?.status === 'calendar-not-found';
+      if (calendarMissing || result?.status === 'conflict' || result?.status === 'pending-realignment') {
         if (intent && ['archive', 'reactivate', 'delete'].includes(intent.kind)) {
           const describedType = intent.beforeType || getType(intent.typeId);
           pendingTypeIntent = {
@@ -884,7 +892,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
             }
           };
         }
-        return { recoverConflict: true, intent };
+        return { recoverConflict: true, calendarMissing, intent };
       }
       await dialog.error({
         title: errorTitle,
@@ -914,7 +922,12 @@ export function createConfigController(state, saveState, operationCoordinator, r
       renderList();
       let reloaded = false;
       if (typeof recoverConflict === 'function') {
-        reloaded = await recoverConflict({ operation: 'types', intent: coordinated.result.intent?.kind, isCurrent });
+        const context = { operation: 'types', intent: coordinated.result.intent?.kind, isCurrent };
+        if (coordinated.result.calendarMissing) {
+          await recoverConflict({ ...context, calendarMissing: true });
+          return false;
+        }
+        reloaded = await recoverConflict(context);
       } else {
         await dialog.error({
           title: 'Il calendario è stato aggiornato',

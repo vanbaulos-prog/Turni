@@ -1,7 +1,9 @@
-import { createCalendar, createDefaultShiftTypes, createInitialState, listCalendars } from './services/storage.js';
+import { createCalendar, createDefaultShiftTypes, createInitialState, deleteCalendar, listCalendars, renameCalendar } from './services/storage.js';
 import {
   createActiveCalendarSaver,
+  installCalendarSnapshot,
   loadActiveCalendarIntoState,
+  loadValidatedCalendarSnapshot,
   normalizeActiveCalendarShifts,
   reloadActiveCalendarState,
   switchActiveCalendar
@@ -18,6 +20,7 @@ const THEME_KEY = 'gloriaCalendarTheme';
 let calendarInterfaceBlocked = false;
 let requestShiftEditor;
 let editingOrigin;
+let calendarActions;
 
 export async function openShiftFromCalendar(date, shiftId, control) {
   return requestShiftEditor ? requestShiftEditor(date, shiftId, control) : false;
@@ -73,13 +76,13 @@ function blockInconsistentCalendarInterface() {
   status.hidden = false;
 }
 
-async function offerCalendarReload(error) {
+async function offerCalendarReload(error, message = 'Il cambio di calendario è riuscito, ma l’aggiornamento dell’interfaccia non è stato completato.') {
   console.error('Aggiornamento dell’interfaccia del calendario non riuscito:', {
     calendarId: state.activeCalendarId, error
   });
   const shouldReload = await dialog.confirm({
     title: 'Ricarica l’app',
-    message: 'Il cambio di calendario è riuscito, ma l’aggiornamento dell’interfaccia non è stato completato. Le operazioni sono bloccate. Ricarica l’app per riprendere.',
+    message: `${message} Le operazioni sono bloccate. Ricarica l’app per riprendere.`,
     primaryText: 'Ricarica l’app',
     secondaryText: 'Resta qui'
   });
@@ -123,6 +126,7 @@ function initializeTheme() {
 }
 
 function showPanel(panelId) {
+  closeCalendarActions();
   document.querySelectorAll('.panel').forEach(panel => panel.classList.remove('active'));
   document.getElementById(panelId).classList.add('active');
   const destination = { configPanel: 'openConfig', settingsPanel: 'openSettings' }[panelId] ?? 'openCalendar';
@@ -286,10 +290,20 @@ function registerPanelTransitions(panels) {
   };
 }
 
+function closeCalendarActions(restoreFocus = false) {
+  if (!calendarActions) return;
+  const { toggle, menu } = calendarActions;
+  calendarActions = undefined;
+  toggle.setAttribute('aria-expanded', 'false');
+  menu.hidden = true;
+  if (restoreFocus) toggle.focus();
+}
+
 function renderCalendarManagement(calendars) {
   const list = document.getElementById('calendarManagementList');
   if (!list) return;
-  const rows = calendars.map(calendar => {
+  closeCalendarActions();
+  const rows = calendars.map((calendar, index) => {
     const row = document.createElement('div');
     row.className = 'calendar-management-row';
     row.dataset.calendarId = calendar.id;
@@ -309,7 +323,54 @@ function renderCalendarManagement(calendars) {
       button.setAttribute('aria-label', `Apri calendario ${calendar.name}`);
       action.append(button);
     }
-    row.append(name, action);
+    const actions = document.createElement('div');
+    actions.className = 'calendar-actions';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'outline-btn calendar-actions-toggle';
+    toggle.textContent = '⋮';
+    toggle.dataset.calendarMenu = calendar.id;
+    toggle.setAttribute('aria-label', `Azioni calendario ${calendar.name}`);
+    toggle.setAttribute('aria-expanded', 'false');
+    const menu = document.createElement('div');
+    menu.id = `calendar-actions-${index}`;
+    menu.className = 'calendar-actions-menu';
+    menu.hidden = true;
+    toggle.setAttribute('aria-controls', menu.id);
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'outline-btn';
+    rename.textContent = 'Rinomina';
+    rename.dataset.calendarId = calendar.id;
+    rename.dataset.calendarAction = 'rename';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'danger-btn';
+    remove.textContent = 'Elimina';
+    remove.dataset.calendarId = calendar.id;
+    remove.dataset.calendarAction = 'delete';
+    remove.disabled = calendars.length === 1;
+    menu.append(rename, remove);
+    if (remove.disabled) {
+      const help = document.createElement('p');
+      help.id = `calendar-delete-help-${index}`;
+      help.className = 'calendar-actions-help';
+      help.textContent = 'L’ultimo calendario non può essere eliminato.';
+      remove.setAttribute('aria-describedby', help.id);
+      toggle.setAttribute('aria-describedby', help.id);
+      menu.append(help);
+    }
+    toggle.addEventListener('click', () => {
+      if (calendarInterfaceBlocked || coordinator.busy || document.getElementById('appDialog').open) return;
+      const alreadyOpen = calendarActions?.toggle === toggle;
+      closeCalendarActions();
+      if (alreadyOpen) return;
+      calendarActions = { toggle, menu, container: actions };
+      toggle.setAttribute('aria-expanded', 'true');
+      menu.hidden = false;
+    });
+    actions.append(toggle, menu);
+    row.append(name, action, actions);
     return row;
   });
   list.replaceChildren(...rows);
@@ -335,7 +396,10 @@ async function activateCalendar(calendarId, calendars, controllers) {
   } catch (error) {
     return { loadError: error };
   }
+  return finishCalendarActivation(calendars, controllers);
+}
 
+async function finishCalendarActivation(calendars, controllers) {
   try {
     controllers.forEach(controller => controller.resetTransientState());
     editingOrigin = undefined;
@@ -349,6 +413,11 @@ async function activateCalendar(calendarId, calendars, controllers) {
     return { interfaceError: error };
   }
 
+  await rememberActiveCalendar();
+  return { activated: true };
+}
+
+async function rememberActiveCalendar() {
   try {
     const { saveLastActiveCalendarId } = await loadCalendarPreferences();
     const result = saveLastActiveCalendarId(state.activeCalendarId);
@@ -356,7 +425,129 @@ async function activateCalendar(calendarId, calendars, controllers) {
   } catch (error) {
     console.warn('Ultimo calendario attivo non memorizzato:', error);
   }
-  return { activated: true };
+}
+
+async function recoverDeletedCalendar({ operation = 'manual', isCurrent }, calendars, controllers) {
+  if (!isCurrent()) return;
+  const deletedId = state.activeCalendarId;
+  const current = () => isCurrent() && state.activeCalendarId === deletedId;
+  const unsavedMessage = {
+    manual: 'I turni che stavi inserendo non sono stati salvati.',
+    edit: 'La modifica del turno non è stata salvata.',
+    delete: 'La richiesta di eliminazione del turno non è stata applicata.',
+    types: 'La modifica alle tipologie non è stata salvata.'
+  }[operation];
+
+  const recovery = await stateOperationCoordinator.run(async () => {
+    if (!current()) return;
+    const proceed = await dialog.confirm({
+      title: 'Calendario non più disponibile',
+      message: `Questo calendario è stato eliminato da un’altra scheda. ${unsavedMessage}`,
+      primaryText: 'Vai ai calendari', secondaryText: 'Resta qui'
+    });
+    if (!proceed || !current()) return;
+    const discard = await confirmDiscardChanges({ title: 'Scartare le modifiche non salvate?', primaryText: 'Scarta e apri un calendario' });
+    if (!discard || !current()) return;
+
+    let snapshot;
+    let catalog;
+    try {
+      const available = await listCalendars();
+      const candidate = available.find(calendar => calendar.id !== deletedId);
+      if (!candidate) throw new Error('Nessun altro calendario disponibile.');
+      snapshot = await loadValidatedCalendarSnapshot(candidate.id);
+      catalog = await listCalendars();
+      const latest = catalog.find(calendar => calendar.id === candidate.id);
+      if (!latest || latest.revision !== snapshot.revision) {
+        throw new Error('Il calendario da aprire è cambiato o non è più disponibile.');
+      }
+    } catch (error) {
+      return { loadError: error };
+    }
+    if (!current()) return;
+
+    installCalendarSnapshot(state, snapshot);
+    calendars.splice(0, calendars.length, ...catalog);
+    return finishCalendarActivation(calendars, controllers);
+  });
+
+  const result = recovery.result;
+  if (result?.loadError && current()) {
+    await dialog.error({
+      title: 'Calendario non caricato',
+      message: 'Impossibile aprire un altro calendario. Le modifiche non salvate sono ancora disponibili; puoi riprovare.'
+    });
+  } else if (result?.interfaceError) {
+    await offerCalendarReload(result.interfaceError);
+  } else if (result?.activated) {
+    document.getElementById('createCalendarFromSettings').disabled = false;
+    if (!document.getElementById('appDialog').open) document.getElementById('activeCalendarName').focus();
+  }
+}
+
+async function deleteCalendarFromSettings(calendarId, calendars, controllers, list) {
+  const isActive = state.activeCalendarId === calendarId;
+  const operation = await stateOperationCoordinator.run(async () => {
+    const catalog = await listCalendars();
+    const target = catalog.find(calendar => calendar.id === calendarId);
+    if (!target) return { error: new Error('Il calendario non è più disponibile.') };
+    const next = catalog.find(calendar => calendar.id !== calendarId);
+    if (!next) return { error: new Error('L’ultimo calendario non può essere eliminato.') };
+    const revision = isActive ? state.calendarRevision : target.revision;
+    const pending = controllers.some(controller => controller.hasPendingChanges());
+    const draftWarning = pending ? (isActive ? ' Le modifiche non salvate andranno perse.'
+      : ' Le modifiche non salvate al calendario attivo saranno conservate.') : '';
+    const confirmed = await dialog.danger({
+      title: 'Eliminare il calendario?', primaryText: 'Elimina calendario',
+      message: `«${target.name}» e tutti i turni e le tipologie associati verranno eliminati definitivamente.${draftWarning}`
+    });
+    if (!confirmed) return;
+
+    let snapshot;
+    if (isActive) {
+      try {
+        snapshot = await loadValidatedCalendarSnapshot(next.id);
+      } catch (error) {
+        return { error: new Error(`Impossibile caricare il calendario sostitutivo. ${error.message}`) };
+      }
+    }
+    const options = snapshot ? { replacement: { id: snapshot.calendar.id, expectedRevision: snapshot.revision } } : {};
+    const result = await deleteCalendar(calendarId, revision, options);
+    if (!result.ok) return result;
+
+    try {
+      if (snapshot) {
+        installCalendarSnapshot(state, snapshot);
+        const remaining = catalog.filter(calendar => calendar.id !== calendarId)
+          .map(calendar => calendar.id === snapshot.calendar.id ? snapshot.calendar : calendar);
+        calendars.splice(0, calendars.length, ...remaining);
+        const activation = await finishCalendarActivation(calendars, controllers);
+        if (activation.interfaceError) await rememberActiveCalendar();
+        return activation;
+      }
+      calendars.splice(calendars.findIndex(calendar => calendar.id === calendarId), 1);
+      renderCalendarManagement(calendars);
+      return result;
+    } catch (error) {
+      blockInconsistentCalendarInterface();
+      return { interfaceError: error };
+    }
+  });
+
+  const result = operation.result;
+  if (result?.interfaceError) {
+    await offerCalendarReload(result.interfaceError, 'Il calendario è stato eliminato, ma l’aggiornamento dell’interfaccia non è stato completato.');
+    return;
+  }
+  if (result?.error) await dialog.error({ title: 'Calendario non eliminato', message: result.error.message });
+  if (!operation.started || calendarInterfaceBlocked || coordinator.busy || document.getElementById('appDialog').open) return;
+  if (result?.activated) {
+    document.getElementById('activeCalendarName').focus();
+  } else if (activePanelId() === 'settingsPanel') {
+    const buttons = [...list.querySelectorAll('[data-calendar-menu]')];
+    const target = buttons.find(button => button.dataset.calendarMenu === (result?.ok ? state.activeCalendarId : calendarId));
+    (target ?? document.getElementById('createCalendarFromSettings')).focus();
+  }
 }
 
 async function changeActiveCalendar(calendarId, button, calendars, controllers) {
@@ -399,25 +590,59 @@ async function changeActiveCalendar(calendarId, button, calendars, controllers) 
   }
 }
 
-async function promptCalendarName(feedback) {
-  if (!feedback) return dialog.prompt();
+function promptCalendarName(feedback, options) {
+  return dialog.prompt({ ...options, initialValue: feedback?.name ?? options?.initialValue, errorMessage: feedback?.message });
+}
 
-  // The prompt owns the form. Restore the attempted name when the queued prompt receives focus.
-  const modal = document.getElementById('appDialog');
-  function restoreName(event) {
-    const field = event.target;
-    if (field.id !== 'appDialogPromptInput') return;
-    modal.removeEventListener('focusin', restoreName);
-    field.value = feedback.name;
-    field.setAttribute('aria-invalid', 'true');
-    document.getElementById('appDialogPromptError').textContent = feedback.message;
+function updateRenamedCalendar(calendar, calendars) {
+  Object.assign(calendars.find(record => record.id === calendar.id), calendar);
+  if (state.activeCalendarId === calendar.id) {
+    state.activeCalendarName = calendar.name;
+    state.calendarRevision = calendar.revision;
+    document.getElementById('activeCalendarName').textContent = calendar.name;
   }
+  renderCalendarManagement(calendars);
+}
 
-  modal.addEventListener('focusin', restoreName);
-  try {
-    return await dialog.prompt();
-  } finally {
-    modal.removeEventListener('focusin', restoreName);
+async function renameCalendarFromSettings(calendarId, calendars, list) {
+  const isActive = state.activeCalendarId === calendarId;
+  const transaction = await stateOperationCoordinator.run(async () => {
+    const catalogEntry = (await listCalendars()).find(calendar => calendar.id === calendarId);
+    if (!catalogEntry) return { error: new Error('Il calendario non è più disponibile.') };
+    const revision = isActive ? state.calendarRevision : catalogEntry.revision;
+    const options = { title: 'Rinomina calendario', primaryText: 'Salva nome', initialValue: catalogEntry.name };
+    let feedback;
+    while (true) {
+      const name = await promptCalendarName(feedback, options);
+      if (name === null) return;
+      if (isActive && state.calendarConflict?.calendarId === calendarId) return { conflict: true };
+      const result = await renameCalendar(calendarId, name, revision);
+      const code = result.error?.code;
+      if (code === 'duplicate-calendar-name' || code === 'invalid-calendar-name') {
+        feedback = { name, message: result.error.message };
+        continue;
+      }
+      if (isActive && result.conflict) state.calendarConflict = { calendarId, expectedRevision: revision };
+      if (result.ok) updateRenamedCalendar(result.calendar, calendars);
+      return result;
+    }
+  });
+
+  const result = transaction.result;
+  if (result?.conflict && isActive) {
+    await recoverActiveCalendarConflict({
+      operation: 'rename',
+      isCurrent: () => !calendarInterfaceBlocked && state.activeCalendarId === calendarId && activePanelId() === 'settingsPanel',
+      onReload: snapshot => updateRenamedCalendar(snapshot.calendar, calendars)
+    });
+  } else if (result?.conflict || result?.error) {
+    await dialog.error({
+      title: 'Calendario non rinominato',
+      message: result.conflict ? 'Il calendario è stato aggiornato da un’altra sessione. Riapri Rinomina per riprovare.' : result.error.message
+    });
+  }
+  if (!calendarInterfaceBlocked && activePanelId() === 'settingsPanel' && !document.getElementById('appDialog').open) {
+    [...list.querySelectorAll('[data-calendar-menu]')].find(button => button.dataset.calendarMenu === calendarId)?.focus();
   }
 }
 
@@ -499,9 +724,15 @@ async function loadCalendarCatalog() {
 
 }
 
-async function recoverActiveCalendarConflict({ operation = 'manual', isCurrent }) {
+async function recoverActiveCalendarConflict({ operation = 'manual', isCurrent, onReload, onMissing }) {
   if (calendarInterfaceBlocked || !isCurrent()) return false;
-  const context = operation === 'edit'
+  const context = operation === 'rename'
+    ? {
+      message: 'Il calendario è stato aggiornato da un’altra sessione. Il nome non è stato modificato. Vuoi caricare la versione più recente?',
+      success: 'Il calendario è aggiornato. Riapri Rinomina se vuoi cambiare il nome.',
+      failure: 'Il nome precedente resta visibile. Puoi riprovare.'
+    }
+    : operation === 'edit'
     ? {
       message: 'Il calendario è stato modificato da un\'altra sessione. La modifica del turno non è stata salvata, ma i valori proposti restano nel pannello. Carica la versione più recente per confrontarli e decidere come continuare.',
       success: 'La versione aggiornata è stata caricata. La modifica proposta non è stata applicata: controlla il turno e salva di nuovo soltanto se lo desideri.',
@@ -536,10 +767,12 @@ async function recoverActiveCalendarConflict({ operation = 'manual', isCurrent }
   try {
     reloadOperation = await stateOperationCoordinator.run(async () => {
       if (!isCurrent()) return false;
-      await reloadActiveCalendarState(state);
+      const snapshot = await reloadActiveCalendarState(state);
+      onReload?.(snapshot);
       return true;
     });
   } catch (error) {
+    if (error?.code === 'calendar-not-found' && onMissing) return onMissing();
     await dialog.error({
       title: 'Calendario non ricaricato',
       message: `${context.failure} ${error?.message || String(error)}`
@@ -691,11 +924,18 @@ async function initializeApp() {
     console.warn('Diagnostica delle tipologie non completata:', error);
   }
 
+  const recoverCalendar = context => {
+    const onMissing = async () => {
+      await recoverDeletedCalendar(context, calendars, controllers);
+      return false;
+    };
+    return context.calendarMissing ? onMissing() : recoverActiveCalendarConflict({ ...context, onMissing });
+  };
   const manualController = createManualController(
     state,
     saveActiveCalendarState,
     stateOperationCoordinator,
-    recoverActiveCalendarConflict
+    recoverCalendar
   );
   const editController = createEditController(
     state,
@@ -707,16 +947,17 @@ async function initializeApp() {
       editingOrigin = undefined;
     },
     stateOperationCoordinator,
-    recoverActiveCalendarConflict
+    recoverCalendar
   );
   const configController = createConfigController(
     state,
     saveActiveCalendarState,
     stateOperationCoordinator,
-    recoverActiveCalendarConflict
+    recoverCalendar
   );
   document.getElementById('activeCalendarName').textContent = state.activeCalendarName;
-  const calendars = await loadCalendarCatalog();
+  const calendars = await loadCalendarCatalog() ?? [];
+  const controllers = [manualController, editController, configController];
   const app = document.querySelector('.app');
   for (const eventName of ['click', 'change', 'keydown', 'input']) {
     app.addEventListener(eventName, guardCalendarInterface, true);
@@ -737,19 +978,35 @@ async function initializeApp() {
   });
   initializeNavigation();
   initializeDayDetail();
-  if (calendars) {
-    const controllers = [manualController, editController, configController];
+  {
     const calendarManagementList = document.getElementById('calendarManagementList');
     const createFromSettings = document.getElementById('createCalendarFromSettings');
+    document.addEventListener('click', event => {
+      if (calendarActions && !calendarActions.container.contains(event.target)) closeCalendarActions();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !calendarActions || document.getElementById('appDialog').open) return;
+      event.preventDefault();
+      closeCalendarActions(true);
+    });
     calendarManagementList.addEventListener('click', async event => {
       const button = event.target.closest('button[data-calendar-id]');
       if (!button || !calendarManagementList.contains(button) || calendarInterfaceBlocked) return;
       const calendarId = button.dataset.calendarId;
       if (!calendars.some(calendar => calendar.id === calendarId)) return;
+      const action = button.dataset.calendarAction;
       try {
-        await changeActiveCalendar(calendarId, button, calendars, controllers);
+        if (action) {
+          if (coordinator.busy || button.disabled || calendarActions?.menu !== button.parentElement) return;
+          closeCalendarActions(true);
+          if (action === 'delete') await deleteCalendarFromSettings(calendarId, calendars, controllers, calendarManagementList);
+          else if (action === 'rename') await renameCalendarFromSettings(calendarId, calendars, calendarManagementList);
+        } else {
+          await changeActiveCalendar(calendarId, button, calendars, controllers);
+        }
       } catch (error) {
-        console.error('Apertura calendario dalle impostazioni non completata:', error);
+        if (action) await dialog.error({ title: action === 'delete' ? 'Calendario non eliminato' : 'Calendario non rinominato', message: error.message });
+        else console.error('Apertura calendario dalle impostazioni non completata:', error);
       }
     });
     createFromSettings.addEventListener('click', async () => {
@@ -759,7 +1016,7 @@ async function initializeApp() {
         console.error('Creazione calendario dalle impostazioni non completata:', error);
       }
     });
-    createFromSettings.disabled = false;
+    createFromSettings.disabled = calendars.length === 0;
   }
 
   document.getElementById('prev').addEventListener('click', () => changeMonth(state, -1));

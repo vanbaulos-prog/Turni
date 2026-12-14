@@ -67,6 +67,17 @@ class FakeObjectStore {
     }, request);
     return request;
   }
+
+  delete(key) {
+    const request = new FakeRequest();
+    this.transaction.enqueue(() => {
+      const failure = this.transaction.database.indexedDB.takeDeleteFailure(this.name, key);
+      if (failure) throw failure;
+      this.transaction.pendingWrites.push({ storeName: this.name, key, deleted: true });
+      request.onsuccess?.({ target: request });
+    }, request);
+    return request;
+  }
 }
 
 class FakeTransaction {
@@ -128,7 +139,9 @@ class FakeTransaction {
   commit() {
     if (this.mode === 'readwrite') {
       for (const write of this.pendingWrites) {
-        this.database.stores.get(write.storeName).set(write.key, clone(write.value));
+        const store = this.database.stores.get(write.storeName);
+        if (write.deleted) store.delete(write.key);
+        else store.set(write.key, clone(write.value));
       }
     }
     this.oncomplete?.({ target: this });
@@ -190,12 +203,22 @@ export class FakeIndexedDB {
     this.databasesByName = new Map();
     this.nextCompletionGate = null;
     this.putFailures = [];
+    this.deleteFailures = [];
     this.abortAfterPuts = [];
     this.lastAbort = null;
   }
 
   failNextPut({ storeName, key, error = new Error('Errore put simulato.') }) {
     this.putFailures.push({ storeName, key, error });
+  }
+
+  failNextDelete({ storeName, key, error = new Error('Errore delete simulato.') }) {
+    this.deleteFailures.push({ storeName, key, error });
+  }
+
+  takeDeleteFailure(storeName, key) {
+    const index = this.deleteFailures.findIndex(failure => failure.storeName === storeName && failure.key === key);
+    return index < 0 ? null : this.deleteFailures.splice(index, 1)[0].error;
   }
 
   abortAfterPut({ storeName, key }) {
