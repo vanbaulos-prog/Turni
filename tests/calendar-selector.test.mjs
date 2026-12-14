@@ -1220,6 +1220,7 @@ test('il dettaglio mobile si apre solo con una selezione e restituisce il focus 
   mobile.matches = true;
   const { element, localId, before, select } = await setupCalendarCreation(t, 'mobile-day-sheet', { mobile, secondary: true });
   const sheet = element('dayDetailSheet');
+  sheet.getBoundingClientRect = () => ({ left: 0, right: 320, top: 400, bottom: 700 });
   const detail = element('dayDetail');
   const [date] = Object.keys(before.shifts);
   const today = calendarDayButtons(element('calendar')).find(day => day.dataset.calendarDate === date);
@@ -1231,7 +1232,20 @@ test('il dettaglio mobile si apre solo con una selezione e restituisce il focus 
   await today.dispatch('click');
   assert.equal(sheet.open, true);
   assert.equal(document.activeElement, detail.querySelector('[data-close-day-detail]'));
+  assert.equal(document.activeElement.getAttribute('aria-label'), 'Chiudi dettaglio');
   await detail.querySelector('[data-close-day-detail]').dispatch('click');
+  assert.equal(sheet.open, false);
+  assert.equal(document.activeElement, today);
+  await today.dispatch('click');
+  const inside = { clientX: 160, clientY: 450 };
+  const outside = { clientX: 160, clientY: 300 };
+  await sheet.dispatch('pointerdown', inside);
+  await sheet.dispatch('click', inside);
+  assert.equal(sheet.open, true);
+  await sheet.dispatch('click', outside);
+  assert.equal(sheet.open, true);
+  await sheet.dispatch('pointerdown', outside);
+  await sheet.dispatch('click', outside);
   assert.equal(sheet.open, false);
   assert.equal(document.activeElement, today);
   await today.dispatch('click');

@@ -14,6 +14,7 @@ export function initializeDayDetail() {
   const appDialog = document.getElementById('appDialog');
   const mobile = window.matchMedia('(width < 600px)');
   let opener;
+  let pressedBackdrop = false;
 
   function focusDay() {
     if (appDialog.open || app.inert || !panel.classList.contains('active')) return;
@@ -42,8 +43,17 @@ export function initializeDayDetail() {
     event.preventDefault();
     close(true);
   });
+  function isBackdrop(event) {
+    if (event.target !== sheet) return false;
+    const { left, right, top, bottom } = sheet.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  }
+
+  sheet.addEventListener('pointerdown', event => { pressedBackdrop = isBackdrop(event); });
   sheet.addEventListener('click', event => {
-    if (event.target.dataset?.closeDayDetail !== undefined) close(true);
+    const dismiss = event.target.dataset?.closeDayDetail !== undefined || (pressedBackdrop && isBackdrop(event));
+    pressedBackdrop = false;
+    if (dismiss) close(true);
   });
   mobile.addEventListener('change', arrangeDetail);
   arrangeDetail();
@@ -53,6 +63,7 @@ export function initializeDayDetail() {
       if (!mobile.matches || sheet.open || appDialog.open || app.inert || app.getAttribute('aria-busy') === 'true'
         || !panel.classList.contains('active')) return;
       opener = button;
+      pressedBackdrop = false;
       sheet.showModal();
       detail.querySelector('[data-close-day-detail]').focus();
     },
@@ -230,7 +241,7 @@ export function updateDayDetail(state) {
   const entries = getShiftEntries(state, date);
   const title = `<div class="day-detail-heading">
       <h2 id="dayDetailTitle"><time datetime="${escapeHtml(date)}">${formatDate(date)}</time></h2>
-      <button type="button" class="outline-btn day-detail-close" data-close-day-detail>Chiudi</button>
+      <button type="button" class="outline-btn day-detail-close" data-close-day-detail aria-label="Chiudi dettaglio">×</button>
     </div>`;
   const add = `<button type="button" class="primary-btn day-detail-add" data-day-action="add" data-date="${escapeHtml(date)}">Aggiungi turno</button>`;
 

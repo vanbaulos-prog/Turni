@@ -176,7 +176,14 @@
 }
 
 .day-detail-sheet .day-detail-heading h2 { margin: 0; }
-.day-detail-sheet .day-detail-close { display: inline-flex; }
+.day-detail-sheet .day-detail-close {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--control-size);
+  padding: 0;
+  font-size: 1.5rem;
+  line-height: 1;
+}
 .day-detail-sheet .day-detail-content { overflow: auto; overscroll-behavior: contain; padding: var(--space-3); }
 
 .actions {
