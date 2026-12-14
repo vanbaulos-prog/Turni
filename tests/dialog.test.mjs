@@ -44,7 +44,7 @@ async function setup(t) {
 
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const elements = new Map();
-  for (const [markup, tag, id] of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="(appDialog\w*|newCalendarButton)"[^>]*>/g)) {
+  for (const [markup, tag, id] of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="(appDialog\w*|createCalendarFromSettings)"[^>]*>/g)) {
     const element = new Element(tag);
     element.disabled = /\sdisabled\b/.test(markup);
     elements.set(id, element);
@@ -52,7 +52,7 @@ async function setup(t) {
   const modal = elements.get('appDialog');
   const title = elements.get('appDialogTitle');
   const actions = elements.get('appDialogActions');
-  const opener = elements.get('newCalendarButton');
+  const opener = elements.get('createCalendarFromSettings');
   const openerInitiallyDisabled = opener.disabled;
   opener.disabled = false;
   const body = new Element('body');

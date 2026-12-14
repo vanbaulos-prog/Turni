@@ -45,12 +45,7 @@
     <div class="app-content">
     <header class="app-header">
       <h1>Turni</h1>
-      <div class="calendar-selector">
-        <label for="calendarSelect">Calendario attivo</label>
-        <select id="calendarSelect" disabled></select>
-      </div>
-      <button class="outline-btn new-calendar-btn" id="newCalendarButton" type="button"
-        aria-haspopup="dialog" disabled><span aria-hidden="true">+</span> Nuovo calendario</button>
+      <p id="activeCalendarName" tabindex="-1"></p>
     </header>
 
     <p class="operation-status" id="stateOperationStatus" role="status" aria-live="polite" hidden>Operazione in corso. Le modifiche sono temporaneamente disattivate.</p>
