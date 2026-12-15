@@ -96,6 +96,54 @@ function createCalendarId() {
   return 'calendar-' + Date.now().toString(36) + '-' + calendarIdSequence++ + '-' + Math.random().toString(36).slice(2);
 }
 
+function createCalendarOriginId() {
+  const crypto = globalThis.crypto;
+  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  if (typeof crypto?.getRandomValues !== 'function') {
+    throw new Error('Generazione sicura dell’identificativo di origine non disponibile.');
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function validateCalendarOriginId(originId) {
+  if (typeof originId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(originId)) {
+    throw new Error('Identificativo di origine del calendario non valido.');
+  }
+}
+
+export async function ensureCalendarOriginId(calendarId) {
+  validateCalendarId(calendarId);
+  return withDatabase(database => runCalendarTransaction(
+    database, [CALENDARS_STORE], 'readwrite',
+    (transaction, setResult, fail) => {
+      const store = transaction.objectStore(CALENDARS_STORE);
+      const request = store.get(calendarId);
+      request.onerror = () => fail(request.error || new Error('Lettura del calendario non riuscita.'), false);
+      request.onsuccess = () => {
+        try {
+          const calendar = request.result;
+          if (!calendar) throw Object.assign(new Error('Calendario non disponibile.'), { code: 'calendar-not-found' });
+          if (Object.hasOwn(calendar, 'originId')) {
+            validateCalendarOriginId(calendar.originId);
+            setResult(calendar.originId);
+            return;
+          }
+          const originId = createCalendarOriginId();
+          validateCalendarOriginId(originId);
+          store.put({ ...calendar, originId }, calendarId);
+          setResult(originId);
+        } catch (error) {
+          fail(error);
+        }
+      };
+    }
+  ));
+}
+
 function validateCalendarId(calendarId) {
   if (typeof calendarId !== 'string' || !calendarId.trim()) {
     throw new Error('L’identificativo del calendario deve essere una stringa non vuota.');
@@ -216,7 +264,9 @@ export async function createCalendar({ id, name, shifts = {}, shiftTypes = [] } 
     validateCalendarSnapshot(shifts, shiftTypes);
 
     const now = new Date().toISOString();
-    const calendar = { id: calendarId, name: calendarName, createdAt: now, updatedAt: now, revision: 0 };
+    const originId = createCalendarOriginId();
+    validateCalendarOriginId(originId);
+    const calendar = { id: calendarId, name: calendarName, originId, createdAt: now, updatedAt: now, revision: 0 };
     const shiftsSnapshot = { ...shifts };
     const typesSnapshot = copyTypeRecords(shiftTypes);
     database = await openDatabase();
@@ -369,9 +419,7 @@ export async function deleteCalendar(id, expectedRevision, options = {}) {
 }
 
 /** Loads one calendar only; absent calendars return null without a legacy fallback. */
-export async function loadCalendarState(calendarId) {
-  validateCalendarId(calendarId);
-
+async function readCalendarState(calendarId) {
   return withDatabase(database => runCalendarTransaction(
     database,
     [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE],
@@ -404,6 +452,19 @@ export async function loadCalendarState(calendarId) {
       };
     }
   ));
+}
+
+export async function loadCalendarState(calendarId) {
+  validateCalendarId(calendarId);
+  let snapshot = await readCalendarState(calendarId);
+  if (!snapshot) return null;
+  if (!Object.hasOwn(snapshot.calendar, 'originId')) {
+    await ensureCalendarOriginId(calendarId);
+    snapshot = await readCalendarState(calendarId);
+    if (!snapshot) return null;
+  }
+  validateCalendarOriginId(snapshot.calendar.originId);
+  return snapshot;
 }
 
 /** Loads an existing local calendar or creates the initial empty default calendar. */

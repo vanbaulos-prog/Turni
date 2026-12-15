@@ -65,6 +65,91 @@ class UnavailableLocalStorage extends FakeLocalStorage {
   }
 }
 
+test('i calendari nuovi hanno origini distinte e le conservano dopo rinomina e salvataggi', async () => {
+  await withStorage(fixture(), async ({ createCalendar, renameCalendar, loadCalendarState, saveCalendarState, initializeLocalCalendar }) => {
+    const initial = await initializeLocalCalendar();
+    const created = await createCalendar({ id: 'other', name: 'Altro' });
+    assert.equal(initial.ok, true);
+    assert.match(initial.calendar.originId, /^[0-9a-f-]{36}$/i);
+    assert.notEqual(created.calendar.originId, initial.calendar.originId);
+    const origin = created.calendar.originId;
+    const renamed = await renameCalendar('other', 'Rinominato', 0);
+    assert.equal(renamed.calendar.originId, origin);
+    const snapshot = await loadCalendarState('other');
+    const shifts = { '2026-12-01': [shift('entry', 'M2')] };
+    const shiftTypes = [type('M2', 'M2')];
+    assert.equal((await saveCalendarState('other', { shifts, shiftTypes }, snapshot.revision)).ok, true);
+    const loaded = await loadCalendarState('other');
+    assert.equal(loaded.calendar.originId, origin);
+    assert.deepEqual(loaded.shifts, shifts);
+    assert.deepEqual(loaded.shiftTypes, shiftTypes);
+  });
+});
+
+test('inizializzazione origine esistente è idempotente e non cambia revisione o altri metadati', async () => {
+  const f = fixture();
+  const calendar = { id: 'old', name: 'Esistente', revision: 7, updatedAt: '2026-01-01' };
+  f.indexedDB.seed(DATABASE_NAME, {
+    [CALENDARS_STORE]: { old: calendar },
+    [SHIFTS_STORE]: { 'calendar:old': {} },
+    [SHIFT_TYPES_STORE]: { 'calendar:old': [] }
+  }, 2);
+  await withStorage(f, async ({ ensureCalendarOriginId, loadCalendarState }) => {
+    const id = await ensureCalendarOriginId('old');
+    assert.equal(await ensureCalendarOriginId('old'), id);
+    assert.deepEqual((await loadCalendarState('old')).calendar, { ...calendar, originId: id });
+  });
+});
+
+test('origine invalida, generazione non disponibile ed errore di scrittura non modificano i record', async () => {
+  const f = fixture();
+  const invalid = { id: 'bad', name: 'Non valido', revision: 2, originId: 'errato' };
+  const old = { id: 'old', name: 'Esistente', revision: 3 };
+  f.indexedDB.seed(DATABASE_NAME, {
+    [CALENDARS_STORE]: { bad: invalid, old },
+    [SHIFTS_STORE]: { 'calendar:bad': {}, 'calendar:old': {} },
+    [SHIFT_TYPES_STORE]: { 'calendar:bad': [], 'calendar:old': [] }
+  }, 2);
+  await withStorage(f, async ({ ensureCalendarOriginId, loadCalendarState, createCalendar }) => {
+    await assert.rejects(loadCalendarState('bad'), /origine.*non valido/i);
+    assert.deepEqual(f.indexedDB.read(DATABASE_NAME, CALENDARS_STORE, 'bad'), invalid);
+    const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    try {
+      setGlobal('crypto', {});
+      await assert.rejects(ensureCalendarOriginId('old'), /sicura/);
+      assert.equal((await createCalendar({ id: 'new', name: 'Nuovo' })).ok, false);
+    } finally {
+      restoreGlobal('crypto', cryptoDescriptor);
+    }
+    f.indexedDB.failNextPut({ storeName: CALENDARS_STORE, key: 'old' });
+    await assert.rejects(ensureCalendarOriginId('old'));
+    assert.deepEqual(f.indexedDB.read(DATABASE_NAME, CALENDARS_STORE, 'old'), old);
+    assert.equal(f.indexedDB.read(DATABASE_NAME, CALENDARS_STORE, 'new'), undefined);
+  });
+});
+
+test('il fallback crittografico genera un UUID v4 e un abort annulla l’assegnazione', async () => {
+  const f = fixture();
+  const old = { id: 'old', name: 'Esistente', revision: 3 };
+  f.indexedDB.seed(DATABASE_NAME, {
+    [CALENDARS_STORE]: { old },
+    [SHIFTS_STORE]: { 'calendar:old': {} },
+    [SHIFT_TYPES_STORE]: { 'calendar:old': [] }
+  }, 2);
+  await withStorage(f, async ({ ensureCalendarOriginId }) => {
+    const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    try {
+      setGlobal('crypto', { getRandomValues(bytes) { bytes.fill(42); return bytes; } });
+      f.indexedDB.abortAfterPut({ storeName: CALENDARS_STORE, key: 'old' });
+      await assert.rejects(ensureCalendarOriginId('old'));
+      assert.deepEqual(f.indexedDB.read(DATABASE_NAME, CALENDARS_STORE, 'old'), old);
+      assert.equal(await ensureCalendarOriginId('old'), '2a2a2a2a-2a2a-4a2a-aa2a-2a2a2a2a2a2a');
+    } finally {
+      restoreGlobal('crypto', cryptoDescriptor);
+    }
+  });
+});
+
 test('renameCalendar aggiorna solo i metadati e conserva un nome invariato senza scrivere', async () => {
   const testFixture = fixture();
   const shifts = { '2026-06-01': [shift('shift-id', 'M2')] };
@@ -335,7 +420,7 @@ test('createCalendar valida il nome normalizzato e conserva i valori predefiniti
 
 test('i nomi duplicati vengono rifiutati senza riscrivere il calendario preesistente', async () => {
   const testFixture = fixture();
-  const calendar = { id: 'existing', name: '  Reparto A  ', revision: 4 };
+  const calendar = { id: 'existing', name: '  Reparto A  ', originId: '01234567-89ab-4cde-8f01-23456789abcd', revision: 4 };
   testFixture.indexedDB.seed(DATABASE_NAME, {
     [CALENDARS_STORE]: { existing: calendar },
     [SHIFTS_STORE]: { 'calendar:existing': { '2026-06-01': [shift('original', 'M2')] } },

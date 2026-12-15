@@ -27,6 +27,32 @@
     <div class="dialog-actions" id="appDialogActions"></div>
   </dialog>
 
+  <dialog class="app-dialog share-dialog" id="shareDialog" aria-labelledby="shareTitle">
+    <h2 id="shareTitle">Condividi turni</h2>
+    <p>Prepara un file da importare in un'app calendario compatibile. Gli orari saranno interpretati nell'ora locale del destinatario.</p>
+    <p id="shareDraftNotice" hidden>Le modifiche non salvate non saranno incluse nel file.</p>
+    <div class="field"><label for="shareCalendar">Calendario</label><select id="shareCalendar"></select></div>
+    <div class="field"><label for="sharePeriod">Periodo</label>
+      <select id="sharePeriod">
+        <option value="current">Mese corrente</option>
+        <option value="next">Mese successivo</option>
+        <option value="custom">Intervallo personalizzato</option>
+      </select>
+    </div>
+    <div id="shareDates" hidden>
+      <div class="field"><label for="shareStart">Data iniziale</label><input id="shareStart" type="date"></div>
+      <div class="field"><label for="shareEnd">Data finale</label><input id="shareEnd" type="date"></div>
+      <p>Le date iniziale e finale sono incluse.</p>
+    </div>
+    <p id="shareStatus" role="status" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button id="sharePrepare" class="primary-btn" type="button">Prepara file</button>
+      <button id="shareNative" class="primary-btn" type="button" hidden>Condividi file</button>
+      <button id="shareDownload" class="outline-btn" type="button" hidden>Scarica file ICS</button>
+      <button id="shareClose" class="secondary-btn" type="button">Chiudi</button>
+    </div>
+  </dialog>
+
   <main class="app">
     <nav id="mainNavigation" class="main-navigation" aria-label="Navigazione principale">
       <button id="toggleNavigation" class="outline-btn" type="button" aria-controls="mainNavigation" aria-expanded="false" aria-label="Espandi navigazione" disabled>
@@ -52,6 +78,7 @@
 
     <section id="calendarPanel" class="panel active" aria-label="Calendario turni">
       <div class="card">
+        <div class="calendar-toolbar">
         <fieldset class="theme-picker calendar-view-picker">
           <legend>Vista calendario</legend>
           <div class="theme-options">
@@ -60,6 +87,21 @@
             <label><input id="calendarViewList" type="radio" name="calendarView" value="list"><span>Elenco</span></label>
           </div>
         </fieldset>
+        <div id="calendarActionsSlot" class="calendar-toolbar-actions">
+          <button id="calendarActionsToggle" class="outline-btn calendar-toolbar-toggle" type="button" aria-label="Azioni calendario" aria-controls="calendarActionsContent" aria-expanded="false" disabled>⋮</button>
+          <div id="calendarActionsContent" class="calendar-toolbar-menu" hidden>
+            <div class="calendar-toolbar-menu-heading">
+              <h2>Azioni calendario</h2>
+              <button id="calendarActionsClose" class="outline-btn" type="button" aria-label="Chiudi azioni calendario">×</button>
+            </div>
+            <button id="openShare" class="outline-btn share-open" type="button" aria-haspopup="dialog" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="2"/><circle cx="6" cy="12" r="2"/><circle cx="18" cy="19" r="2"/><path d="M8 11l8-5M8 13l8 5"/></svg>
+              Condividi turni
+            </button>
+          </div>
+        </div>
+        <dialog id="calendarActionsSheet" class="calendar-toolbar-sheet" aria-label="Azioni calendario"></dialog>
+        </div>
         <div class="month-header">
           <button class="nav-btn" id="prev" type="button" aria-label="Mese precedente">‹</button>
           <div class="month-title" id="monthTitle"></div>

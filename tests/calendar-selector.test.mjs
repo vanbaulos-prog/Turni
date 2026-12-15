@@ -1759,6 +1759,40 @@ test('il selettore delle viste offre mese, settimana ed elenco', () => {
   assert.match(html, /name="calendarView" value="list"><span>Elenco/);
 });
 
+for (const mobileMode of [false, true]) {
+  test(`azioni calendario aprono la condivisione senza sovrapposizioni (${mobileMode ? 'mobile' : 'desktop'})`, async t => {
+    const mobile = new EventTarget();
+    mobile.matches = mobileMode;
+    const ui = await setupCalendarCreation(t, `toolbar-${mobileMode}`, { mobile });
+    const toggle = ui.element('calendarActionsToggle');
+    toggle.parent = ui.element('calendarActionsSlot');
+    const content = ui.element('calendarActionsContent');
+    const sheet = ui.element('calendarActionsSheet');
+    const share = ui.element('shareDialog');
+    const snapshot = await loadCalendarState(ui.localId);
+    await toggle.dispatch('click');
+    assert.equal(toggle.attributes.get('aria-expanded'), 'true');
+    assert.equal(content.hidden, false);
+    assert.equal(sheet.open, mobileMode);
+    assert.equal(document.activeElement, ui.element('openShare'));
+    if (mobileMode) await ui.element('calendarActionsClose').dispatch('click');
+    else await toggle.dispatch('click');
+    assert.equal(toggle.attributes.get('aria-expanded'), 'false');
+    assert.equal(content.hidden, true);
+    assert.equal(document.activeElement, toggle);
+    await toggle.dispatch('click');
+    await ui.element('openShare').dispatch('click');
+    assert.equal(content.hidden, true);
+    assert.equal(sheet.open, false);
+    assert.equal(share.open, true);
+    assert.equal(toggle.attributes.get('aria-expanded'), 'false');
+    await ui.element('shareClose').dispatch('click');
+    assert.equal(share.open, false);
+    assert.equal(document.activeElement, toggle);
+    assert.deepEqual(await loadCalendarState(ui.localId), snapshot);
+  });
+}
+
 test('la settimana va da lunedì a domenica anche attraverso mesi, anni e giorni bisestili', async () => {
   const { weekDates } = await import('../src/components/calendar.js');
   assert.deepEqual(weekDates('2026-12-15'), [

@@ -22,6 +22,15 @@
   background: var(--scrim);
 }
 
+.share-dialog h2 { margin: 0; font-size: 1.25rem; }
+.share-dialog p { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.share-dialog .field { margin-block: var(--space-3); }
+.share-dialog .field label { display: block; margin-bottom: var(--space-1); }
+.share-dialog select, .share-dialog input { width: 100%; }
+.share-dialog #shareStatus:empty { display: none; }
+.share-open { display: inline-flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.share-open svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+
 .dialog-heading {
   display: flex;
   align-items: center;

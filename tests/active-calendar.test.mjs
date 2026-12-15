@@ -63,7 +63,7 @@ function reloadFixture({
   const indexedDB = new FakeIndexedDB();
   indexedDB.seed(DATABASE_NAME, {
     [CALENDARS_STORE]: {
-      [id]: { id: metadataId, name, createdAt: '2026-01-01', updatedAt: '2026-01-01', revision }
+      [id]: { id: metadataId, name, originId: '01234567-89ab-4cde-8f01-23456789abcd', createdAt: '2026-01-01', updatedAt: '2026-01-01', revision }
     },
     [SHIFTS_STORE]: { ['calendar:' + id]: shifts },
     [SHIFT_TYPES_STORE]: { ['calendar:' + id]: shiftTypes }

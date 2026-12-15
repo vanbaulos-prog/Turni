@@ -14,6 +14,7 @@ import { dialog } from './components/dialog.js';
 import { renderCalendarView, changeMonth, initializeDayDetail, closeDayDetail } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
+import { initializeShare } from './components/share.js';
 
 const state = { ...createInitialState(), calendarView: 'month' };
 const THEME_KEY = 'gloriaCalendarTheme';
@@ -36,7 +37,7 @@ function setStateOperationBusy(busy) {
     const controls = document.querySelectorAll(
       '#dayDetail button, #mainNavigation button, #manualPanel button, #manualPanel input, #editPanel button, #editPanel input, #configPanel button, #configPanel input, #settingsPanel input, #settingsPanel button'
     );
-    const viewControls = ['calendarViewMonth', 'calendarViewWeek', 'calendarViewList'].map(id => document.getElementById(id));
+    const viewControls = ['calendarViewMonth', 'calendarViewWeek', 'calendarViewList', 'calendarActionsToggle'].map(id => document.getElementById(id));
     setStateOperationBusy.disabledControls = [...new Set([...controls, ...viewControls])]
       .map(control => [control, control.disabled]);
     setStateOperationBusy.disabledControls.forEach(([control]) => { control.disabled = true; });
@@ -170,6 +171,72 @@ function showCalendar() {
 
 function activePanelId() {
   return [...document.querySelectorAll('.panel')].find(panel => panel.classList.contains('active'))?.id;
+}
+
+function initializeCalendarToolbarActions() {
+  const toggle = document.getElementById('calendarActionsToggle');
+  const slot = document.getElementById('calendarActionsSlot');
+  const content = document.getElementById('calendarActionsContent');
+  const sheet = document.getElementById('calendarActionsSheet');
+  const share = document.getElementById('openShare');
+  const mobile = window.matchMedia('(width < 600px)');
+  let opened = false;
+  let pressedBackdrop = false;
+
+  function close(restoreFocus = false) {
+    if (!opened) return;
+    opened = false;
+    toggle.setAttribute('aria-expanded', 'false');
+    content.hidden = true;
+    if (sheet.open) sheet.close();
+    if (restoreFocus && toggle.isConnected && !toggle.disabled && toggle.getClientRects().length) toggle.focus();
+  }
+
+  function arrange() {
+    const shouldRestore = opened;
+    close();
+    (mobile.matches ? sheet : slot).appendChild(content);
+    if (mobile.matches) toggle.setAttribute('aria-haspopup', 'dialog');
+    else toggle.removeAttribute('aria-haspopup');
+    if (shouldRestore && toggle.isConnected && !toggle.disabled && toggle.getClientRects().length) toggle.focus();
+  }
+
+  toggle.addEventListener('click', () => {
+    if (calendarInterfaceBlocked || coordinator.busy || document.getElementById('appDialog').open) return;
+    if (opened) return close(true);
+    opened = true;
+    content.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    if (mobile.matches) sheet.showModal();
+    share.focus();
+  });
+  document.getElementById('calendarActionsClose').addEventListener('click', () => close(true));
+  share.addEventListener('click', () => close(true));
+  sheet.addEventListener('cancel', event => { event.preventDefault(); close(true); });
+  sheet.addEventListener('close', () => { if (opened) close(true); });
+  function isBackdrop(event) {
+    if (event.target !== sheet) return false;
+    const rect = sheet.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom;
+  }
+  sheet.addEventListener('pointerdown', event => { pressedBackdrop = isBackdrop(event); });
+  sheet.addEventListener('click', event => {
+    const dismiss = pressedBackdrop && isBackdrop(event);
+    pressedBackdrop = false;
+    if (dismiss) close(true);
+  });
+  document.addEventListener('click', event => {
+    if (opened && !mobile.matches && !slot.contains(event.target)) close(content.contains(document.activeElement));
+  });
+  document.addEventListener('keydown', event => {
+    if (opened && !mobile.matches && event.key === 'Escape') {
+      event.preventDefault();
+      close(true);
+    }
+  });
+  mobile.addEventListener('change', arrange);
+  arrange();
+  toggle.disabled = false;
 }
 
 function focusCalendarOrigin({ date, action, shiftId } = {}) {
@@ -969,6 +1036,8 @@ async function initializeApp() {
   document.getElementById('activeCalendarName').textContent = state.activeCalendarName;
   const calendars = await loadCalendarCatalog() ?? [];
   const controllers = [manualController, editController, configController];
+  initializeCalendarToolbarActions();
+  initializeShare(state, controllers, coordinator);
   const app = document.querySelector('.app');
   for (const eventName of ['click', 'change', 'keydown', 'input']) {
     app.addEventListener(eventName, guardCalendarInterface, true);
