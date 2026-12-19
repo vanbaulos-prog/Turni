@@ -173,6 +173,90 @@ function validateUniqueCalendarName(records, calendarName, excludedId) {
   }
 }
 
+/** Proposes a unique name using the same NFC/collator rules as calendar creation. */
+export function suggestImportedCalendarName(name, reserved) {
+  const clean = validateCalendarName(name);
+  const matches = candidate => reserved.some(other => typeof other === 'string'
+    && calendarNameCollator.compare(candidate.normalize('NFC'), other.trim().normalize('NFC')) === 0);
+  if (!matches(clean)) return clean;
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? ' (importato)' : ` (importato ${number})`;
+    const prefix = [...clean].slice(0, 60 - [...suffix].length).join('').trimEnd();
+    const candidate = prefix + suffix;
+    if (!matches(candidate)) return candidate;
+  }
+}
+
+/** Imports validated snapshots in one transaction. IDs are always fresh UUIDs. */
+export async function importCalendarSnapshots(validated) {
+  return withDatabase(database => runCalendarTransaction(
+    database, [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE], 'readwrite',
+    (transaction, setResult, fail) => {
+      const store = transaction.objectStore(CALENDARS_STORE);
+      const request = store.getAll();
+      request.onerror = () => fail(request.error || new Error('Lettura del catalogo non riuscita.'), false);
+      request.onsuccess = () => {
+        try {
+          if (!Array.isArray(request.result)) throw new Error('Catalogo non valido.');
+          const names = request.result.map(item => item?.name).filter(name => typeof name === 'string');
+          const ids = new Set(request.result.map(item => item?.id));
+          const origins = new Set(request.result.map(item => typeof item?.originId === 'string' ? item.originId.toLowerCase() : null));
+          const result = [];
+          setResult(result);
+          const uniqueOrigin = () => {
+            for (let n = 0; n < 32; n++) {
+              const candidate = createCalendarOriginId();
+              validateCalendarOriginId(candidate);
+              if (!origins.has(candidate.toLowerCase())) return candidate;
+            }
+            throw new Error('Generazione identificativo univoco non riuscita.');
+          };
+          const writeNext = index => {
+            try {
+              if (index === validated.length) return;
+              const source = validated[index];
+              const calendar = source.calendar;
+              const name = suggestImportedCalendarName(calendar.name, names);
+              const originChanged = origins.has(calendar.originId.toLowerCase());
+              const originId = originChanged ? uniqueOrigin() : calendar.originId;
+              const findId = attempts => {
+                try {
+                  if (attempts >= 32) throw new Error('Generazione identificativo univoco non riuscita.');
+                  const id = 'import-' + createCalendarOriginId();
+                  if (ids.has(id)) { findId(attempts + 1); return; }
+                  const key = calendarDataKey(id);
+                  const checks = [store.get(id), transaction.objectStore(SHIFTS_STORE).get(key), transaction.objectStore(SHIFT_TYPES_STORE).get(key)];
+                  let remaining = checks.length, occupied = false;
+                  for (const check of checks) {
+                    check.onerror = () => fail(check.error || new Error('Verifica identificativi non riuscita.'), false);
+                    check.onsuccess = () => {
+                      occupied ||= check.result !== undefined;
+                      if (--remaining !== 0) return;
+                      try {
+                        if (occupied) { findId(attempts + 1); return; }
+                        const now = new Date().toISOString();
+                        const metadata = { id, originId, name, createdAt: calendar.createdAt ?? now, updatedAt: calendar.updatedAt ?? now, revision: 0 };
+                        store.put(metadata, id);
+                        transaction.objectStore(SHIFTS_STORE).put(calendar.shifts, key);
+                        transaction.objectStore(SHIFT_TYPES_STORE).put(calendar.shiftTypes, key);
+                        ids.add(id); names.push(name); origins.add(originId.toLowerCase());
+                        result.push({ id, name, originalName: calendar.name, originId, originChanged, nameChanged: name !== calendar.name });
+                        writeNext(index + 1);
+                      } catch (error) { fail(error); }
+                    };
+                  }
+                } catch (error) { fail(error); }
+              };
+              findId(0);
+            } catch (error) { fail(error); }
+          };
+          writeNext(0);
+        } catch (error) { fail(error); }
+      };
+    }
+  ));
+}
+
 function validateCalendarSnapshot(shifts, shiftTypes) {
   const shiftsPrototype = shifts !== null && typeof shifts === 'object'
     ? Object.getPrototypeOf(shifts)
@@ -465,6 +549,44 @@ export async function loadCalendarState(calendarId) {
   }
   validateCalendarOriginId(snapshot.calendar.originId);
   return snapshot;
+}
+
+/** Reads the catalog and all associated data in one IndexedDB transaction. */
+export async function readAllCalendarSnapshots() {
+  return withDatabase(database => runCalendarTransaction(
+    database, [CALENDARS_STORE, SHIFTS_STORE, SHIFT_TYPES_STORE], 'readonly',
+    (transaction, setResult, fail) => {
+      const request = transaction.objectStore(CALENDARS_STORE).getAll();
+      request.onerror = () => fail(request.error || new Error('Lettura del catalogo non riuscita.'), false);
+      request.onsuccess = () => {
+        try {
+          if (!Array.isArray(request.result)) throw new Error('Catalogo calendari non valido.');
+          const snapshots = [];
+          const ids = new Set();
+          setResult(snapshots);
+          for (const calendar of request.result) {
+            if (!calendar || typeof calendar !== 'object') throw new Error('Metadati calendario non validi.');
+            const id = validateCalendarId(calendar.id);
+            if (ids.has(id)) throw new Error('Identificativo calendario duplicato.');
+            ids.add(id);
+            validateCalendarOriginId(calendar.originId);
+            if (typeof calendar.name !== 'string' || !calendar.name.trim()) throw new Error('Nome calendario non valido.');
+            const snapshot = { calendar };
+            snapshots.push(snapshot);
+            for (const [field, store] of [['shifts', SHIFTS_STORE], ['shiftTypes', SHIFT_TYPES_STORE]]) {
+              const entry = transaction.objectStore(store).get(calendarDataKey(id));
+              entry.onerror = () => fail(entry.error || new Error('Lettura dei dati del calendario non riuscita.'), false);
+              entry.onsuccess = () => { snapshot[field] = entry.result; };
+            }
+          }
+        } catch (error) { fail(error); }
+      };
+    },
+    snapshots => {
+      for (const snapshot of snapshots) validateCalendarSnapshot(snapshot.shifts, snapshot.shiftTypes);
+      return snapshots;
+    }
+  ));
 }
 
 /** Loads an existing local calendar or creates the initial empty default calendar. */

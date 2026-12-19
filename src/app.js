@@ -15,6 +15,8 @@ import { renderCalendarView, changeMonth, initializeDayDetail, closeDayDetail } 
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
 import { initializeShare } from './components/share.js';
+import { initializeBackup } from './components/backup.js';
+import { initializeRestoreBackup } from './components/restore-backup.js';
 
 const state = { ...createInitialState(), calendarView: 'month' };
 const THEME_KEY = 'gloriaCalendarTheme';
@@ -22,6 +24,8 @@ let calendarInterfaceBlocked = false;
 let requestShiftEditor;
 let editingOrigin;
 let calendarActions;
+let backupUi;
+let restoreUi;
 
 export async function openShiftFromCalendar(date, shiftId, control) {
   return requestShiftEditor ? requestShiftEditor(date, shiftId, control) : false;
@@ -50,6 +54,7 @@ function setStateOperationBusy(busy) {
     });
   }
   setStateOperationBusy.disabledControls = null;
+  if (!calendarInterfaceBlocked) backupUi?.sync();
 }
 
 const coordinator = createOperationCoordinator(setStateOperationBusy);
@@ -129,6 +134,8 @@ function initializeTheme() {
 }
 
 function showPanel(panelId) {
+  if (panelId !== 'settingsPanel') backupUi?.leave();
+  if (panelId !== 'settingsPanel') restoreUi?.leave();
   closeCalendarActions();
   document.querySelectorAll('.panel').forEach(panel => panel.classList.remove('active'));
   document.getElementById(panelId).classList.add('active');
@@ -1038,6 +1045,15 @@ async function initializeApp() {
   const controllers = [manualController, editController, configController];
   initializeCalendarToolbarActions();
   initializeShare(state, controllers, coordinator);
+  backupUi = initializeBackup({ get busy() { return coordinator.busy || calendarInterfaceBlocked; } });
+  restoreUi = initializeRestoreBackup({
+    coordinator, dialog, blocked: () => calendarInterfaceBlocked,
+    refreshCatalog: async () => {
+      const entries = await listCalendars();
+      calendars.splice(0, calendars.length, ...entries);
+      renderCalendarManagement(calendars);
+    }
+  });
   const app = document.querySelector('.app');
   for (const eventName of ['click', 'change', 'keydown', 'input']) {
     app.addEventListener(eventName, guardCalendarInterface, true);

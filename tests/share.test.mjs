@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { FakeIndexedDB } from './fake-indexeddb.mjs';
 import { createCalendar, deleteCalendar, loadCalendarState, saveCalendarState } from '../src/services/storage.js';
 import { initializeShare } from '../src/components/share.js';
+import { generateIcs } from '../src/services/ics.js';
 
 class Element {
   constructor() {
@@ -50,7 +51,8 @@ async function setup(t, navigatorValue = {}) {
   set('indexedDB', new FakeIndexedDB());
   set('navigator', navigatorValue);
   const revoked = [];
-  set('URL', { createObjectURL: () => 'blob:test', revokeObjectURL: value => revoked.push(value) });
+  const blobs = [];
+  set('URL', { createObjectURL: blob => { blobs.push(blob); return 'blob:test'; }, revokeObjectURL: value => revoked.push(value) });
   const first = await createCalendar({ id: 'a', name: 'Lavoro', shifts: {
     '2026-12-01': [{ id: 'shift', typeId: 'missing', kind: 'all-day' }]
   } });
@@ -60,7 +62,7 @@ async function setup(t, navigatorValue = {}) {
   const controller = { hasPendingChanges: () => true };
   initializeShare(state, [controller], { busy: false });
   await element('openShare').dispatch('click');
-  return { element, state, links, revoked };
+  return { element, state, links, revoked, blobs };
 }
 
 test('preparazione del file, avviso e download conservano calendario e bozza', async t => {
@@ -77,11 +79,19 @@ test('preparazione del file, avviso e download conservano calendario e bozza', a
   e('shareEnd').value = '2026-12-31';
   await e('sharePrepare').dispatch('click');
   assert.match(e('shareStatus').textContent, /descrizione generica/);
-  assert.equal(e('shareNative').hidden, true);
   assert.equal(e('shareDownload').hidden, false);
+  assert.equal(ui.links.length, 0);
+  assert.equal(ui.blobs.length, 0);
   await e('shareDownload').dispatch('click');
   assert.equal(ui.links[0].download, 'turni.ics');
   assert.equal(ui.links[0].clicked, true);
+  assert.equal(ui.blobs[0].type, 'text/calendar');
+  const content = await ui.blobs[0].text();
+  const stamp = content.match(/DTSTAMP:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/);
+  assert.ok(stamp);
+  const generatedAt = new Date(Date.UTC(...[Number(stamp[1]), Number(stamp[2]) - 1, ...stamp.slice(3).map(Number)]));
+  assert.equal(content, (await generateIcs(before, '2026-12-01', '2026-12-31', { generatedAt })).content);
+  assert.match(e('shareStatus').textContent, /Calendario scaricato/);
   assert.deepEqual(ui.revoked, ['blob:test']);
   assert.deepEqual(await loadCalendarState('a'), before);
   assert.equal(ui.state.activeCalendarId, 'a');
@@ -109,29 +119,6 @@ test('selezione e intervallo invalidano il file e rifiutano periodi errati', asy
   assert.match(e('shareStatus').textContent, /Intervallo.*non valido/i);
   assert.equal(e('shareDownload').hidden, true);
   assert.equal(ui.state.activeCalendarId, 'a');
-});
-
-test('condivisione nativa, annullamento ed errore mantengono disponibile il download', async t => {
-  const calls = [];
-  let outcome = Promise.resolve();
-  const ui = await setup(t, {
-    canShare: ({ files }) => files[0].type === 'text/calendar',
-    share: data => { calls.push(data); return outcome; }
-  });
-  const e = ui.element;
-  await e('sharePrepare').dispatch('click');
-  assert.equal(e('shareNative').hidden, false);
-  await e('shareNative').dispatch('click');
-  assert.equal(calls[0].files[0].name, 'turni.ics');
-  outcome = Promise.reject(Object.assign(new Error('annullato'), { name: 'AbortError' }));
-  await e('shareNative').dispatch('click');
-  await Promise.resolve();
-  assert.doesNotMatch(e('shareStatus').textContent, /non riuscita/);
-  outcome = Promise.reject(new Error('errore'));
-  await e('shareNative').dispatch('click');
-  await Promise.resolve();
-  assert.match(e('shareStatus').textContent, /Condivisione non riuscita/);
-  assert.equal(e('shareDownload').hidden, false);
 });
 
 test('calendario eliminato e turni invalidi impediscono la preparazione', async t => {
@@ -168,7 +155,6 @@ test('chiudere durante la lettura impedisce che il file obsoleto venga mostrato'
   await preparing;
   assert.equal(e('shareDialog').open, false);
   assert.equal(e('shareDownload').hidden, true);
-  assert.equal(e('shareNative').hidden, true);
   assert.equal(ui.state.activeCalendarId, 'a');
 });
 
@@ -185,4 +171,53 @@ test('una modifica concorrente durante la preparazione impedisce di usare lo sna
   await preparing;
   assert.match(e('shareStatus').textContent, /cambiato durante la preparazione/);
   assert.equal(e('shareDownload').hidden, true);
+});
+
+test('prepara un calendario inattivo privo di origine senza modificare revisione, dati o bozza', async t => {
+  const ui = await setup(t);
+  const e = ui.element;
+  const before = await loadCalendarState('b');
+  const records = indexedDB.databasesByName.get('turni-gloria').stores.get('calendars');
+  const legacy = { ...records.get('b') };
+  delete legacy.originId;
+  records.set('b', legacy);
+  await e('shareClose').dispatch('click');
+  await e('openShare').dispatch('click');
+  e('shareCalendar').value = 'b';
+  await e('shareCalendar').dispatch('change');
+  await e('sharePrepare').dispatch('click');
+  assert.equal(e('shareDownload').hidden, false);
+  const after = await loadCalendarState('b');
+  assert.match(after.calendar.originId, /^[0-9a-f-]{36}$/i);
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.calendar.updatedAt, before.calendar.updatedAt);
+  assert.deepEqual(after.shifts, before.shifts);
+  assert.deepEqual(after.shiftTypes, before.shiftTypes);
+  assert.equal(ui.state.activeCalendarId, 'a');
+  assert.equal(e('shareDraftNotice').hidden, false);
+  await e('sharePrepare').dispatch('click');
+  assert.equal((await loadCalendarState('b')).calendar.originId, after.calendar.originId);
+});
+
+test('origine invalida o errore di scrittura impediscono la preparazione senza modifiche parziali', async t => {
+  const ui = await setup(t);
+  const e = ui.element;
+  const records = indexedDB.databasesByName.get('turni-gloria').stores.get('calendars');
+  const invalid = { ...records.get('b'), originId: 'invalido' };
+  records.set('b', invalid);
+  e('shareCalendar').value = 'b';
+  await e('sharePrepare').dispatch('click');
+  assert.match(e('shareStatus').textContent, /Impossibile preparare/);
+  assert.equal(e('shareDownload').hidden, true);
+  assert.deepEqual(records.get('b'), invalid);
+  const legacy = { ...invalid };
+  delete legacy.originId;
+  records.set('b', legacy);
+  indexedDB.failNextPut({ storeName: 'calendars', key: 'b' });
+  await e('sharePrepare').dispatch('click');
+  assert.match(e('shareStatus').textContent, /Impossibile preparare/);
+  assert.equal(e('shareDownload').hidden, true);
+  assert.deepEqual(records.get('b'), legacy);
+  assert.equal(ui.state.activeCalendarId, 'a');
+  assert.equal(e('shareDraftNotice').hidden, false);
 });

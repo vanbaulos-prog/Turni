@@ -289,3 +289,7 @@
 .theme-options input:checked + span::before { content: '✓' / ''; }
 .theme-options input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: -3px; }
 .theme-options input:disabled + span { opacity: .6; cursor: default; }
+#restoreCalendars,
+#restoreResultNames {
+  overflow-wrap: anywhere;
+}

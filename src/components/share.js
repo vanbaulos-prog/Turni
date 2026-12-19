@@ -11,7 +11,6 @@ export function initializeShare(state, controllers, coordinator) {
   const end = element('shareEnd');
   const status = element('shareStatus');
   const prepare = element('sharePrepare');
-  const share = element('shareNative');
   const download = element('shareDownload');
   let catalog = [];
   let file = null;
@@ -21,7 +20,6 @@ export function initializeShare(state, controllers, coordinator) {
   function invalidate() {
     generation++;
     file = null;
-    share.hidden = true;
     download.hidden = true;
     status.textContent = '';
   }
@@ -92,9 +90,6 @@ export function initializeShare(state, controllers, coordinator) {
     try {
       const metadata = catalog.find(item => item.id === calendarId);
       if (!metadata) throw new Error('Il calendario selezionato non è disponibile.');
-      if (!Object.hasOwn(metadata, 'originId')) {
-        throw new Error('Apri prima il calendario selezionato, poi riprova a preparare il file.');
-      }
       const snapshot = await loadCalendarState(calendarId);
       if (!snapshot) throw new Error('Il calendario selezionato non è più disponibile.');
       const result = await generateIcs(snapshot, from, to);
@@ -103,11 +98,8 @@ export function initializeShare(state, controllers, coordinator) {
         throw new Error('Il calendario è cambiato durante la preparazione. Prepara nuovamente il file.');
       }
       if (request !== generation || !modal.open || coordinator.busy) return;
-      file = new File([result.content], 'turni.ics', { type: 'text/calendar' });
+      file = new Blob([result.content], { type: 'text/calendar' });
       download.hidden = false;
-      let supported = false;
-      try { supported = typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }) === true; } catch {}
-      share.hidden = !supported;
       status.textContent = result.warnings.length
         ? 'Il file contiene i turni salvati al momento della preparazione. Alcune tipologie non sono disponibili: gli eventi useranno una descrizione generica.'
         : 'Il file è pronto e contiene i turni salvati al momento della preparazione.';
@@ -121,21 +113,6 @@ export function initializeShare(state, controllers, coordinator) {
     }
   });
 
-  share.addEventListener('click', () => {
-    if (!file || !modal.open || coordinator.busy) return;
-    const request = generation;
-    try {
-      navigator.share({ files: [file] }).catch(error => {
-        if (error?.name !== 'AbortError' && modal.open && request === generation) {
-          status.textContent = 'Condivisione non riuscita. Puoi scaricare il file.';
-        }
-      });
-    } catch (error) {
-      if (error?.name !== 'AbortError' && modal.open && request === generation) {
-        status.textContent = 'Condivisione non riuscita. Puoi scaricare il file.';
-      }
-    }
-  });
   download.addEventListener('click', () => {
     if (!file || !modal.open || coordinator.busy) return;
     try {
@@ -143,8 +120,9 @@ export function initializeShare(state, controllers, coordinator) {
       try {
         const link = document.createElement('a');
         link.href = url;
-        link.download = file.name;
+        link.download = 'turni.ics';
         link.click();
+        status.textContent = "Calendario scaricato. Per condividerlo, apri il file nell'app File o Download del dispositivo.";
       } finally {
         URL.revokeObjectURL(url);
       }

@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { initializeRestoreBackup } from '../src/components/restore-backup.js';
+import { createOperationCoordinator } from '../src/services/operation-coordinator.js';
+import { FakeIndexedDB } from './fake-indexeddb.mjs';
+import { createCalendar, loadCalendarState, listCalendars } from '../src/services/storage.js';
+import { exportBackup } from '../src/services/backup.js';
+import { previewBackupImport } from '../src/services/backup-preview.js';
+import { importBackup } from '../src/services/backup-import.js';
+
+function setup(t, overrides = {}) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => previous ? Object.defineProperty(globalThis, 'document', previous) : delete globalThis.document);
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      id, hidden: false, disabled: false, isConnected: true, value: '', textContent: '', files: [], children: [], listeners: {},
+      classList: { contains: () => true }, addEventListener(type, fn) { this.listeners[type] = fn; },
+      dispatch(type) { return this.listeners[type]?.({ target: this }); },
+      replaceChildren() { this.children = []; }, appendChild(child) { this.children.push(child); },
+      getClientRects() { return [{}]; }, focus() { document.activeElement = this; }, click() {}, scrollIntoView() {}
+    });
+    return elements.get(id);
+  };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { getElementById: element, createElement: () => ({ textContent: '' }), activeElement: null } });
+  const coordinator = createOperationCoordinator();
+  let count = 0, refreshed = 0;
+  const preview = { exportedAt: '2026-12-15T10:00:00.000Z', calendarCount: 1, typeCount: 1, shiftCount: 2,
+    calendars: [{ originalName: 'Lavoro', proposedName: 'Lavoro', nameConflict: false, originIdConflict: false, warnings: [] }] };
+  const options = { coordinator, blocked: () => false, dialog: { confirm: async () => true },
+    preview: async () => preview,
+    importData: async () => { count++; return { calendarCount: 1, typeCount: 1, shiftCount: 2, calendars: [{ name: 'Lavoro (importato)' }] }; },
+    refreshCatalog: async () => { refreshed++; }, ...overrides };
+  const ui = initializeRestoreBackup(options);
+  return { element, ui, counts: () => ({ count, refreshed }) };
+}
+async function select(ui, contents = '{}') {
+  ui.element('restoreFile').files = [{ size: contents.length, text: async () => contents }];
+  await ui.element('restoreFile').dispatch('change');
+}
+
+test('anteprima non scrive, conferma importa una volta e mostra i nomi effettivi', async t => {
+  const ui = setup(t);
+  await select(ui);
+  assert.equal(ui.element('restorePreview').hidden, false);
+  assert.equal(ui.counts().count, 0);
+  const first = ui.element('restoreImport').dispatch('click');
+  const second = ui.element('restoreImport').dispatch('click');
+  await Promise.all([first, second]);
+  assert.deepEqual(ui.counts(), { count: 1, refreshed: 1 });
+  assert.equal(ui.element('restoreResult').hidden, false);
+  assert.match(ui.element('restoreResultText').textContent, /cambiati rispetto all’anteprima/);
+  assert.equal(ui.element('restoreResultNames').children[0].textContent, 'Lavoro (importato)');
+  assert.equal(document.activeElement, ui.element('restoreGoCalendars'));
+});
+
+test('annullamento conserva anteprima, errore consente nuovo tentativo', async t => {
+  let confirmed = false;
+  const ui = setup(t, { dialog: { confirm: async () => confirmed }, importData: async () => { throw new Error('test'); } });
+  await select(ui);
+  await ui.element('restoreImport').dispatch('click');
+  assert.equal(ui.element('restorePreview').hidden, false);
+  confirmed = true;
+  await ui.element('restoreImport').dispatch('click');
+  assert.equal(ui.element('restorePreview').hidden, false);
+  assert.match(ui.element('restoreStatus').textContent, /Nessun calendario/);
+  await ui.element('restoreCancel').dispatch('click');
+  assert.equal(ui.element('restorePreview').hidden, true);
+  assert.equal(document.activeElement, ui.element('restoreBackup'));
+});
+
+test('anteprima obsoleta non attiva importazioni', async t => {
+  let resolve;
+  const ui = setup(t, { preview: () => new Promise(r => { resolve = r; }) });
+  const pending = select(ui);
+  await Promise.resolve();
+  ui.ui.leave();
+  resolve({ calendars: [], exportedAt: '2026-12-15T10:00:00.000Z' });
+  await pending;
+  assert.equal(ui.element('restorePreview').hidden, true);
+  assert.equal(ui.counts().count, 0);
+});
+
+test('backup non valido mostra errore e permette una nuova selezione', async t => {
+  let valid = false;
+  const ui = setup(t, { preview: async () => {
+    if (!valid) throw new Error('File JSON non valido.');
+    return { exportedAt: '2026-12-15T10:00:00.000Z', calendarCount: 0, typeCount: 0, shiftCount: 0, calendars: [] };
+  } });
+  await select(ui);
+  assert.match(ui.element('restoreStatus').textContent, /non valido/);
+  assert.equal(ui.counts().count, 0);
+  valid = true;
+  await select(ui);
+  assert.equal(ui.element('restorePreview').hidden, false);
+});
+
+test('servizi reali: anteprima senza scritture, ripristino additivo e catalogo aggiornato', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  const db = new FakeIndexedDB();
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, writable: true, value: db });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'indexedDB', previous) : delete globalThis.indexedDB);
+  await createCalendar({ id: 'active', name: 'Lavoro', shifts: { '2026-12-01': [{ id: 't', kind: 'all-day', typeId: 'old' }] } });
+  const before = await loadCalendarState('active');
+  const backup = await exportBackup();
+  let catalog;
+  const ui = setup(t, { preview: previewBackupImport, importData: importBackup, refreshCatalog: async () => { catalog = await listCalendars(); } });
+  const stores = structuredClone(db.databasesByName.get('turni-gloria').stores);
+  await select(ui, backup);
+  assert.deepEqual(db.databasesByName.get('turni-gloria').stores, stores);
+  await ui.element('restoreImport').dispatch('click');
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(await loadCalendarState('active'), before);
+  assert.equal(ui.element('restoreResult').hidden, false);
+});
