@@ -1,0 +1,476 @@
+# TURNI — Design System e visione progettuale
+
+## 1. Autorità, ambito e stato
+
+Questo documento, formalizzato nella Fase 9.9.2, è la fonte progettuale condivisa per le implementazioni presenti e future. Le regole si applicano ai nuovi interventi; le difformità esistenti si affrontano incrementalmente nel perimetro approvato. Non è richiesta una migrazione generale preventiva.
+
+**Decisione vincolante della Fase 9.9.4a:** TURNI adotta il Material Motion System come standard normativo per tutta l'applicazione. È obbligatorio consultare anche [motion-specification.md](motion-specification.md): per movimento, gesture, coreografie e parametri prevale sulle precedenti scelte locali riportate qui. La regola si applica retroattivamente; la correzione del codice richiede comunque un incarico autorizzato. Il presente documento mantiene i contratti visivi, architetturali e accessibili; la specifica motion centralizza fonti, pin e ricette evitando duplicazioni.
+
+La Fase 9.9.1 è approvata tecnicamente. La direzione qui descritta aggiorna la lettura progettuale dell'audit: l'espressività e la qualità dell'esperienza sono obiettivi del prodotto e non vanno escluse in base alla sua categoria utilitaria.
+
+### Come leggere la specifica
+
+| Etichetta | Significato |
+| --- | --- |
+| **Obbligatorio** | Vincolo da rispettare durante gli interventi autorizzati. |
+| **Raccomandazione** | Soluzione preferita; una scelta diversa richiede motivazione nel relativo intervento. |
+| **Direzione approvata** | Comportamento ammesso e incluso nella visione futura, da progettare per il caso concreto. Non equivale a funzionalità già disponibile o autorizzazione a implementarla. |
+| **Implementato** | Comportamento rilevato nel codice locale alla formalizzazione. Non implica pubblicazione o verifica su ogni dispositivo. |
+| **Da approvare** | Scelta puntuale o specifica ancora aperta, da presentare prima dell'implementazione interessata. |
+
+**Obbligatorio:** mantenere distinte queste categorie anche nei resoconti e nelle modifiche future. Un comportamento pianificato non deve essere presentato come esistente.
+
+## 2. Visione del prodotto
+
+TURNI deve essere moderna, professionale, fluida, dinamica, intuitiva, riconoscibile e piacevole da usare. La rapidità nelle operazioni ripetitive e una qualità d'interazione vicina alle moderne app mobili native sono obiettivi simultanei.
+
+**Obbligatorio:** mantenere l'architettura HTML, CSS e JavaScript vanilla e l'evoluzione incrementale. Separare presentazione e regole applicative, riutilizzare prima di duplicare, evitare riscritture generali. Nessuna nuova dipendenza senza motivazione concreta e approvazione nel relativo incarico.
+
+Riferimenti progettuali:
+
+- [Google Material Design 3](https://m3.material.io/).
+- [Material Motion e Material 3 Expressive](https://m3.material.io/styles/motion), dove appropriato.
+- [UX in Motion Manifesto di Issara Willenskomer](https://medium.com/ux-in-motion/creating-usability-with-motion-the-ux-in-motion-manifesto-a87a4584ddc).
+- Mobile-first, continuità spaziale, manipolazione diretta e progressive enhancement.
+
+**Obbligatorio:** adottare fedelmente pattern, coreografie e parametri ufficiali Material, adattandoli alla piattaforma Web soltanto dove necessario e documentato. Non definire un sistema motion alternativo né scegliere empiricamente numeri già disponibili. UX in Motion resta complementare. Non mescolare implementazioni/generazioni differenti; in assenza di riferimenti ufficiali adeguati, una proposta personalizzata richiede motivazione e approvazione. La scelta del componente pertinente preserva i requisiti funzionali e accessibili di TURNI.
+
+## 3. Base implementata e confini
+
+La base locale comprende:
+
+- token e temi in `styles/base.css`; regole specifiche in `styles/calendar.css`, `styles/panels.css` e `styles/dialog.css`;
+- navigazione adattiva e selezione delle sezioni in `src/app.js` e `index.html`;
+- calendario mese/settimana/elenco e dettaglio in `src/components/calendar.js`;
+- inserimento in `src/components/manual.js`; modifica e tipologie in `src/components/edit-config.js`;
+- dialoghi centralizzati in `src/components/dialog.js`;
+- esportazione ICS, backup e ripristino nei componenti dedicati;
+- coordinamento delle operazioni in `src/services/operation-coordinator.js`.
+
+**Fase 9.9.4 approvata dall'utente dopo verifiche manuali positive:** i due effetti esistenti sono migrati in `styles/motion.css`. La barra mantiene 200 ms e usa Standard; l'ingresso dei dialoghi `.app-dialog` mantiene 160 ms, 8 px e scala 0,98 e usa Emphasized Decelerate. Entrambi sono limitati a `prefers-reduced-motion: no-preference`. Dettagli, fonti e contratto nella sezione 6.
+
+Esiste una fondazione CSS centralizzata del Motion System. La transizione 9.9.5 non approvata è stata corretta nella **9.9.5a, ora chiusa**: l'utente ha approvato la resa visiva e la validazione tecnica conclusiva ha superato 447 test. Fonte, parametri, stacking, adattamenti e limiti delle prove sono in [motion-specification.md, §8](motion-specification.md#8-correzione-della-fase-995). Draggable Bottom Sheet, Semantic Zoom, Container Transform e reflow animato non sono funzionalità implementate. Non è presente un FAB. I pannelli inferiori esistono come superfici dialogo, senza un sistema di trascinamento. Le verifiche manuali residue della Fase 9.9.3 restano aperte.
+
+Il layout dell'editor mobile della Fase 9.8.2c è approvato dopo verifica dell'utente su smartphone. **Obbligatorio:** preservarne data visibile, comandi raggiungibili, contenuto centrale scorrevole e protezione della bozza.
+
+**Fase 9.9.6** approvata visivamente, con controlli reali residui e chiusura complessiva sospesa (§8.5). Transizioni fra viste, capsula, tipografia (§8.6) e Shared Axis X temporale (§8.7) hanno esito visivo positivo confermato dall'utente. Restano aperte le prove reali specifiche non confermate, comprese accessibilità e PWA installata. L'incarico successivo autorizza le sole fasi A–C, documentazione, apertura/chiusura della sheet mobile del giorno e blur modale condiviso iniziale 2 px (§8.8). Cache corrente v36, 30 risorse. Questo nuovo intervento attende verifica visiva.
+
+## 4. Visual System
+
+### 4.1 Palette semantica e temi
+
+**Obbligatorio:** riutilizzare la palette attuale; non ridefinire arbitrariamente l'identità cromatica. Scegliere i colori in base al ruolo, non al singolo schermo. Mantenere gli stessi significati nei temi chiaro e scuro.
+
+Valori implementati alla formalizzazione:
+
+| Token | Ruolo | Chiaro | Scuro |
+| --- | --- | --- | --- |
+| `--bg` | Sfondo | `#f6f1fa` | `#15111b` |
+| `--surface` | Superficie principale | `#fffbff` | `#201a26` |
+| `--ink` | Testo principale | `#211b29` | `#f0e7f3` |
+| `--muted` | Testo secondario | `#534a5e` | `#cfc0d6` |
+| `--line` | Separazione | `#ddd4e5` | `#4a3e53` |
+| `--outline` | Contorni | `#776b82` | `#a597af` |
+| `--accent` | Accento | `#634589` | `#d9bafa` |
+| `--on-accent` | Contenuto sull'accento | `#ffffff` | `#341a4d` |
+| `--accent-container` | Contenitore accentato | `#eddefd` | `#4b3264` |
+| `--on-accent-container` | Contenuto sul contenitore | `#291541` | `#f3e4ff` |
+| `--focus` | Indicatore di focus | `#604184` | `#e2c6ff` |
+| `--danger` / `--on-danger` | Errore e relativo contenuto | `#a52939` / `#ffffff` | `#ffb3bb` / `#580c1b` |
+| `--danger-soft` | Superficie errore | `#ffe2e6` | `#542631` |
+| `--success` / `--success-soft` | Successo e superficie | `#22623f` / `#e1f4e7` | `#a2dcba` / `#203d2f` |
+| `--warning` / `--warning-soft` | Avviso e superficie | `#745000` / `#ffedc5` | `#ffd88c` / `#45351c` |
+| `--soft` / `--soft-alt` | Superfici secondarie | `#ebe3f1` / `#f4edf8` | `#312739` / `#292131` |
+| `--disabled-surface` / `--disabled-ink` | Controlli disabilitati | `#ece6ef` / `#655b6c` | `#3a3141` / `#b7a9bf` |
+
+**Implementato:** scelta sistema/chiaro/scuro, attributo `data-theme` e `color-scheme`. Nella Fase 9.9.3 i metadati della pagina seguono lo sfondo chiaro/scuro; il manifest usa lo sfondo chiaro come valore iniziale statico. La resa all'avvio della PWA installata richiede verifica su dispositivo. **Raccomandazione:** mantenere una sola derivazione della preferenza del tema.
+
+### 4.2 Colori delle tipologie
+
+**Obbligatorio:** trattare i colori delle tipologie come dati dell'utente, distinti dai colori semantici dell'interfaccia. Non sostituirli con i colori del tema e non attribuire loro automaticamente significati di errore o successo. Conservare il calcolo del testo contrastante e accompagnare il colore con codice, descrizione o altro identificatore testuale.
+
+**Raccomandazione:** mostrare un indicatore comprensibile anche quando una tipologia non è disponibile; uniformare il ripiego fra le viste senza modificare i dati.
+
+### 4.3 Tipografia, gerarchia e iconografia
+
+**Implementato:** famiglia `system-ui, sans-serif`, interlinea generale 1,5, dimensioni contestuali definite nei fogli CSS. L'incarico successivo alla 9.9.6 introduce una scala parziale consumata da calendario e selettori Tema/Vista; non è una migrazione tipografica generale.
+
+| Ruolo/token implementato | Valore | Uso |
+| --- | --- | --- |
+| `--type-label-small-size` | `.6875rem` (11 px a radice 16 px) | Badge compatti e conteggio aggiuntivo del mese |
+| `--type-label-medium-size` | `.75rem` (12 px) | Intestazioni dei giorni e badge in Settimana/Elenco |
+| `--type-label-large-size` | `.875rem` (14 px) | Legende, opzioni Tema/Vista e date complete |
+| `--type-body-medium-size` | `.875rem` (14 px) | Corpo delle righe Settimana/Elenco e stato vuoto |
+| `--type-line-small` / `--type-line-medium` | `1rem` / `1.25rem` | Interlinee 16/20 px dei ruoli estesi e dei controlli |
+| `--type-calendar-day-size` | `.8125rem` (13 px) | Numero compatto del giorno mensile, variante locale intenzionale |
+
+Riferimento dimensionale: token M3 W `v0_192`, `_md-sys-typescale.scss`, allo stesso commit del registro motion. Ruoli, font di sistema e pesi locali costituiscono l'adattamento del prodotto, non un'importazione completa della tipografia Roboto Material. Il periodo conserva il `clamp()` 18–20 px comune alle tre viste; il dettaglio condiviso non cambia. Le precedenti differenze di dimensione della legenda su Mese mobile sono eliminate; 11/13 px nella griglia e 12/14 px nelle righe restano differenze motivate dalla densità.
+
+**Selettori Tema/Vista:** rimosse esclusivamente le spunte decorative. Conservati radio nativi, `checked`, legende e tastiera; peso 700 e contorno selezionato immediati sono distinti dall'anello di focus. Il riempimento è statico nel ripiego e affidato alla capsula quando disponibile. In contrasto forzato il contorno usa `CanvasText`, il focus tratteggiato usa `Highlight` e la capsula decorativa è esclusa. Le spunte di successo e i controlli nativi degli altri flussi restano invariati. La resa reale richiede verifica dell'utente.
+
+**Direzione approvata:** ruoli espliciti per titolo applicazione, titolo sezione/dialogo, titolo del contenuto corrente, corpo, etichetta di controllo e annotazione. **Obbligatorio:** conservare la gerarchia semantica dei titoli, consentire ingrandimento e ritorno a capo, evitare che informazioni essenziali dipendano da testo minuscolo o troncato.
+
+**Raccomandazione:** consolidare prima i valori già impiegati; approvare in fase di componenti i valori definitivi della scala. Non introdurre font esterni per ottenere uniformità.
+
+Le icone devono avere ingombro, peso e allineamento coerenti. I controlli a sola icona devono avere un nome accessibile; le icone decorative devono essere escluse dal nome. Riutilizzare SVG e risorse esistenti; l'adozione di una nuova famiglia completa è **da approvare**. Testo, spazio e peso devono esprimere la gerarchia anche senza colore o animazione.
+
+### 4.4 Spaziature, dimensioni e forme
+
+| Famiglia implementata | Valori | Regola |
+| --- | --- | --- |
+| `--space-1` … `--space-6` | 4, 8, 12, 16, 20, 24 px | Riutilizzare la scala; motivare nuove misure con esigenze del componente |
+| `--control-size` | 48 px | Riferimento per i controlli ordinari e le aree touch |
+| Raggi small/medium/large/dialog/pill | 8, 12, 20, 28, 999 px | Scegliere per ruolo e mantenere coerenza fra varianti |
+| `--page-gutter` | 12 px, più ampio nei layout previsti | Coordinare con safe area e larghezza disponibile |
+
+**Obbligatorio:** non ridurre indiscriminatamente i controlli per adattarli al telefono. Valutare l'intera area attivabile, non solo il disegno. Eccezioni dense, come la griglia mensile, richiedono verifica ergonomica e alternative accessibili: il riferimento di 48 px non descrive ogni cella già esistente.
+
+### 4.5 Superfici ed elevazione
+
+**Implementato:** superfici, contorni, scrim e un'ombra comune: `0 4px 16px rgba(39, 21, 58, .08)` nel chiaro, equivalente nera con opacità `.28` nello scuro. Scrim chiaro `rgba(25, 16, 33, .6)`, scuro `rgba(0, 0, 0, .68)`.
+
+**Direzione approvata:** distinguere superficie del contenuto, superficie contestuale e superficie modale. **Raccomandazione:** pochi livelli di elevazione semantici; usare insieme superficie, contorno e ombra, verificandoli nel tema scuro. I valori dei livelli aggiuntivi sono **da approvare**. Non assegnare un'ombra diversa a ogni scheda senza una differenza di ruolo.
+
+### 4.6 Responsive e safe area
+
+Soglie implementate con scopi diversi:
+
+| Soglia | Uso attuale |
+| --- | --- |
+| 481 px | Disposizione delle azioni nei dialoghi |
+| 521 px | Spaziature e disposizioni di schede/controlli |
+| 600 px | Passaggio fra configurazione telefono e layout più ampio; editor mobile e superfici calendario |
+| 840 px | Configurazione desktop della navigazione |
+
+**Obbligatorio:** mobile-first, nessuno scorrimento orizzontale involontario, contenuti utilizzabili con testo ingrandito e tastiera virtuale. Applicare le variabili safe area già presenti, evitando compensazioni duplicate. Conservare gli adattamenti VisualViewport e il comportamento per altezza ridotta dell'editor finché una modifica esplicitamente verificata non li sostituisce.
+
+**Raccomandazione:** documentare lo scopo di ogni nuova soglia e verificare i confini. Le media query non devono essere progettate assumendo l'uso diretto di normali custom properties nelle condizioni.
+
+### 4.7 Stati condivisi
+
+Ogni componente deve distinguere gli stati pertinenti: normale, hover quando disponibile, premuto, focus visibile, selezionato/attivo, disabilitato, occupato, errore e successo.
+
+**Obbligatorio:** sincronizzare stato applicativo, rappresentazione visiva e semantica. Usare HTML nativo e ARIA appropriata: `aria-pressed` per pulsanti di selezione, `aria-current` per destinazione corrente, `aria-expanded` per controlli di espansione. Non applicare tutti gli attributi a ogni controllo. La transizione non deve ritardare il nuovo stato programmatico.
+
+## 5. Component System: contratti
+
+Le descrizioni seguenti sono contratti per lo sviluppo incrementale. Le funzionalità future sono segnalate; l'elenco non dichiara che tutte le varianti siano già implementate. Gli stati della sezione 4.7 si applicano dove pertinenti.
+
+| Componente | Aspetto e gerarchia | Stati e comportamento | Accessibilità e responsive | Feedback e compatibilità motion |
+| --- | --- | --- | --- | --- |
+| Pulsanti | Geometria condivisa; primario, secondario, outline e distruttivo distinti | Azione univoca; distinguere occupato da disabilitato; prevenire invii duplicati | Elemento nativo, nome esplicito, focus visibile e area touch adeguata; etichetta adattabile | Pressione immediata; transizione breve di stato, nessuna attesa prima dell'azione |
+| Campi | Etichetta persistente, valore leggibile, aiuto ed errore vicini | Normale, focus, invalido, disabilitato; preservare il valore durante aggiornamenti visivi | Label associata, descrizioni collegate, tipo/inputmode appropriati; layout utilizzabile con tastiera | Errore immediato e comprensibile; evitare scuotimenti e spostamenti ripetuti |
+| Selettori | Pulsanti, radio o select in base a scelta e spazio | Una fonte della selezione; stato visivo e semantico sincronizzati | Preferire controlli nativi; tastiera coerente con il controllo scelto; gruppi denominati | State Transition; non ricreare inutilmente il controllo focalizzato |
+| Schede | Ruolo della superficie esplicito, titoli e spazi condivisi | Contenitore statico salvo azione identificata; distinguere selezione e clic | Non rendere cliccabile implicitamente tutta una scheda con azioni annidate; flusso mobile leggibile | Reflow solo se aiuta a seguire elementi identificabili |
+| Menu | Superficie contestuale ancorata alla provenienza | Aperto/chiuso, comando disponibile/occupato; chiusura prevedibile | Semantica coerente con i comandi effettivi; tastiera, Escape e ritorno focus; variante mobile appropriata | Scale & Fade o relazione spaziale breve; nessuna selezione durante uno stato fantasma |
+| Dialoghi | Titolo, contenuto e azioni gerarchizzati | Riusare il servizio esistente, coda e risultati; chiusura/cancellazione senza ambiguità | Dialogo nativo, focus iniziale sensato, contenimento modale e ripristino; contenuto scorrevole su telefono | Entrata/uscita coordinate senza alterare la semantica o risolvere due volte le richieste |
+| Bottom Sheet | Superficie inferiore con contenuto e azioni leggibili | Esiste la superficie; trascinamento e livelli sono futuri, da specificare | Chiusura esplicita, Escape quando appropriato, focus modale; safe area e tastiera | Draggable Bottom Sheet approvato come direzione; movimento diretto e assestamento interrompibile |
+| Navigazione | Stesse destinazioni e stato fra barra mobile, rail e desktop | Destinazione corrente distinta da hover/focus; cambio soggetto alle protezioni della bozza | Landmark e nomi espliciti, ordine stabile; etichette accessibili anche nella forma compatta | Fade Through fra sezioni indipendenti; indicatore coordinato senza animare inutilmente l'intera struttura |
+| Intestazioni | Identità, sezione e contesto distinguibili | Data e comandi correnti aggiornati coerentemente | Titoli semantici; spazio per nomi lunghi; editor mobile stabile | Azioni contestuali coordinate; eventuale contrazione fuori dall'editor richiede specifica |
+| Calendario | Mese, settimana ed elenco condividono linguaggio di selezione e turni | Data corrente, selezionata e giorni con turni distinti; preservare l'ancora temporale | Conservare tastiera e semantica esistenti; rendere disponibili turni e ripieghi testuali; adattamento a spazio e densità | Shared Axis per tempo; Container Transform e Semantic Zoom come evoluzioni progettate |
+| Editor | Intestazione, contenuto centrale e azioni stabili | Selezione, bozza, errore, salvataggio e uscita distinti; conservare guardie e focus aggiornato | Data e navigazione raggiungibili; nessun salto del focus estraneo; riepiloghi consultabili e annunci mirati | Transizione del contenuto pertinente; non spostare i comandi sotto il dito |
+| Indicatori | Stato e avanzamento leggibili anche testualmente | Determinato solo con misura reale; attività indeterminata senza percentuali inventate | Nome/valore o annuncio pertinente; evitare annunci continui inutili; leggibilità su schermi piccoli | Value Change misurato; movimento ridotto conserva informazione e stato |
+| Messaggi e notifiche | Successo, avviso ed errore distinti con testo oltre al colore | Persistenza adeguata; errori recuperabili e azione successiva chiara | Annuncio proporzionato; errore importante non scompare prima della lettura; layout senza coprire comandi | Feedback non bloccante quando appropriato; la futura alternativa ai successi modali va approvata |
+| FAB futuro | Azione primaria davvero dominante e riconoscibile | Non implementato; evitare duplicazione/confusione con le azioni contestuali | Nome, focus, posizione e safe area; non coprire griglia, nav o tastiera | Contextual Action Transition possibile; introduzione e destinazione sono da approvare |
+
+**Obbligatorio:** prima di aggiungere una variante, verificare se un componente esistente soddisfa il contratto. Le differenze legate al contesto devono essere intenzionali e documentate.
+
+## 6. Motion System: regole generali
+
+**Precedenza normativa:** le sezioni seguenti descrivono infrastruttura e stato locale delle Fasi 9.9.4–9.9.5. Le tabelle dei valori esistenti non costituiscono una specifica Material né un catalogo di numeri da riusare indiscriminatamente. Dalla 9.9.4a ricette e parametri di destinazione sono definiti in [motion-specification.md](motion-specification.md), con fonte e generazione. L'approvazione funzionale della 9.9.4 non equivale alla conformità normativa degli effetti esistenti.
+
+### 6.1 Architettura e responsabilità
+
+**Implementato dalla Fase 9.9.4.** `styles/motion.css` centralizza token e ricette utilizzate. `src/services/motion.js` contiene Shared Axis X, Fade Through e capsule Tema/Vista, approvati visivamente. La navigazione temporale usa un'istanza indipendente della Shared Axis X con coordinamento locale in `calendar.js`. Il successivo `src/services/sheet-motion.js` porta il profilo AndroidX Standard della sola sheet mobile del giorno e coordina i backdrop delle modali individuate. Cache corrente **v36**, 30 risorse. Stato applicativo e chiusure tecniche restano sincroni. La sheet mobile attende verifica visiva, insieme al blur iniziale 2 px. Le prove reali residue delle fasi precedenti restano aperte.
+
+**Decisione tecnica della Fase 9.9.4:** barra e ingresso dei dialoghi continuano a usare CSS Transitions e CSS Animations. Non richiedono coordinamento JavaScript. **Implementato nelle Fasi 9.9.5a e 9.9.6:** il servizio WAAPI coordina Shared Axis X e, con un gestore indipendente, Fade Through; non interviene sui due effetti CSS.
+
+**Direzione approvata.** Estendere il movimento per casi concreti autorizzati, con proprietà degli effetti per regione, annullamento, pulizia, protezione delle callback e preferenza ridotta aggiornata durante l'uso. Il porting spring del §8.8 comprende soltanto i regimi e i binding della sheet scelta. La scelta globale Standard/Expressive resta aperta.
+
+**Obbligatorio:** il coordinatore delle operazioni resta responsabile delle operazioni applicative; il servizio dialoghi resta responsabile della modalità e dei risultati. Il movimento presenta lo stato accettato, senza duplicare queste responsabilità o cambiare persistenza e regole dei turni.
+
+**Contratto delle superfici A–C.** La sheet del giorno mobile entra dal basso ed esce verso il basso, con profilo AndroidX Standard versionato al §8.8 della specifica motion. Le chiusure tecniche e il passaggio all'editor sono immediati. I backdrop delle due sheet mobili e dei dialoghi `.app-dialog`, inclusa l'esportazione ICS, usano il blur iniziale 2 px richiesto dall'utente, ancora da verificare visivamente. Scrim e superfici opache conservano i colori esistenti. Fallback senza filtro, contrasto forzato e trasparenza ridotta mantengono leggibilità e riconoscibilità. Le modali sovrapposte condividono un solo backdrop visibile. I menu desktop e il dettaglio inline conservano il loro contratto.
+
+**Risultati A–C.** 552 test automatici superati, inclusi 31 nuovi casi, 49 controlli sintattici e controllo del diff positivi. Cache v36 con 30 risorse. Le prove numeriche e DOM controllate sono distinte dalle verifiche visive, di accessibilità, browser/PWA e prestazioni su smartphone, elencate al §8.8 e ancora aperte.
+
+### 6.2 Parametri e scelta del movimento
+
+| Aspetto | Regola |
+| --- | --- |
+| Durate | Usare durata e singole fasi dell'implementazione ufficiale scelta. I 160/200 ms esistenti sono inventario locale, non base normativa per le migrazioni |
+| Easing | Recuperare curve e associazioni alla proprietà dalla ricetta ufficiale; non scambiare Legacy, Standard ed Emphasized né inventare assestamenti |
+| Ampiezza | Usare distanza/scala della fonte ufficiale e dichiarare la conversione delle unità Web; gli 8/16 px e 0,98 locali restano da riallineare dove divergenti |
+| Direzione | Rappresentare relazione reale: tempo lungo asse coerente, superficie dalla propria origine, profondità per cambio di livello; documentare il rapporto con precedente/successivo |
+| Entrata e uscita | Progettarle insieme, includendo chiusura rapida e riapertura. Le superfici non devono restare invisibilmente interattive o catturare focus dopo la chiusura |
+| Trasformazioni | Privilegiare `transform` e `opacity`; evitare distorsioni del testo, perdita dell'ancora o duplicati accessibili. Container Transform richiede identità chiara fra origine e destinazione |
+| Dissolvenze | Usarle per cambi di contesto o superficie; non dissolvere continuamente testo, campi o focus durante digitazione e selezioni ripetute |
+| Costi | Misurare sui telefoni obiettivo; evitare layout forzati ripetuti, grandi superfici filtrate e `will-change` permanente. Non assumere fluidità in base alla sola API |
+
+### 6.2.1 Token effettivi e durate
+
+I seguenti token descrivono gli effetti attuali. I parametri approvati sono invariati: la navigazione temporale riutilizza integralmente F-SA X, Fade Through segue F-FT e la capsula segue W Tabs. L'utente ha approvato viste, capsule e tipografia; solo la nuova navigazione temporale attende approvazione visiva. Il debito di allineamento delle altre animazioni rimane fuori dal perimetro.
+
+| Token | Valore | Uso effettivo |
+| --- | --- | --- |
+| `--motion-duration-short` | `160ms` | Ingresso della superficie dialogo |
+| `--motion-duration-medium` | `200ms` | Variazione dell'avanzamento |
+| `--motion-duration-shared-axis` | `300ms` | Shared Axis X dell'editor e dei periodi del calendario, default F |
+| `--motion-duration-fade-through` | `300ms` | Fade Through fra destinazioni principali e fra viste del calendario |
+| `--motion-duration-selection-indicator` | `250ms` | Movimento delle capsule Tema/Vista, da W Tabs |
+| `--motion-easing-emphasized-web` | `cubic-bezier(0.3, 0, 0, 1)` | Approssimazione Emphasized dichiarata da W, solo capsule |
+| `--motion-fade-through-threshold` | `0.3` | Uscita 90 ms, ingresso 210 ms dopo i primi 90 ms |
+| `--motion-fade-through-scale-enter` | `0.92` | Scala iniziale solo dell'entrante F-FT |
+| `--motion-easing-standard` | `cubic-bezier(0.2, 0, 0, 1)` | Avanzamento |
+| `--motion-easing-legacy` | `cubic-bezier(0.4, 0, 0.2, 1)` | Traslazioni Shared Axis X |
+| `--motion-easing-legacy-accelerate` | `cubic-bezier(0.4, 0, 1, 1)` | Fade uscente Shared Axis X e Fade Through |
+| `--motion-easing-legacy-decelerate` | `cubic-bezier(0, 0, 0.2, 1)` | Fade entrante Shared Axis X; fade e scala entranti Fade Through |
+| `--motion-easing-emphasized-decelerate` | `cubic-bezier(0.05, 0.7, 0.1, 1)` | Ingresso della superficie dialogo |
+| `--motion-distance-small` | `8px` | Traslazione verticale iniziale della superficie |
+| `--motion-distance-shared-axis` | `30px` | Escursione Shared Axis X nell'editor e nel calendario, unità logiche F adattate a CSS px |
+| `--motion-shared-axis-fade-threshold` | `0.3` | Confine temporale fra i due fade |
+| `--motion-scale-enter` | `0.98` | Scala iniziale della superficie |
+| `--motion-opacity-hidden` | `0` | Opacità iniziale |
+| `--motion-opacity-visible` | `1` | Opacità finale |
+
+**Nota storica:** i 160/200 ms furono mantenuti per continuità con gli effetti esistenti. Questa motivazione non sostituisce la conformità Material. Il token locale `medium: 200ms` non corrisponde al Medium M3 e 160 ms non appartiene alla scala ufficiale citata. Le migrazioni future devono usare il profilo completo della nuova specifica, senza tuning empirico né aggiunta preventiva di token inutilizzati.
+
+### 6.2.2 Catalogo delle curve e riferimenti ufficiali
+
+| Curva | Valore di riferimento | Impiego previsto | Stato |
+| --- | --- | --- | --- |
+| Standard | `cubic-bezier(0.2, 0, 0, 1)` | Movimento fra stati nella schermata | Token CSS usato |
+| Standard Accelerate | `cubic-bezier(0.3, 0, 1, 1)` | Uscita discreta | Catalogo documentato; nessun token inutilizzato |
+| Standard Decelerate | `cubic-bezier(0, 0, 0, 1)` | Entrata discreta | Catalogo documentato; nessun token inutilizzato |
+| Emphasized | Percorso a due segmenti riportato sotto | Spostamento/trasformazione con enfasi | Percorso esatto non implementato; capsule con approssimazione W dichiarata |
+| Emphasized Accelerate | `cubic-bezier(0.3, 0, 0.8, 0.15)` | Uscita enfatizzata | Catalogo documentato; nessun token inutilizzato |
+| Emphasized Decelerate | `cubic-bezier(0.05, 0.7, 0.1, 1)` | Ingresso enfatizzato | Token CSS usato |
+| Linear | `linear`, equivalente a `cubic-bezier(0, 0, 1, 1)` | Relazione uniforme con valore/tempo, quando necessaria | Catalogo documentato; nessun token inutilizzato |
+
+Fonti: [Material Components Android — Motion, curve e durate](https://github.com/material-components/material-components-android/blob/master/docs/theming/Motion.md), [Material Web — easing](https://github.com/material-components/material-web/blob/main/internal/motion/animation.ts). Sono riferimenti del sistema a curve, applicabili senza introdurre simulazioni fisiche M3 Expressive.
+
+Emphasized ufficiale è il percorso `M 0,0 C 0.05, 0, 0.133333, 0.06, 0.166666, 0.4 C 0.208333, 0.82, 0.25, 1, 1, 1`. Un singolo `cubic-bezier()` non lo rappresenta esattamente. Material Web usa `cubic-bezier(0.3, 0, 0, 1)` dichiarandolo un'approssimazione; TURNI non attiva né presenta tale approssimazione come curva esatta. La scelta della rappresentazione web per un futuro uso di Emphasized è da approvare nel relativo caso.
+
+**Stato corrente:** ingresso dialogo con Emphasized Decelerate e avanzamento con Standard furono gli adattamenti della 9.9.4. Non implicano che la coreografia del dialogo sia quella ufficiale Material Web. Il riallineamento dei dialoghi e l'identificazione del profilo progress sono registrati nella matrice normativa; nessuna uscita animata è aggiunta in questa fase.
+
+### 6.2.3 Primitive disponibili e riutilizzo
+
+**Implementato:** keyframe `motion-surface-enter`, composizione di fade, traslazione verticale e scala; ricetta di ingresso applicata solo a `.app-dialog[open]`; transizione di valore applicata solo a `width` di `.progress-bar`; servizio WAAPI per Shared Axis X nell'inserimento e nei periodi del calendario, Fade Through fra le tre sezioni e fra le viste, e capsule nei soli gruppi Tema/Vista. Le classi di supporto gestiscono contenimento, copie visive e decorazioni senza animazioni globali. Non esistono ancora primitive CSS separate di fade/scale/translate o Container Transform. Le composizioni future saranno aggiunte quando effettivamente utilizzate.
+
+L'avanzamento conserva `width` perché il componente aggiorna già quella proprietà. Passare a `scaleX` richiederebbe una modifica del rendering e non è parte della migrazione. Il costo di layout locale resta da valutare manualmente; non è dichiarato risolto o misurato. L'ingresso usa `transform` e `opacity` come prima. Nessuna trasformazione è applicata a contenitori generali, editor, navigazione, elementi fixed o sticky.
+
+Esempi di riuso per un futuro intervento autorizzato, non attivati da questi esempi:
+
+```css
+/* Solo per una superficie già visibile nel suo stato finale. */
+@media (prefers-reduced-motion: no-preference) {
+  .future-surface[data-entering] {
+    animation: motion-surface-enter var(--motion-duration-short)
+      var(--motion-easing-emphasized-decelerate);
+  }
+
+  .future-control {
+    transition: opacity var(--motion-duration-medium) var(--motion-easing-standard);
+  }
+}
+```
+
+La superficie del primo esempio deve avere già un ciclo di apertura e rimozione di `data-entering`; la seconda deve possedere uno stato finale leggibile e semanticamente corretto. Non usare il keyframe per implementare chiusure, spostamenti di pagina o componenti nascosti senza progettare prima il loro contratto.
+
+### 6.3 Interruzioni, inversioni e concorrenza
+
+**Obbligatorio:**
+
+1. Accettare subito un nuovo comando valido; non accodare una sequenza di movimenti ormai superati.
+2. Limitare la proprietà di un effetto a una regione/componente; animazioni su regioni indipendenti possono convivere se non competono per layout, focus o proprietà.
+3. Alla sostituzione, annullare o riutilizzare l'effetto corrente e raggiungere lo stato finale coerente con l'ultimo comando accettato.
+4. Invertire dalla posizione corrente quando tecnicamente affidabile; altrimenti interrompere e applicare il nuovo stato senza salto semantico o azione duplicata.
+5. Gestire la cancellazione delle promesse e impedire che callback obsolete aggiornino DOM, focus o stato.
+6. Rimuovere effetti, stili temporanei, overlay, listener e catture del puntatore alla fine o all'annullamento. Non lasciare `fill` o trasformazioni che alterino il layout successivo.
+7. Gestire cambio breakpoint, chiusura superficie, rimozione componente, perdita del puntatore e sospensione/ripresa della pagina portando a uno stato stabile.
+8. Aggiornare stato e semantica senza aspettare l'animazione. Le durate non devono governare salvataggi, transazioni o risoluzione delle conferme.
+
+**Applicazione CSS implementata:** ogni barra possiede la propria transizione; un nuovo valore di `width` aggiorna l'obiettivo dal valore interpolato, senza coda o blocco dell'interazione. Il browser gestisce anche il ritorno verso un valore precedente, senza un'API di inversione applicativa. Ogni dialogo possiede la propria animazione d'ingresso; quando cessa di essere aperto o visualizzato, il normale ciclo CSS interrompe/rimuove l'effetto. La chiusura resta immediata e una nuova apertura normalmente avvia un nuovo ingresso. Un toggle chiuso/aperto nello stesso aggiornamento di stile può essere accorpato dal browser: non viene forzato un reflow per riavviarlo.
+
+`animation-fill-mode: none` impedisce di trattenere trasformazioni al termine. Non vengono creati stili inline, timer, listener o callback motion: non esistono callback di effetti da invalidare. Superfici diverse possono animarsi indipendentemente; il servizio dialoghi mantiene la propria coda funzionale. I controlli e il focus restano utilizzabili dall'apertura. Non si attende `animationend` o `transitionend` per alcuna operazione applicativa. Queste garanzie derivano dalla struttura implementata e richiedono ancora verifica manuale nei browser obiettivo.
+
+### 6.4 Movimento ridotto e fallback
+
+**Obbligatorio:** rispettare `prefers-reduced-motion` sia in CSS sia nel codice che avvia effetti; gestire anche il cambiamento della preferenza durante l'uso. Eliminare ampie traslazioni, zoom, rimbalzi e ritardi non necessari; mantenere informazione, focus e feedback immediato. Un'eventuale dissolvenza residua deve avere una motivazione e poter essere evitata.
+
+La manipolazione diretta può mantenere una risposta essenziale al gesto, con escursione limitata e senza assestamenti decorativi; deve comunque offrire un comando alternativo. Evitare che la riduzione del movimento renda il trascinamento incomprensibile.
+
+Il fallback è sempre una UI funzionale nello stato finale. Rilevare le API prima dell'uso; non vincolare azioni essenziali a WAAPI, View Transition o gesture. L'installazione PWA non garantisce da sola la disponibilità delle API. Preferire CSS per stati semplici, WAAPI per coordinamento esplicito, View Transition come miglioramento progressivo circoscritto e FLIP solo per reflow utile.
+
+**Implementato nella fondazione CSS:** gli effetti sono dichiarati esclusivamente dentro `prefers-reduced-motion: no-preference`. Attivando la riduzione durante un effetto, le dichiarazioni escono dalla cascata: la barra espone la larghezza finale e il dialogo il proprio aspetto statico, senza attendere la durata. Disattivandola con un dialogo già aperto può partire l'ingresso CSS; focus e apertura rimangono invariati. Nessun listener JavaScript è necessario per aggiornare una media query CSS. Con query non supportata o foglio motion non disponibile, resta l'interfaccia statica; l'applicazione non dipende da tale foglio per visibilità, dati o comandi. Il servizio Shared Axis X osserva la medesima preferenza soltanto durante l'effetto e annulla entrambi gli effetti WAAPI quando la riduzione viene attivata.
+
+### 6.5 Catalogo dei pattern futuri
+
+Tutti i dieci pattern seguenti sono **direzione approvata**, con implementazione futura da specificare e approvare per componente. Non escluderli perché il flusso corrente funziona senza movimento.
+
+| Pattern | Quando impiegarlo | Quando evitarlo o limitarlo |
+| --- | --- | --- |
+| Shared Axis | X per navigazione temporale; Y per una gerarchia verticale reale; Z per cambio di livello | Assi scelti senza relazione al modello mentale; movimento dell'intero editor a ogni comando |
+| Fade Through | Cambio fra sezioni indipendenti | Durante digitazione, per aggiornamenti minimi o con dissolvenze che rallentano la lettura |
+| Container Transform | Origine e superficie di destinazione chiaramente correlate, ad esempio giorno e dettaglio | Origine assente/non visibile, geometrie instabili o trasformazioni che coprono troppo a lungo i comandi |
+| Scale & Fade | Menu e superfici contestuali, apertura e chiusura coordinate | Scale ampie, testo deformato o animazione indiscriminata di ogni scheda |
+| Draggable Bottom Sheet | Esplorazione/chiusura diretta del dettaglio con livelli motivati | Conflitti irrisolti con scroll, tastiera e navigazione; assenza di alternativa esplicita |
+| Semantic Zoom | Mese, settimana e giorno con data selezionata conservata come ancora | Zoom privo di cambio informativo o gesto obbligatorio per accedere alle viste |
+| Animated Layout Reflow | Riordino o variazione di elementi identificabili che l'utente deve seguire | Liste grandi, DOM senza identità stabili, focus instabile o costo di misurazione eccessivo |
+| State Transition | Selezione, pressione, attivazione, stato occupato | Ritardo del nuovo stato ARIA/HTML, transizioni che mascherano disabilitazione o errore |
+| Touch Feedback | Riscontro immediato e coerente su controlli attivabili | Effetti invasivi, attivazione irreversibile al solo pointerdown o dipendenza dal colore |
+| Contextual Action Transition | Comparsa/scomparsa di azioni pertinenti al contenuto corrente | Comandi spostati sotto il dito, ordine del focus instabile o azioni essenziali nascoste senza indizio |
+
+**Raccomandazione:** evitare movimento quando non chiarisce una relazione, disturba lettura/digitazione, compromette precisione o aumenta la latenza nelle operazioni ripetitive. La piacevolezza e la qualità percepita sono benefici validi, da verificare insieme a rapidità e comprensibilità.
+
+### 6.6 Principi UX in Motion applicati
+
+| Principio | Criterio di progetto per TURNI |
+| --- | --- |
+| Easing | Movimento e arresto coerenti fra componenti |
+| Offset & Delay | Sequenze motivate, senza attese sui comandi |
+| Parenting | Elementi correlati mantengono una relazione spaziale |
+| Transformation | Identità riconoscibile fra origine e destinazione |
+| Value Change | Variazioni di valore leggibili e subito corrette |
+| Masking | Rivelazioni controllate senza tagliare contenuto o focus |
+| Overlay | Gerarchia delle superfici comprensibile |
+| Cloning | Copie visive eventuali, prive di semantica duplicata |
+| Obscuration | Contesto inattivo distinguibile e contenuto attivo leggibile |
+| Parallax | Valutazione caso per caso; nessun obbligo di introduzione |
+| Dimensionality | Profondità coerente con navigazione e superfici |
+| Dolly & Zoom | Cambio di scala legato a informazione e orientamento |
+
+Questi principi guidano la valutazione, senza obbligare a usare tutti gli effetti. Nelle interazioni dirette la posizione segue il gesto; nelle transizioni autonome il sistema gestisce tempo e curva. L'assestamento dopo il rilascio appartiene alla seconda categoria.
+
+### 6.7 Shared Axis X dell'editor — Fase 9.9.5
+
+**Sezione storica superata dalla 9.9.5a:** descrive la prima versione non approvata. Il comportamento corrente usa 300 ms, 30 CSS px, curve Legacy separate e stacking push/pop; vedere `motion-specification.md`, §8.3–8.4, per il contratto e la chiusura. La correzione preserva le regioni, il focus, lo scroll e le logiche applicative qui descritte, ma sostituisce parametri, composizione e retarget delle interruzioni. Cache alla chiusura 9.9.5a: v32; corrente dopo la 9.9.6: v33. Approvazione visiva dell'utente e validazione tecnica della 9.9.5a registrate, senza dedurre prove su ogni browser/dispositivo.
+
+**Implementato ma non approvato.** Questa sezione conserva l'inventario della 9.9.5; parametri e coreografia non devono essere riutilizzati come Shared Axis normativa. La proposta sostitutiva completa F-SA X è in `motion-specification.md`, §8, e richiede approvazione prima di modificare il codice. Il servizio `createSharedAxisTransition(content, viewport)` coordina oggi l'uscita e l'ingresso durante un cambio valido della giornata. `manual.js` invoca `run(update, { direction: step })` nel percorso già autorizzato di `moveDay()`. Il callback sincrono incrementa l'indice e richiama `showDay()` immediatamente e una sola volta. Validazione, dialoghi, coordinatore, salvataggi e conflitti mantengono le proprie regole; nessuna operazione attende il movimento.
+
+**Regioni:** `manualDayBody` contiene soltanto il contenuto contestuale dentro lo scorrimento esistente `manualDayContent`. Intestazione, data, annuncio, barra di avanzamento, completamento, chiusura e navigazione restano esterni. Lo scorrimento reale non viene animato né sostituito. Il contenitore interno è un flow-root per contenere i margini; il viewport è posizionato relativamente per ospitare la copia assoluta. Non sono introdotti nuovi controlli o trasformazioni dell'intero editor.
+
+**Parametri:** 200 ms complessivi, senza ritardo, curva Standard per entrambi gli effetti. In avanti l'uscente va da 0 a −16 px con opacità 1 → 0; l'entrante da +16 px a 0 con opacità 0 → 1. Indietro i segni sono invertiti. La distanza è inferiore alla larghezza dello schermo; nessuna scala o elasticità. Tutti i parametri motion provengono dai token CSS letti sul contenuto; nessun valore temporale o distanza è incorporato in `manual.js`.
+
+**Copia uscente:** viene clonata soltanto la regione centrale prima del render; la copia è assoluta nello stesso viewport, ritagliata, `inert`, `aria-hidden` e senza pointer events. Vengono rimossi ID, nomi dei campi, associazioni a form/etichette, relazioni ARIA e attributi di annuncio/handler. I controlli copiati sono esclusi dal tab; i radio non entrano nei gruppi reali. I listener JavaScript non sono clonati. La copia riproduce lo scroll precedente senza alterare quello reale, che `showDay()` riporta all'inizio secondo il comportamento già approvato. Le regole grafiche della regione usano classi, così la rimozione degli ID non richiede ID duplicati. Nessun annuncio o focus viene affidato alla copia.
+
+**Interruzioni:** una chiamata `run()` annulla l'effetto precedente prima di acquisire la nuova copia. Non si accodano animazioni; l'ultimo cambio valido determina i dati e i controlli reali. La sostituzione riparte dallo stato stabile dell'ultima giornata accettata, senza tentare l'inversione di due snapshot con identità diverse. `cancel()` invalida prima la proprietà dell'effetto, poi rimuove listener/observer, annulla le animazioni, elimina la copia e la classe temporanea di contenimento. Risoluzione e rifiuto delle promesse `finished` possono pulire soltanto l'effetto ancora corrente. Non ci sono timer, `commitStyles()` o stili inline motion da conservare.
+
+**Interazione e ciclo di vita:** focus e scroll restano gestiti dall'editor. La navigazione conserva la posizione del focus sui comandi esterni; non viene chiamato `focus()` dal servizio. Un'interazione pointer/tastiera/focus/scroll gestuale sul contenuto reale interrompe il movimento prima di usare i campi. Un focus già interno alla regione esclude l'effetto per evitare di muovere il controllo attivo. Resize, scroll della finestra, variazioni del VisualViewport, pagehide e visibilitychange cancellano l'effetto. Un observer temporaneo degli attributi degli antenati rimuove l'effetto quando la regione viene nascosta; `hideSections()` lo annulla esplicitamente per reset, uscita e completamento. Le risorse di osservazione sono attive solo durante il movimento e vengono rimosse anche in caso di errore.
+
+**Fallback e movimento ridotto:** `run()` esegue sempre il render sincrono; non anima senza WAAPI, supporto a `inert`, preferenza `no-preference` osservabile, token validi o regione visibile. Un errore nella preparazione/animazione produce il normale contenuto finale; gli errori del callback applicativo continuano a propagarsi. Attivare il movimento ridotto durante l'effetto cancella subito entrambe le animazioni e rimuove la copia. Disattivarlo non rianima una navigazione già conclusa. L'assenza del foglio motion lascia il cambio immediato per mancanza dei parametri necessari.
+
+**Riutilizzo autorizzato futuro:** il contenuto da animare deve essere il primo elemento figlio del viewport e quest'ultimo deve avere la classe `motion-shared-axis-viewport`; la sua struttura deve poter essere clonata senza effetti collaterali e conservare l'aspetto tramite classi. Non usare questa ricetta per canvas, media o superfici la cui riproduzione richieda una strategia diversa senza un progetto specifico.
+
+```js
+const transition = createSharedAxisTransition(content, viewport);
+// Solo dopo la validazione applicativa, con callback sincrono.
+transition.run(() => renderAcceptedState(), { direction: 1 });
+// Alla chiusura/reset del componente:
+transition.cancel();
+```
+
+**Limiti:** una copia del DOM centrale viene creata per ogni navigazione animata e rimossa entro la durata dell'effetto o prima. Non vengono misurati frame o prestazioni automaticamente. Molte tipologie/righe, margini, focus ring, scrollbar e tastiera virtuale richiedono verifica reale. Il contenimento orizzontale è temporaneo; nessuna animazione di altezza, modifica dei fixed/sticky, blocco globale o `will-change` permanente. Dialoghi, calendario, navigazione principale e gesti restano fuori dal perimetro.
+
+## 7. Interaction System
+
+| Interazione | Regola condivisa |
+| --- | --- |
+| Pressione | Riscontro visivo immediato; distinguere pressione da attivazione. Conservare la possibilità di annullare il gesto prima del rilascio quando appropriato |
+| Selezione | Aggiornare insieme dati di UI, classe/stile e attributo semantico. Un controllo selezionato non deve richiedere il completamento del movimento per essere riconosciuto |
+| Focus | Ripristinare il controllo equivalente dopo ricostruzione solo se il controllo sostituito possedeva il focus; in sua assenza scegliere vicino logico o riferimento stabile. Non sottrarre focus a un'altra interazione e non puntare elementi nascosti/disabilitati |
+| Dialoghi e focus | Preservare il servizio funzionante, focus iniziale, Escape e ritorno al chiamante. Il motion non modifica la politica delle conferme |
+| Scorrimento | Preservare la posizione quando il contesto rimane; riportare il contenuto all'inizio solo quando il cambio lo richiede. Non azzerare scroll a ogni render. L'editor mantiene il reset mirato al cambio giorno già approvato |
+| Gesture | Definire asse, soglia e proprietà del gesto; rispettare scroll e pinch zoom del browser. Gestire pointercancel e perdita della cattura; vietata la disattivazione globale dello zoom per facilitare un effetto |
+| Trascinamento | Risposta diretta, limiti comprensibili, rilascio/annullamento coerenti; livelli e soglie della sheet da approvare. Chiusura e cambio livello disponibili anche senza trascinamento |
+| Espansione/contrazione | Stato esposto con semantica nativa o aria-expanded appropriata; contenuto chiuso non focalizzabile. Preservare i riepiloghi consultabili dell'editor |
+| Apertura/chiusura | Definire origine, destinazione del focus e modalità; evitare superfici invisibili che intercettino input. Chiudere la superficie corretta senza sovrapporre gestioni concorrenti |
+| Navigazione temporale | Conservare data e relazione precedente/successivo; direzione visiva coerente. Comandi rapidi sostituiscono il movimento precedente e non cancellano la bozza |
+| Azioni contestuali | Posizione e ordine prevedibili; specificare il soggetto nei nomi accessibili ripetuti. Il contenuto aggiornato non deve spostare involontariamente il comando in uso |
+| Conferme | Per decisioni rilevanti/distruttive, descrivere conseguenza e azioni; conservare il comportamento sicuro esistente. Nessun cambiamento alle regole di conferma implicito in una modifica visiva |
+| Errori | Testo chiaro, recupero possibile e associazione al campo quando pertinente; focus mirato solo dove utile. Non affidarsi al solo colore o all'animazione |
+| Feedback non bloccante | Preferirlo per esiti ordinari quando sicuro; distinguere bozza, operazione conclusa e persistenza effettiva. Annunci proporzionati; collocazione che non copra comandi. La sostituzione dei successi modali esistenti richiede specifica approvata |
+
+**Obbligatorio per l'editor mobile:** mantenere tre zone riconoscibili, data corrente e comandi raggiungibili, contenuto centrale scorrevole, compatibilità con tastiera/altezza ridotta, riepiloghi accessibili e guardie d'uscita. Nessun Collapsible Header che comprometta questi risultati senza nuova progettazione e verifica esplicitamente approvate.
+
+## 8. Roadmap incrementale
+
+La sequenza seguente è una proposta di pianificazione. Ogni tappa richiede un incarico approvato, una specifica circoscritta, verifica e approvazione prima di estendere il lavoro. La classificazione di alcuni pattern nell'audit 9.9.1 non li esclude dalla direzione futura qui approvata.
+
+| Tappa | Ambito | Criterio di verifica e approvazione |
+| --- | --- | --- |
+| 1. Accessibilità e coerenza visiva | Nomi accessibili del calendario, tipologie mancanti, anteprima/esito ripristino, azioni ripetute e colori PWA | Informazioni equivalenti fra viste, annunci/focus verificati, palette invariata e metadati coerenti |
+| 2. Consolidamento componenti | Token tipografici, pulsanti, campi, superfici e messaggi; approvazione dei valori mancanti | Confronto delle varianti nei due temi e alle larghezze previste; nessuna modifica alle regole applicative |
+| 3. Fondazione Motion System | Token, ricette, proprietà degli effetti, annullamento, preferenze e fallback | Prova di interruzione/inversione, pulizia e movimento ridotto; stato finale corretto senza API |
+| 4. Transizioni editor | Shared Axis e feedback contestuali del giorno | Comandi rapidi, focus e bozza conservati; verifica smartphone con tastiera e zone stabili |
+| 5. Transizioni navigazione | Fade Through fra sezioni e stato dell'indicatore | Nessun doppio comando, focus coerente, protezioni della bozza conservate e fallback immediato |
+| 6. Menu, dialoghi e superfici | Entrata/uscita condivise, Scale & Fade e azioni contestuali | Escape, backdrop, riapertura rapida, coda dei dialoghi e ripristino focus invariati |
+| 7. Motion Design calendario | Continuità temporale e reflow utile; conservazione della data selezionata | Mese/settimana/elenco, tastiera, periodi rapidi e molti turni; profilazione mobile |
+| 8. Bottom Sheet e gesture | Trascinamento, assestamento e livelli approvati | Scroll annidato, pointercancel, tastiera, rotazione, safe area e alternative ai gesti |
+| 9. Container Transform e Semantic Zoom | Relazione giorno/dettaglio e livelli temporali | Ancora riconoscibile, assenza di duplicati accessibili, fallback e interruzioni verificati |
+| 10. Verifica e consolidamento | Coerenza complessiva, documentazione e regressioni | Matrice browser/dispositivi, suite pertinente e completa richiesta, prestazioni e approvazione finale |
+
+Il miglioramento della qualità percepita va valutato con l'uso reale: orientamento, prevedibilità, piacevolezza, precisione e rapidità nelle operazioni ripetitive. Nessuna soglia di fluidità viene dichiarata raggiunta senza misure.
+
+## 9. Verifica e manutenzione
+
+**Obbligatorio:** distinguere verifiche statiche, test automatici, prove browser e prove su dispositivo reale. Non usare il database simulato per dichiarare verificata una proprietà di IndexedDB reale. Non usare dati o profili personali per prove distruttive.
+
+Per interventi UI verificare quanto pertinente:
+
+- 320, 393, 600 e 1280 px e confini dei breakpoint interessati; chiaro e scuro;
+- tastiera, ordine/focus visibile, nomi accessibili e annunci; screen reader per i flussi interessati;
+- testo ingrandito, zoom, nomi lunghi, stati vuoti/errore/occupato e molti turni;
+- Android e iOS, PWA installata, tastiera virtuale, safe area e orientamento;
+- movimento ridotto, fallback API, comandi rapidi, cancellazione e sospensione/ripresa;
+- layout/paint, input e scorrimento su dispositivo mobile di capacità contenuta;
+- nessuna regressione su persistenza, ripristino, esportazioni, guardie e dialoghi.
+
+**Modalità corrente, stabilita dall'utente nella Fase 9.9.4:** tutte le verifiche sono manuali a cura dell'utente. Non eseguire test automatici, non avviare server o browser, non usare automazioni grafiche, non simulare dispositivi e non richiedere autorizzazioni per queste operazioni. Mantenere coerenti i test esistenti interessati senza eseguirli. La suite potrà essere eseguita nuovamente soltanto dopo una nuova istruzione dell'utente; non dichiararne l'esito sulla base di esecuzioni precedenti. Nuovi file applicativi richiedono valutazione del precache e aggiornamento del Service Worker secondo la strategia esistente, nel relativo incarico autorizzato.
+
+**Eccezione esplicita conclusiva della 9.9.5a:** dopo approvazione visiva positiva, l'utente ha autorizzato la validazione tecnica automatica. Eseguiti 447 test (30 nuovi sul servizio motion), 46 controlli sintattici e controllo del diff; esito positivo e fase chiusa. I test motion usano oggetti DOM/WAAPI controllati e non sostituiscono il rendering reale o prove con screen reader. Nessun parametro approvato è cambiato. Questa autorizzazione non avvia la 9.9.6 né amplia automaticamente le verifiche dei futuri incarichi.
+
+**Incarico separato 9.9.6:** validazione iniziale di 478 test (31 nuovi), 46 controlli sintattici e diff positiva. Approvazione visiva successivamente registrata; restano i controlli manuali specifici non confermati (§8.5), senza chiusura complessiva implicita.
+
+**Incarico successivo esplicito:** autorizzati i tre blocchi tipografia/spunte, capsule Tema/Vista e Fade Through locale, con test e suite completa. Eseguiti **501 test (23 nuovi)**, 46 controlli sintattici e diff; esito positivo e successiva approvazione visiva dell'utente. Nessun browser/server avviato per l'incarico; simulazioni DOM/WAAPI/IndexedDB non certificano rendering, screen reader o PWA reale. Le verifiche reali specifiche non confermate restano aperte.
+
+**Esito delle fasi 0–1.** L'utente ha confermato esito visivo positivo anche per la Shared Axis X temporale. Il §8.7 conserva il relativo risultato automatico di 521 test, i 46 controlli sintattici e la cache storica v35. Restano aperte le prove reali specifiche non confermate, incluse quelle della 9.9.6. Il successivo incarico A–C introduce la sheet e il blur descritti al §8.8.
+
+### Procedura manuale della Fase 9.9.4
+
+1. Nel profilo dedicato alle prove, aprire la versione aggiornata e completare il normale aggiornamento del Service Worker chiudendo e riaprendo tutte le istanze dell'app quando necessario. Negli strumenti del browser controllare cache `turni-gloria-v30` e presenza di `styles/motion.css`: attesi caricamento corretto e nessun errore di risorsa. Non cancellare i dati personali.
+2. Con movimento normale, avviare un inserimento su più giorni e avanzare/retrocedere rapidamente. Attesi progresso aggiornato, variazione breve della barra e assenza di comandi bloccati, code o alterazioni della bozza. Testare anche l'avanzamento mentre la barra si sta muovendo.
+3. Aprire un dialogo di conferma non distruttivo e annullarlo subito, anche con Escape. Ripetere apertura e chiusura; aprire anche ICS e chiuderlo. Attesi ingresso breve, testo subito utilizzabile, chiusura immediata, ripristino del focus e assenza di superfici invisibili che intercettino input. Non confermare operazioni distruttive per questa prova.
+4. Attivare il movimento ridotto sul dispositivo prima di ripetere i due casi: attesi barra immediata e dialoghi senza traslazione/scala/dissolvenza, con stessi focus e comandi. Cambiare la preferenza mentre un effetto è in corso (eventualmente rallentandolo tramite il pannello animazioni del browser): atteso stato finale immediato e nessuna interazione persa. Ripristinare la preferenza desiderata al termine.
+5. Negli strumenti del browser disabilitare temporaneamente il solo foglio `motion.css` e ripetere i due casi. Attesa UI statica funzionante, senza contenuti invisibili o comandi indisponibili. Ripristinare il foglio e ricaricare prima di proseguire.
+6. Ripetere in chiaro/scuro e su telefono: data, comandi, tastiera, scorrimento e riepiloghi dell'editor devono mantenere l'ergonomia approvata. Il cambio giorno, la navigazione e le viste del calendario devono conservare il comportamento precedente, senza nuovi effetti.
+7. Con v30 già attiva e caricata, provare la riapertura offline. Attesi CSS motion e app disponibili dalla cache. Su telefono di capacità contenuta osservare risposta ai comandi e fluidità; eventuali rallentamenti vanno annotati senza presumere una frequenza di rendering.
+
+I parametri possono essere osservati nel pannello stili/animazioni: barra 200 ms Standard; dialogo 160 ms Emphasized Decelerate, 8 px, scala 0,98 → 1 e opacità 0 → 1. Non usare la sola percezione per identificare la cache attiva. Le verifiche 9.9.3 rimaste aperte non sono sostituite da questa procedura.
+
+Aggiornare questo documento quando cambia un contratto approvato. Mantenere `AGENTS.md` sintetico e collegato a questa fonte, evitando specifiche duplicate.
+
+### Procedura manuale della Fase 9.9.5
+
+**Storico:** la verifica dell'utente ha dato esito insoddisfacente e la fase non è approvata. Questi passi documentano il comportamento tentato; per la correzione si dovrà verificare la conformità alla ricetta F-SA della specifica normativa, senza cercare nuovi valori per tentativi. Nessuna nuova prova dell'app è stata avviata nella Fase 9.9.4a.
+
+1. Usare dati di prova e aggiornare normalmente la PWA: attesi cache `turni-gloria-v31`, `styles/motion.css` e `src/services/motion.js` disponibili; nessuna cancellazione dei dati. Le istruzioni 9.9.4 con v30 restano riferite alla fase precedente.
+2. Scegliere una data che consenta più giorni, aprire l'inserimento e premere Avanti: attesi contenuto uscente a sinistra ed entrante da destra, durata breve; data e avanzamento subito corretti, comandi immobili. Premere Indietro: direzione opposta. L'apertura iniziale non deve animarsi con Shared Axis.
+3. Premere rapidamente Avanti/Indietro, anche alternandoli: atteso ultimo giorno valido coerente con riepiloghi e data, senza code, copie residue, sovrapposizioni interattive o attese introdotte dal motion.
+4. Aggiungere una bozza, navigare e tornare; includere giorni con turni salvati e riepiloghi lunghi. Attesi bozza e turni invariati, riepiloghi del giorno corretto e scroll all'inizio solo dopo cambio riuscito. L'uscente può mostrare per un istante lo scroll precedente ma non deve intercettare input.
+5. Selezionare un turno orario e lasciare un orario mancante/non valido, poi tentare di avanzare; provare anche una sovrapposizione nota. Attesi avviso esistente, stessa data, bozza conservata, focus al controllo previsto e nessuna nuova transizione di giornata. Con orari modificati senza selezione verificare Resta qui/Scarta e continua: animazione solo per la navigazione confermata.
+6. Attivare movimento ridotto, navigare e cambiarne la preferenza durante un effetto (se utile rallentandolo manualmente dal pannello Animazioni): attesi aggiornamento immediato senza traslazioni/dissolvenze e rimozione della copia corrente. Senza il foglio motion o su browser privo delle API richieste, atteso stesso flusso statico.
+7. Durante un effetto entrare in un campo o iniziare a scorrere; chiudere/riprendere l'editor, cambiare sezione o ridimensionare/ruotare. Attesi interruzione pulita, controlli funzionanti e nessuna immagine uscente in altri pannelli. Nessuna conferma deve dipendere dal completamento dell'effetto.
+8. Ripetere nei due temi e su smartphone piccolo con tastiera virtuale aperta: attesi data, avanzamento, completamento, chiusura e Indietro/Avanti stabili, nessuno scroll orizzontale e campi raggiungibili. Con tastiera e screen reader verificare una sola nuova data e nessun elemento della copia nel percorso di focus/lettura.
+9. Con v31 attiva provare offline. Attesi editor e servizio disponibili dalla cache, con gli stessi fallback. Annotare eventuali ritardi su dispositivi di capacità contenuta; nessuna verifica automatica o simulazione è stata eseguita dall'agente.
+
+## 10. Decisioni ancora da approvare
+
+- Valori definitivi dei ruoli tipografici e dei livelli di elevazione aggiuntivi.
+- Nessuna decisione pendente per la chiusura 9.9.5a: porting F-SA X e retarget Web documentato hanno approvazione visiva e validazione tecnica positiva. Restano i limiti di copertura riportati nella specifica, senza tuning empirico dei parametri ufficiali.
+- Scelta globale dello schema Expressive/Standard e porting dei componenti: usare fonti e profili della specifica normativa; barra e dialoghi locali richiedono riallineamento ove divergenti.
+- Livelli, soglie, maniglia e politica di chiusura delle sheet trascinabili.
+- Relazione precisa fra viste e ancora temporale nel Semantic Zoom; mappatura del Container Transform.
+- Eventuale sostituzione dei successi modali con feedback non bloccanti, con testi e annunci.
+- Eventuale introduzione di un FAB o sostituzione sistematica delle icone.
+
+La Fase 9.9.4a adotta Material Motion come norma vincolante. La 9.9.5a è chiusa. Viste, capsule, tipografia e navigazione temporale hanno approvazione visiva positiva. Restano i controlli reali specifici non confermati, compresi quelli della 9.9.6 (§8.5). L'incarico attuale A–C autorizza documentazione, sheet mobile del giorno e blur modale condiviso (§8.8), anticipando una parte circoscritta delle superfici della tappa 6. Coreografia dei dialoghi generali e successive fasi richiedono un nuovo incarico. Classificazione e limiti di reflow e Semantic Zoom restano nella specifica normativa.

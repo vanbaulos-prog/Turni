@@ -128,14 +128,3 @@
     justify-content: flex-end;
   }
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  .app-dialog[open] {
-    animation: dialog-enter .16s ease-out;
-  }
-
-  @keyframes dialog-enter {
-    from { opacity: 0; transform: translateY(8px) scale(.98); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
-  }
-}

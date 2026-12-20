@@ -30,26 +30,51 @@ class FakeElement {
   }
 
   appendChild(child) {
+    if (child.parent) child.parent.children = child.parent.children.filter(item => item !== child);
+    child.parent = this;
+    child.isConnected = true;
     this.children.push(child);
     return child;
   }
 
   append(...children) {
-    this.children.push(...children);
+    children.forEach(child => this.appendChild(child));
   }
 
   replaceChildren(...children) {
-    this.children = children;
+    if (this.children.some(child => child.contains(document.activeElement))) document.activeElement = document.body;
+    this.children.forEach(child => { child.parent = null; child.isConnected = false; });
+    this.children = [];
+    this.append(...children);
   }
 
   set innerHTML(value) {
     this._innerHTML = value;
-    this.children = [];
+    this.replaceChildren();
   }
 
   get innerHTML() { return this._innerHTML; }
   setAttribute(name, value) { this.attributes[name] = value; }
-  focus() {}
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  contains(element) {
+    for (let node = element; node; node = node.parent) if (node === this) return true;
+    return false;
+  }
+  querySelectorAll(selector) {
+    assert.equal(selector, '[data-focus-id]');
+    const descendants = this.children.flatMap(child => [child, ...child.querySelectorAll(selector)]);
+    return descendants.filter(child => child.getAttribute('data-focus-id') !== null);
+  }
+  getClientRects() {
+    for (let node = this; node; node = node.parent) {
+      if (node.hidden || node.style.display === 'none') return [];
+    }
+    return [{}];
+  }
+  focus() {
+    if (!this.disabled && this.isConnected && this.getClientRects().length) document.activeElement = this;
+  }
+  scrollIntoView(options) { this.lastScrollOptions = options; }
   showModal() { this.open = true; }
 
   close() {
@@ -126,6 +151,144 @@ function setupManual({ persistCalendar, recoverConflict, date = '2026-12-01' } =
   const controller = createManualController(state, saveActiveCalendar, coordinator, recoverConflict);
   return { state, coordinator, controller };
 }
+
+function installManualViewport(t, width, height) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const mobile = Object.assign(new EventTarget(), { matches: width < 600 });
+  const viewport = Object.assign(new EventTarget(), { height, offsetTop: 0, scale: 1 });
+  const browser = Object.assign(new EventTarget(), { innerHeight: height, visualViewport: viewport, matchMedia: () => mobile });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: browser });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'window', previous) : delete globalThis.window);
+  return { mobile, viewport, browser };
+}
+
+for (const [width, height] of [[320, 568], [360, 640], [393, 852]]) {
+  test(`9.8.2c: editor mobile ${width}x${height}, riepilogo compatto e bozza conservata`, async t => {
+    installManualViewport(t, width, height);
+    const { state, controller } = setupManual();
+    state.shifts['2026-12-01'] = Array.from({ length: 10 }, (_, index) => ({ id: `saved-${index}`, typeId: 'M2', kind: 'all-day' }));
+    const before = structuredClone(state);
+    controller.open();
+    await element('startManual').click();
+    assert.equal(element('manualPanel').classList.contains('editing-day'), true);
+    assert.equal(element('manualEntry').style.height, `${height}px`);
+    assert.equal(element('manualSavedSummary').open, false);
+    assert.equal(element('manualSavedTitle').textContent, 'Turni già presenti (10)');
+    assert.equal(element('manualSavedEntries').children[0].children.length, 10);
+    element('manualSavedSummary').open = true;
+    assert.deepEqual(state, before);
+    assert.equal(controller.hasPendingChanges(), false);
+    await element('manualNext').click();
+    assert.equal(element('manualSavedSummary').open, false);
+    await element('manualChoices').children[0].click();
+    await element('manualNext').click();
+    await element('manualBack').click();
+    assert.equal(element('manualDayEntries').children.length, 1);
+    assert.equal(controller.hasPendingChanges(), true);
+    assert.deepEqual(state, before);
+  });
+}
+
+test('9.8.2c: cambio giorno azzera lo scorrimento e conserva il focus sui comandi stabili', async () => {
+  const { controller } = setupManual();
+  controller.open();
+  await element('startManual').click();
+  const next = element('manualNext');
+  next.focus();
+  element('manualDayContent').scrollTop = 240;
+  element('manualEditorLayout').scrollTop = 50;
+  await next.click();
+  assert.equal(document.activeElement, next);
+  assert.equal(element('manualDayContent').scrollTop, 0);
+  assert.equal(element('manualEditorLayout').scrollTop, 0);
+  assert.match(element('manualDateAnnouncement').textContent, /2 dicembre 2026.*Giorno 2 di 31/);
+  for (let count = 0; count < 4; count++) await next.click();
+  assert.match(element('manualDateSubtitle').textContent, /Giorno 6 di 31/);
+  assert.equal(document.activeElement, next);
+  element('manualBack').focus();
+  await element('manualBack').click();
+  assert.equal(document.activeElement, element('manualBack'));
+  assert.match(element('manualDateSubtitle').textContent, /Giorno 5 di 31/);
+});
+
+test('9.8.2c: errore orario conserva data e scorrimento e rende visibile il campo', async () => {
+  const { controller } = setupManual();
+  controller.open();
+  await element('startManual').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  assert.equal(element('manualTimedFields').hidden, false);
+  assert.equal(element('manualTimedFields').style.display, undefined);
+  await element('manualChoices').children[0].click();
+  element('endTime').value = '';
+  element('manualDayContent').scrollTop = 160;
+  const announcement = element('manualDateAnnouncement').textContent;
+  const advancing = element('manualNext').click();
+  await waitForDialogTitle('Orari mancanti');
+  await element('appDialogActions').children[0].click();
+  await advancing;
+  assert.equal(element('manualDayContent').scrollTop, 160);
+  assert.equal(element('manualDateAnnouncement').textContent, announcement);
+  assert.equal(document.activeElement, element('endTime'));
+  assert.deepEqual(element('endTime').lastScrollOptions, { block: 'nearest', inline: 'nearest' });
+});
+
+test('9.8.2c: viewport ridotto e ritorno al tablet rispettano campi e bozza', async t => {
+  const { mobile, viewport } = installManualViewport(t, 393, 852);
+  const { controller } = setupManual();
+  controller.open();
+  await element('startManual').click();
+  allDayRadio.listeners.get('change')[0]({ target: { value: 'timed' } });
+  element('startTime').value = '22:00';
+  element('endTime').value = '06:00';
+  await element('manualChoices').children[0].click();
+  viewport.height = 240;
+  viewport.offsetTop = 20;
+  viewport.dispatchEvent(new Event('resize'));
+  assert.equal(element('manualEntry').style.height, '240px');
+  assert.equal(element('manualEntry').style.top, '20px');
+  assert.equal(element('manualEntry').classList.contains('manual-editor-short'), true);
+  viewport.height = 450;
+  viewport.offsetTop = 0;
+  viewport.dispatchEvent(new Event('resize'));
+  assert.equal(element('manualEntry').classList.contains('manual-editor-short'), false);
+  const finish = element('finishManual');
+  finish.focus();
+  mobile.matches = false;
+  mobile.dispatchEvent(new Event('change'));
+  assert.equal(finish.parent, element('manualCompletionActions'));
+  assert.equal(document.activeElement, finish);
+  assert.equal(element('manualEntry').style.height, '');
+  assert.equal(element('manualEntry').style.top, '');
+  assert.equal(element('manualSavedSummary').open, true);
+  assert.equal(element('startTime').value, '22:00');
+  assert.equal(element('endTime').value, '06:00');
+  assert.equal(controller.hasPendingChanges(), true);
+  mobile.matches = true;
+  mobile.dispatchEvent(new Event('change'));
+  assert.equal(finish.parent, element('manualHeaderActions'));
+  assert.equal(document.activeElement, finish);
+  assert.equal(finish.listeners.get('click').length, 1);
+  controller.resetTransientState();
+  assert.equal(element('manualPanel').classList.contains('editing-day'), false);
+  viewport.dispatchEvent(new Event('resize'));
+  assert.equal(element('manualEntry').style.height, '');
+});
+
+test('9.8.2c: ritorno alla data iniziale rimuove la modalità editor senza perdere la bozza', async t => {
+  installManualViewport(t, 320, 568);
+  const { controller } = setupManual();
+  controller.open();
+  await element('startManual').click();
+  await element('manualChoices').children[0].click();
+  await element('manualBack').click();
+  assert.equal(element('manualSetup').style.display, 'block');
+  assert.equal(element('manualPanel').classList.contains('editing-day'), false);
+  assert.equal(element('manualEntry').style.height, '');
+  assert.equal(controller.hasPendingChanges(), true);
+  await element('startManual').click();
+  assert.equal(element('manualPanel').classList.contains('editing-day'), true);
+  assert.equal(element('manualDayEntries').children.length, 1);
+});
 
 async function prepareManualSelection(options) {
   const context = setupManual(options);
@@ -241,6 +404,7 @@ async function confirmDangerDialog() {
 }
 
 test('manual insertion excludes ambiguous ids and saves a valid unambiguous type', async () => {
+  resetTestDom();
   const validType = {
     id: 'M3', code: 'M3', description: 'Pomeriggio', color: '#8fc7f5'
   };
@@ -402,7 +566,7 @@ test('Indietro e Inizia riprendono una giornata vuota e conservano gli orari anc
   assert.equal(element('startDate').value, '2026-12-01');
   assert.equal(element('startTime').value, '07:15');
   assert.equal(element('endTime').value, '11:45');
-  assert.equal(element('manualTimedFields').style.display, 'block');
+  assert.equal(element('manualTimedFields').hidden, false);
   assert.deepEqual(draftRows(), []);
   assert.equal(controller.hasPendingChanges(), true);
   assert.deepEqual(state, original);
@@ -515,7 +679,7 @@ test('Resta qui ed Esc conservano la bozza, mentre lo scarto confermato apre la 
   assert.equal(element('manualDateTitle').textContent, 'sabato 2 gennaio 2027');
   assert.deepEqual(draftRows(), []);
   assert.equal(element('startTime').value, '08:00');
-  assert.equal(element('manualTimedFields').style.display, 'none');
+  assert.equal(element('manualTimedFields').hidden, true);
   assert.equal(controller.hasPendingChanges(), false);
   assert.deepEqual(state, before);
 });
@@ -2054,6 +2218,220 @@ function typeFormValues() {
   return ['typeCode', 'typeDescription', 'typeColor'].map(id => element(id).value);
 }
 
+test('9.8.2a: selezionare una tipologia in modifica conserva focus e sincronizza gli stati', async () => {
+  const { controller, date } = setupEdit({ persistCalendar: () => assert.fail('Salvataggio durante la selezione') });
+  await controller.openForShift(date, 'shift-edit');
+  const choices = element('editChoices');
+  assert.deepEqual(choices.children.map(button => button.getAttribute('aria-pressed')), ['true', 'false']);
+  const oldChoice = choices.children[1];
+  oldChoice.focus();
+  await oldChoice.click();
+  assert.notEqual(choices.children[1], oldChoice);
+  assert.equal(document.activeElement, choices.children[1]);
+  assert.deepEqual(choices.children.map(button => button.getAttribute('aria-pressed')), ['false', 'true']);
+  assert.deepEqual(choices.children.map(button => button.classList.contains('selected')), [false, true]);
+  await choices.children[1].click();
+  assert.equal(document.activeElement, choices.children[1]);
+  assert.equal(choices.children[1].getAttribute('aria-pressed'), 'true');
+});
+
+test('9.8.2a: cambiare turno conserva il focus sul nuovo pulsante e aggiorna aria-pressed', async () => {
+  const { controller, state, date } = setupEdit();
+  state.shifts[date].push({ id: 'second', kind: 'all-day', typeId: 'M3' });
+  await controller.openForShift(date, 'shift-edit');
+  const entries = element('editTimedEntries');
+  assert.deepEqual(entries.children.map(button => button.getAttribute('aria-pressed')), ['true', 'false']);
+  const oldButton = entries.children[1];
+  oldButton.focus();
+  await oldButton.click();
+  assert.notEqual(entries.children[1], oldButton);
+  assert.equal(document.activeElement, entries.children[1]);
+  assert.deepEqual(entries.children.map(button => button.getAttribute('aria-pressed')), ['false', 'true']);
+  assert.deepEqual(entries.children.map(button => button.className), ['outline-btn', 'primary-btn']);
+  assert.deepEqual(element('editChoices').children.map(button => button.getAttribute('aria-pressed')), ['false', 'true']);
+});
+
+test('9.8.2a: un rendering o una selezione asincrona rispettano il focus su un altro campo', async () => {
+  const { controller, state, date } = setupEdit();
+  state.shifts[date].push({ id: 'second', kind: 'timed', typeId: 'M3', startTime: '15:00', endTime: '19:00' });
+  await controller.openForShift(date, 'shift-edit');
+  const field = element('editEndTime');
+  field.focus();
+  await element('editChoices').children[0].click();
+  assert.equal(document.activeElement, field);
+  const next = element('editTimedEntries').children[1];
+  next.focus();
+  const selecting = next.click();
+  field.focus();
+  await selecting;
+  assert.equal(document.activeElement, field);
+  assert.equal(element('editTimedEntries').children[1].getAttribute('aria-pressed'), 'true');
+});
+
+test('9.8.2a: annullare il cambio turno conserva dialogo, focus e selezione precedenti', async () => {
+  const { controller, state, date } = setupEdit();
+  state.shifts[date].push({ id: 'second', kind: 'all-day', typeId: 'M3' });
+  await controller.openForShift(date, 'shift-edit');
+  element('editEndTime').value = '13:00';
+  const next = element('editTimedEntries').children[1];
+  next.focus();
+  const selecting = next.click();
+  await waitForDialogTitle('Scartare la modifica del turno?');
+  const cancel = element('appDialogActions').children[0];
+  assert.equal(document.activeElement, cancel);
+  await cancel.click();
+  await selecting;
+  assert.equal(document.activeElement, next);
+  assert.deepEqual(element('editTimedEntries').children.map(button => button.getAttribute('aria-pressed')), ['true', 'false']);
+  assert.equal(element('editEndTime').value, '13:00');
+});
+
+test('9.8.2a: il riallineamento ripristina il focus per identità anche con turni riordinati', async () => {
+  let state;
+  let date;
+  const context = setupEdit({
+    persistCalendar: async () => ({ ok: false, conflict: true }),
+    recoverConflict: async () => {
+      state.shifts[date].reverse();
+      return true;
+    }
+  });
+  ({ state, date } = context);
+  state.shifts[date].push({ id: 'second', kind: 'timed', typeId: 'M3', startTime: '15:00', endTime: '19:00' });
+  await context.controller.openForShift(date, 'shift-edit');
+  element('editStartTime').value = '09:00';
+  element('editTimedEntries').children[1].focus();
+  await element('saveEdit').click();
+  assert.equal(document.activeElement, element('editTimedEntries').children[0]);
+  assert.equal(document.activeElement.getAttribute('data-focus-id'), 'second');
+  assert.deepEqual(element('editTimedEntries').children.map(button => button.getAttribute('aria-pressed')), ['false', 'true']);
+});
+
+test('9.8.2a: un turno rimosso durante il riallineamento lascia il focus al successivo', async () => {
+  let state;
+  let date;
+  const context = setupEdit({
+    persistCalendar: async () => ({ ok: false, conflict: true }),
+    recoverConflict: async () => {
+      state.shifts[date] = state.shifts[date].filter(entry => entry.id !== 'removed');
+      return true;
+    }
+  });
+  ({ state, date } = context);
+  state.shifts[date].push(
+    { id: 'removed', kind: 'timed', typeId: 'M3', startTime: '15:00', endTime: '16:00' },
+    { id: 'next', kind: 'timed', typeId: 'M3', startTime: '17:00', endTime: '18:00' }
+  );
+  await context.controller.openForShift(date, 'shift-edit');
+  element('editStartTime').value = '09:00';
+  element('editTimedEntries').children[1].focus();
+  await element('saveEdit').click();
+  assert.equal(document.activeElement.getAttribute('data-focus-id'), 'next');
+  assert.equal(document.activeElement, element('editTimedEntries').children[1]);
+});
+
+test('9.8.2a: una tipologia archiviata selezionata espone lo stato senza ricevere il focus', async () => {
+  let state;
+  const context = setupEdit({
+    persistCalendar: async () => ({ ok: false, conflict: true }),
+    recoverConflict: async () => {
+      state.shiftTypes[0].archived = true;
+      return true;
+    }
+  });
+  state = context.state;
+  await context.controller.openForShift(context.date, 'shift-edit');
+  element('editStartTime').value = '09:00';
+  element('editChoices').children[0].focus();
+  await element('saveEdit').click();
+  const choices = element('editChoices');
+  assert.equal(choices.children[0].disabled, true);
+  assert.equal(choices.children[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(document.activeElement, choices.children[1]);
+});
+
+test('9.8.2a: ricostruire una sezione nascosta o con dialogo aperto non sposta il focus', async () => {
+  const { controller } = await prepareTypeConflict({});
+  const panel = element('configPanel');
+  panel.append(element('configList'), element('configTitle'));
+  const button = findButton(typeRow('M3'), 'Modifica');
+  button.focus();
+  panel.hidden = true;
+  controller.open();
+  assert.equal(document.activeElement, document.body);
+  panel.hidden = false;
+  findButton(typeRow('M3'), 'Modifica').focus();
+  element('appDialog').showModal();
+  controller.open();
+  assert.equal(document.activeElement, document.body);
+  element('appDialog').close();
+});
+
+for (const operation of ['create', 'edit', 'version', 'archive', 'reactivate', 'delete']) {
+  test(`9.8.2a: focus coerente dopo ${operation} di una tipologia e chiusura del dialogo`, async () => {
+    await prepareTypeConflict({ persistCalendar: async (_id, _snapshot, revision) => ({ ok: true, revision: revision + 1 }) });
+    let saving;
+    let expected;
+    if (['create', 'edit', 'version'].includes(operation)) {
+      if (operation !== 'create') await findButton(typeRow(operation === 'version' ? 'M2' : 'M3'), 'Modifica').click();
+      element('typeCode').value = operation === 'create' ? 'NEW' : element('typeCode').value;
+      element('typeDescription').value = 'Descrizione aggiornata';
+      expected = element('saveType');
+      expected.focus();
+      saving = expected.click();
+      if (operation === 'version') await confirmPrimaryDialog('Crea una nuova versione');
+    } else {
+      const code = operation === 'archive' ? 'M2' : operation === 'reactivate' ? 'N' : 'M3';
+      const action = operation === 'archive' ? 'Archivia' : operation === 'reactivate' ? 'Riattiva' : 'Elimina';
+      const button = findButton(typeRow(code), action);
+      button.focus();
+      saving = button.click();
+      if (operation === 'archive') await confirmPrimaryDialog('Archivia tipologia');
+      if (operation === 'delete') await confirmPrimaryDialog('Elimina tipologia');
+    }
+    const title = ({ create: 'Tipologia salvata', edit: 'Tipologia salvata', version: 'Nuova versione creata', archive: 'Tipologia archiviata', reactivate: 'Tipologia riattivata', delete: 'Tipologia eliminata' })[operation];
+    await waitForDialogTitle(title);
+    const close = element('appDialogActions').children[0];
+    assert.equal(document.activeElement, close, 'Il dialogo conserva il focus fino alla chiusura');
+    await close.click();
+    await saving;
+    if (operation === 'archive') expected = findButton(typeRow('M2'), 'Riattiva');
+    if (operation === 'reactivate') expected = findButton(typeRow('N'), 'Modifica');
+    if (operation === 'delete') expected = findButton(typeRow('N'), 'Riattiva');
+    assert.equal(document.activeElement, expected);
+    assert.notEqual(expected.disabled, true);
+  });
+}
+
+test('9.8.2a: eliminare l’ultima tipologia porta il focus al titolo stabile', async () => {
+  const { controller, state } = await prepareTypeConflict({ persistCalendar: async (_id, _snapshot, revision) => ({ ok: true, revision: revision + 1 }) });
+  state.shiftTypes = state.shiftTypes.filter(type => type.id === 'M3');
+  controller.open();
+  const button = findButton(typeRow('M3'), 'Elimina');
+  button.focus();
+  const deleting = button.click();
+  await confirmPrimaryDialog('Elimina tipologia');
+  await waitForDialogTitle('Tipologia eliminata');
+  await element('appDialogActions').children[0].click();
+  await deleting;
+  assert.equal(document.activeElement, element('configTitle'));
+});
+
+test('9.8.2a: il salvataggio delle tipologie non sottrae il focus spostato durante l’attesa', async () => {
+  let resolveSave;
+  await prepareTypeConflict({ persistCalendar: () => new Promise(resolve => { resolveSave = resolve; }) });
+  const button = findButton(typeRow('N'), 'Riattiva');
+  button.focus();
+  const saving = button.click();
+  const field = element('typeCode');
+  field.focus();
+  resolveSave({ ok: true, revision: 5 });
+  await waitForDialogTitle('Tipologia riattivata');
+  await element('appDialogActions').children[0].click();
+  await saving;
+  assert.equal(document.activeElement, field);
+});
+
 const switchTypeTitle = 'Cambiare tipologia?';
 
 test('selezionare di nuovo la stessa tipologia conserva il modulo pulito o modificato', async () => {
@@ -2814,6 +3192,24 @@ for (const [title, start, differentIds] of [
     assert.equal(element('appDialog').open, false);
   });
 }
+
+test('le azioni delle tipologie espongono soggetto e descrizione senza cambiare il testo visibile', async () => {
+  const { state, controller } = await prepareTypeConflict({});
+  const before = structuredClone(state);
+  for (const [action, code, description] of [
+    ['Modifica', 'M2', 'Mattina'], ['Archivia', 'M2', 'Mattina'],
+    ['Elimina', 'M3', 'Pomeriggio'], ['Riattiva', 'N', 'Notte']
+  ]) {
+    const button = findButton(element('configList'), action);
+    assert.equal(button.textContent, action);
+    assert.equal(button.getAttribute('aria-label'), `${action} ${code}, ${description}`);
+  }
+  state.shiftTypes[0].description = 'Mattina aggiornata';
+  controller.open();
+  assert.match(findButton(element('configList'), 'Archivia').getAttribute('aria-label'), /Mattina aggiornata/);
+  state.shiftTypes[0].description = before.shiftTypes[0].description;
+  assert.deepEqual(state, before);
+});
 
 test('una riattivazione ricontrolla il calendario dopo aver acquisito il coordinatore', async () => {
   const writes = [];

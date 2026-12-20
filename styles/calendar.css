@@ -3,7 +3,7 @@
 .calendar-view-picker .theme-options {
   position: relative;
   border: 0;
-  font-size: .8125rem;
+  font-size: var(--type-label-large-size);
 }
 .calendar-view-picker .theme-options::before {
   content: '';
@@ -21,7 +21,7 @@
   border-inline-start: 1px solid var(--outline);
   pointer-events: none;
 }
-.calendar-view-picker .theme-options span {
+.calendar-view-picker .theme-options label > span {
   min-block-size: 36px;
   margin-block: 4px;
 }
@@ -127,14 +127,16 @@
   background: var(--accent-container);
   color: var(--on-accent-container);
 }
-.week-day strong { text-transform: capitalize; }
-.week-empty { color: var(--muted); font-size: .875rem; }
+.week-day strong { text-transform: capitalize; font-size: var(--type-label-large-size); line-height: var(--type-line-medium); font-weight: 700; }
+.week-day { font-size: var(--type-body-medium-size); line-height: var(--type-line-medium); }
+.week-empty { color: var(--muted); font-size: var(--type-body-medium-size); }
+.week-day .shift-label { font-size: var(--type-label-medium-size); line-height: var(--type-line-small); }
 .week-shift { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 
 .weekday {
   text-align: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-label-medium-size);
   font-weight: 700;
   padding: var(--space-2) 0;
 }
@@ -166,7 +168,7 @@
 
 .day-number {
   display: block;
-  font-size: 13px;
+  font-size: var(--type-calendar-day-size);
   line-height: 1.2;
   color: inherit;
 }
@@ -182,7 +184,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: .6875rem;
+  font-size: var(--type-label-small-size);
   font-weight: 700;
 }
 
@@ -193,7 +195,7 @@
   border-radius: var(--radius-small);
   background: var(--soft);
   color: var(--ink);
-  font-size: .6875rem;
+  font-size: var(--type-label-small-size);
   font-weight: 700;
   overflow: hidden;
   white-space: nowrap;
@@ -336,12 +338,14 @@
 }
 
 @media (width < 600px) {
-  #calendarPanel:has(#calendar[role="grid"]) > .card { padding-block: var(--space-2); }
-  #calendarPanel:has(#calendar[role="grid"]) .calendar-view-picker { margin-block-end: var(--space-1); }
-  #calendarPanel:has(#calendar[role="grid"]) .calendar-view-picker legend { font-size: .875rem; line-height: 1.2; }
-  #calendarPanel:has(#calendar[role="grid"]) .calendar-view-picker .theme-options span { min-width: 0; overflow-wrap: anywhere; }
-  #calendarPanel:has(#calendar[role="grid"]) .calendar-toolbar-actions { margin-bottom: var(--space-1); }
-  #calendarPanel:has(#calendar[role="grid"]) .month-header { margin-bottom: var(--space-2); }
-  #calendarPanel:has(#calendar[role="grid"]) .month-title { min-width: 0; overflow-wrap: anywhere; }
-  #calendarPanel:has(#calendar[role="grid"]) .weekday { padding-block: var(--space-1); overflow-wrap: anywhere; }
+  /* The local picture keeps its own month layout; it must not make the live
+     panel's :has(#calendar[role="grid"]) match while another view is active. */
+  .motion-calendar-snapshot[role="grid"] .weekday { padding-block: var(--space-1); overflow-wrap: anywhere; }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) > .card { padding-block: var(--space-2); }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) .calendar-view-picker { margin-block-end: var(--space-1); }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) .calendar-view-picker .theme-options span { min-width: 0; overflow-wrap: anywhere; }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) .calendar-toolbar-actions { margin-bottom: var(--space-1); }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) .month-header { margin-bottom: var(--space-2); }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) .month-title { min-width: 0; overflow-wrap: anywhere; }
+  :is(#calendarPanel:has(#calendar[role="grid"]), [data-motion-source-id="calendarPanel"]:has([data-motion-source-id="calendar"][role="grid"])) .weekday { padding-block: var(--space-1); overflow-wrap: anywhere; }
 }

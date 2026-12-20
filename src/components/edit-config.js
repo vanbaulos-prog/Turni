@@ -11,6 +11,41 @@ function copyTypeRecord(type) {
   return isTypeRecord(type) ? { ...type } : type;
 }
 
+function captureControlFocus(container) {
+  const controls = Array.from(container.querySelectorAll('[data-focus-id]'));
+  const index = controls.indexOf(document.activeElement);
+  if (index < 0) return null;
+  const control = controls[index];
+  return {
+    control,
+    id: control.getAttribute('data-focus-id'),
+    action: control.getAttribute('data-focus-action'),
+    alternatives: [...controls.slice(index + 1), ...controls.slice(0, index).reverse()]
+      .map(button => button.getAttribute('data-focus-id'))
+  };
+}
+
+function canFocusControl(control) {
+  return control?.isConnected && !control.disabled && control.getClientRects().length > 0;
+}
+
+function focusControl(control, previous) {
+  if (document.getElementById('appDialog').open) return;
+  if (document.activeElement !== previous && document.activeElement !== document.body) return;
+  if (canFocusControl(control)) control.focus();
+}
+
+function restoreControlFocus(snapshot, container, fallback) {
+  if (!snapshot) return;
+  const controls = Array.from(container.querySelectorAll('[data-focus-id]')).filter(canFocusControl);
+  const equivalent = controls.find(button => button.getAttribute('data-focus-id') === snapshot.id
+    && button.getAttribute('data-focus-action') === snapshot.action);
+  const nearby = [snapshot.id, ...snapshot.alternatives]
+    .map(id => controls.find(button => button.getAttribute('data-focus-id') === id))
+    .find(Boolean);
+  focusControl(equivalent ?? nearby ?? fallback, snapshot.control);
+}
+
 function trackCalendarOperations(state) {
   // A controller reset invalidates outstanding actions even after A → B → A.
   let activation = 0;
@@ -62,10 +97,12 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
 
   function renderShiftEntries(currentShift) {
     const container = document.getElementById('editTimedEntries');
+    const focused = captureControlFocus(container);
     container.innerHTML = '';
 
     if (!Array.isArray(currentShift) || currentShift.length === 0) {
       container.style.display = 'none';
+      restoreControlFocus(focused, container, document.getElementById('editDateTitle'));
       return;
     }
 
@@ -78,6 +115,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'outline-btn';
+      button.setAttribute('data-focus-id', entry.id);
+      button.setAttribute('aria-pressed', String(entry.id === editEntryId));
       const code = typeof type?.code === 'string' ? type.code : entry.typeId;
       button.textContent = entry.kind === 'timed'
         ? `${code} – ${entry.startTime}-${entry.endTime}`
@@ -93,6 +132,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       });
       container.appendChild(button);
     });
+    restoreControlFocus(focused, container, document.getElementById('editDateTitle'));
     return activeButton;
   }
 
@@ -242,6 +282,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
 
   function showChoices() {
     const container = document.getElementById('editChoices');
+    const focused = captureControlFocus(container);
     container.innerHTML = '';
 
     const selectedType = state.shiftTypes.find(type => isTypeRecord(type) && type.id === editSelected);
@@ -253,6 +294,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       button.type = 'button';
       button.className = 'shift-choice';
       if (type.id === editSelected) button.classList.add('selected');
+      button.setAttribute('data-focus-id', type.id);
+      button.setAttribute('aria-pressed', String(type.id === editSelected));
       const archivedCurrent = type.archived === true && type.id === editSelected;
       button.innerHTML = `<strong>${escapeHtml(type.code)}</strong><small>${escapeHtml(type.description)}</small>${archivedCurrent ? '<small>Archiviata · tipologia attuale</small>' : ''}`;
       button.disabled = archivedCurrent;
@@ -264,6 +307,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       });
       container.appendChild(button);
     });
+    restoreControlFocus(focused, container, document.getElementById('editDateTitle'));
   }
 
   function open() {
@@ -295,6 +339,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   async function selectShift(date, id, trigger, direct) {
+    const focusOrigin = document.activeElement;
     const dateField = document.getElementById('editDate');
     const fromSetup = trigger === document.getElementById('loadEdit');
     const section = document.getElementById(fromSetup ? 'editSetup' : 'editEntry');
@@ -372,7 +417,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     });
 
     if (!isCurrent() || !operation.result) return false;
-    operation.result.focus();
+    focusControl(operation.result, focusOrigin);
     return true;
   }
 
@@ -704,6 +749,8 @@ export function createConfigController(state, saveState, operationCoordinator, r
     retryButton.type = 'button';
     retryButton.className = 'secondary-btn';
     retryButton.textContent = 'Riprova operazione';
+    retryButton.setAttribute('data-focus-id', pendingTypeIntent.typeId);
+    retryButton.setAttribute('data-focus-action', 'retry');
     retryButton.addEventListener('click', retryPendingTypeOperation);
     notice.appendChild(retryButton);
 
@@ -711,6 +758,8 @@ export function createConfigController(state, saveState, operationCoordinator, r
     cancelButton.type = 'button';
     cancelButton.className = 'outline-btn';
     cancelButton.textContent = 'Annulla operazione';
+    cancelButton.setAttribute('data-focus-id', pendingTypeIntent.typeId);
+    cancelButton.setAttribute('data-focus-action', 'cancel');
     cancelButton.addEventListener('click', cancelPendingTypeOperation);
     notice.appendChild(cancelButton);
     container.appendChild(notice);
@@ -868,85 +917,95 @@ export function createConfigController(state, saveState, operationCoordinator, r
     intent
   }) {
     if (!isCurrent()) return false;
-    const coordinated = await operationCoordinator.run(async () => {
-    if (!isCurrent()) return false;
-    const previousTypes = state.shiftTypes;
-    state.shiftTypes = nextTypes;
-
-    let result;
+    const container = document.getElementById('configList');
+    const focusOrigin = document.activeElement;
+    const focused = captureControlFocus(container);
     try {
-      result = await saveState(state);
-    } catch (error) {
-      state.shiftTypes = previousTypes;
-      await dialog.error({ title: errorTitle, message: `${operation} non salvata: ${error?.message || String(error)}` });
-      return false;
-    }
+      const coordinated = await operationCoordinator.run(async () => {
+        if (!isCurrent()) return false;
+        const previousTypes = state.shiftTypes;
+        state.shiftTypes = nextTypes;
 
-    if (!result?.ok) {
-      state.shiftTypes = previousTypes;
-      const calendarMissing = result?.status === 'calendar-not-found';
-      if (calendarMissing || result?.status === 'conflict' || result?.status === 'pending-realignment') {
-        if (intent && ['archive', 'reactivate', 'delete'].includes(intent.kind)) {
-          const describedType = intent.beforeType || getType(intent.typeId);
-          pendingTypeIntent = {
-            kind: intent.kind,
-            typeId: intent.typeId,
-            type: {
-              code: typeof describedType?.code === 'string' ? describedType.code : intent.typeId,
-              description: typeof describedType?.description === 'string' ? describedType.description : '',
-              color: typeof describedType?.color === 'string' ? describedType.color : ''
-            }
-          };
-        }
-        return { recoverConflict: true, calendarMissing, intent };
-      }
-      await dialog.error({
-        title: errorTitle,
-        message: `${operation} non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}`
-      });
-      return false;
-    }
-
-    if (result.warning) {
-      await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
-    }
-    if (pendingTypeIntent && intent?.typeId === pendingTypeIntent.typeId && intent?.kind === pendingTypeIntent.kind) {
-      pendingTypeIntent = null;
-    }
-    renderList();
-    const formSaved = ['create', 'edit', 'version'].includes(intent?.kind);
-    if (formSaved || !hasPendingTypeFields()) resetForm();
-    if (successMessage) await dialog.success({ title: successTitle, message: successMessage });
-    return true;
-    });
-    if (!isCurrent()) return false;
-    if (!coordinated.started) {
-      await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
-      return false;
-    }
-    if (coordinated.result?.recoverConflict) {
-      renderList();
-      let reloaded = false;
-      if (typeof recoverConflict === 'function') {
-        const context = { operation: 'types', intent: coordinated.result.intent?.kind, isCurrent };
-        if (coordinated.result.calendarMissing) {
-          await recoverConflict({ ...context, calendarMissing: true });
+        let result;
+        try {
+          result = await saveState(state);
+        } catch (error) {
+          state.shiftTypes = previousTypes;
+          await dialog.error({ title: errorTitle, message: `${operation} non salvata: ${error?.message || String(error)}` });
           return false;
         }
-        reloaded = await recoverConflict(context);
-      } else {
-        await dialog.error({
-          title: 'Il calendario è stato aggiornato',
-          message: 'La modifica alle tipologie non è stata salvata. I valori del modulo restano disponibili, ma il calendario deve essere ricaricato prima di continuare.'
-        });
-      }
-      if (reloaded && isCurrent()) {
+
+        if (!result?.ok) {
+          state.shiftTypes = previousTypes;
+          const calendarMissing = result?.status === 'calendar-not-found';
+          if (calendarMissing || result?.status === 'conflict' || result?.status === 'pending-realignment') {
+            if (intent && ['archive', 'reactivate', 'delete'].includes(intent.kind)) {
+              const describedType = intent.beforeType || getType(intent.typeId);
+              pendingTypeIntent = {
+                kind: intent.kind,
+                typeId: intent.typeId,
+                type: {
+                  code: typeof describedType?.code === 'string' ? describedType.code : intent.typeId,
+                  description: typeof describedType?.description === 'string' ? describedType.description : '',
+                  color: typeof describedType?.color === 'string' ? describedType.color : ''
+                }
+              };
+            }
+            return { recoverConflict: true, calendarMissing, intent };
+          }
+          await dialog.error({
+            title: errorTitle,
+            message: `${operation} non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}`
+          });
+          return false;
+        }
+
+        if (result.warning) {
+          await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
+        }
+        if (pendingTypeIntent && intent?.typeId === pendingTypeIntent.typeId && intent?.kind === pendingTypeIntent.kind) {
+          pendingTypeIntent = null;
+        }
         renderList();
-        await explainTypeIntentAfterReload(coordinated.result.intent);
+        const formSaved = ['create', 'edit', 'version'].includes(intent?.kind);
+        if (formSaved || !hasPendingTypeFields()) resetForm();
+        if (successMessage) await dialog.success({ title: successTitle, message: successMessage });
+        return true;
+      });
+      if (!isCurrent()) return false;
+      if (!coordinated.started) {
+        await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+        return false;
       }
-      return false;
+      if (coordinated.result?.recoverConflict) {
+        renderList();
+        let reloaded = false;
+        if (typeof recoverConflict === 'function') {
+          const context = { operation: 'types', intent: coordinated.result.intent?.kind, isCurrent };
+          if (coordinated.result.calendarMissing) {
+            await recoverConflict({ ...context, calendarMissing: true });
+            return false;
+          }
+          reloaded = await recoverConflict(context);
+        } else {
+          await dialog.error({
+            title: 'Il calendario è stato aggiornato',
+            message: 'La modifica alle tipologie non è stata salvata. I valori del modulo restano disponibili, ma il calendario deve essere ricaricato prima di continuare.'
+          });
+        }
+        if (reloaded && isCurrent()) {
+          renderList();
+          await explainTypeIntentAfterReload(coordinated.result.intent);
+        }
+        return false;
+      }
+      return coordinated.result;
+    } finally {
+      if (isCurrent()) {
+        if (focused) restoreControlFocus(focused, container, document.getElementById('configTitle'));
+        else focusControl(focusOrigin, focusOrigin);
+      }
     }
-    return coordinated.result;
   }
 
   function appendTypeGroup(container, title, types, archived) {
@@ -994,6 +1053,9 @@ export function createConfigController(state, saveState, operationCoordinator, r
         reactivateButton.type = 'button';
         reactivateButton.className = 'secondary-btn';
         reactivateButton.textContent = 'Riattiva';
+        reactivateButton.setAttribute('aria-label', `Riattiva ${code}, ${description}`);
+        reactivateButton.setAttribute('data-focus-id', type.id);
+        reactivateButton.setAttribute('data-focus-action', 'reactivate');
         reactivateButton.addEventListener('click', () => reactivateType(type.id));
         actions.appendChild(reactivateButton);
       } else {
@@ -1001,6 +1063,9 @@ export function createConfigController(state, saveState, operationCoordinator, r
         editButton.type = 'button';
         editButton.className = 'secondary-btn';
         editButton.textContent = 'Modifica';
+        editButton.setAttribute('aria-label', `Modifica ${code}, ${description}`);
+        editButton.setAttribute('data-focus-id', type.id);
+        editButton.setAttribute('data-focus-action', 'edit');
         editButton.addEventListener('click', () => {
           if (!Array.from(container.children).includes(item)) return;
           return editType(type.id, editButton);
@@ -1013,6 +1078,9 @@ export function createConfigController(state, saveState, operationCoordinator, r
           archiveButton.type = 'button';
           archiveButton.className = 'outline-btn';
           archiveButton.textContent = 'Archivia';
+          archiveButton.setAttribute('aria-label', `Archivia ${code}, ${description}`);
+          archiveButton.setAttribute('data-focus-id', type.id);
+          archiveButton.setAttribute('data-focus-action', 'archive');
           archiveButton.addEventListener('click', () => archiveType(type.id));
           actions.appendChild(archiveButton);
         } else {
@@ -1020,6 +1088,9 @@ export function createConfigController(state, saveState, operationCoordinator, r
           deleteButton.type = 'button';
           deleteButton.className = 'danger-btn';
           deleteButton.textContent = 'Elimina';
+          deleteButton.setAttribute('aria-label', `Elimina ${code}, ${description}`);
+          deleteButton.setAttribute('data-focus-id', type.id);
+          deleteButton.setAttribute('data-focus-action', 'delete');
           deleteButton.addEventListener('click', () => deleteUnusedType(type.id));
           actions.appendChild(deleteButton);
         }
@@ -1032,12 +1103,14 @@ export function createConfigController(state, saveState, operationCoordinator, r
 
   function renderList() {
     const container = document.getElementById('configList');
+    const focused = captureControlFocus(container);
     container.innerHTML = '';
     renderPendingTypeIntent(container);
     const activeTypes = state.shiftTypes.filter(type => !isTypeRecord(type) || type.archived !== true);
     const archivedTypes = state.shiftTypes.filter(type => isTypeRecord(type) && type.archived === true);
     appendTypeGroup(container, 'Tipologie attive', activeTypes, false);
     appendTypeGroup(container, 'Tipologie archiviate', archivedTypes, true);
+    restoreControlFocus(focused, container, document.getElementById('configTitle'));
   }
 
   async function resolveEditableType(id) {
@@ -1054,6 +1127,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   async function editType(id, trigger) {
+    const focusOrigin = document.activeElement;
     let isCurrent = calendarOperations.capture();
     const codeField = document.getElementById('typeCode');
     const operation = await operationCoordinator.run(async () => {
@@ -1094,7 +1168,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
       return codeField;
     });
 
-    if (isCurrent()) operation.result?.focus();
+    if (isCurrent()) focusControl(operation.result, focusOrigin);
   }
 
   async function archiveType(id, isCurrent = calendarOperations.capture()) {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#5267d8">
+  <meta name="theme-color" content="#f6f1fa">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Turni Gloria">
@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="./styles/calendar.css">
   <link rel="stylesheet" href="./styles/panels.css">
   <link rel="stylesheet" href="./styles/dialog.css">
+  <link rel="stylesheet" href="./styles/motion.css">
 </head>
 <body>
   <dialog class="app-dialog app-dialog--info" id="appDialog"
@@ -75,12 +76,13 @@
 
     <p class="operation-status" id="stateOperationStatus" role="status" aria-live="polite" hidden>Operazione in corso. Le modifiche sono temporaneamente disattivate.</p>
 
+    <div id="panelMotionViewport" class="motion-panel-viewport">
     <section id="calendarPanel" class="panel active" aria-label="Calendario turni">
       <div class="card">
         <div class="calendar-toolbar">
         <fieldset class="theme-picker calendar-view-picker">
           <legend>Vista calendario</legend>
-          <div class="theme-options">
+          <div class="theme-options" id="calendarViewOptions">
             <label><input id="calendarViewMonth" type="radio" name="calendarView" value="month" checked><span>Mese</span></label>
             <label><input id="calendarViewWeek" type="radio" name="calendarView" value="week"><span>Settimana</span></label>
             <label><input id="calendarViewList" type="radio" name="calendarView" value="list"><span>Elenco</span></label>
@@ -107,6 +109,7 @@
           <button class="nav-btn" id="next" type="button" aria-label="Mese successivo">›</button>
         </div>
 
+        <div class="motion-calendar-viewport motion-shared-axis-viewport" id="calendarViewViewport">
         <div class="calendar" id="calendar" role="grid" aria-label="Calendario mensile">
           <div class="weekday">Lun</div>
           <div class="weekday">Mar</div>
@@ -117,6 +120,7 @@
           <div class="weekday">Dom</div>
         </div>
 
+        </div>
         <div id="dayDetailSlot">
           <section class="day-detail" id="dayDetail" aria-labelledby="dayDetailTitle">
             <h2 id="dayDetailTitle">Dettaglio della giornata</h2>
@@ -141,42 +145,57 @@
       </div>
 
       <div class="card" id="manualEntry" style="display:none">
-        <h2 id="manualDateTitle">Inserimento turno</h2>
-        <p class="panel-intro" id="manualDateSubtitle"></p>
-        <div class="progress"><div class="progress-bar" id="manualProgress"></div></div>
-        <section class="manual-summary" aria-labelledby="manualSavedTitle">
-          <h3 id="manualSavedTitle">Turni già presenti</h3>
-          <div id="manualSavedEntries"></div>
-        </section>
-        <div class="field">
-          <label>Tipo di turno</label>
-          <div class="insertion-mode">
-            <label><input type="radio" name="manualInsertionMode" value="all-day" checked> Intera giornata</label>
-            <label><input type="radio" name="manualInsertionMode" value="timed"> Da ora a ora</label>
+        <div class="manual-editor-layout" id="manualEditorLayout">
+          <header class="manual-editor-header">
+            <div class="manual-editor-heading">
+              <p class="manual-editor-label">Inserisci turni</p>
+              <div class="manual-editor-header-actions" id="manualHeaderActions"></div>
+            </div>
+            <h2 id="manualDateTitle">Inserimento turno</h2>
+            <p class="panel-intro" id="manualDateSubtitle"></p>
+            <div class="progress"><div class="progress-bar" id="manualProgress"></div></div>
+            <p class="manual-date-announcement" id="manualDateAnnouncement" role="status" aria-live="polite" aria-atomic="true"></p>
+          </header>
+          <div class="manual-editor-content motion-shared-axis-viewport" id="manualDayContent" tabindex="-1">
+            <div class="manual-day-body" id="manualDayBody">
+            <details class="manual-summary manual-saved-summary" id="manualSavedSummary" open>
+              <summary><h3 id="manualSavedTitle">Turni già presenti</h3></summary>
+              <div id="manualSavedEntries"></div>
+            </details>
+            <div class="field">
+              <label>Tipo di turno</label>
+              <div class="insertion-mode">
+                <label><input type="radio" name="manualInsertionMode" value="all-day" checked> Intera giornata</label>
+                <label><input type="radio" name="manualInsertionMode" value="timed"> Da ora a ora</label>
+              </div>
+            </div>
+            <div class="time-fields" id="manualTimedFields" hidden>
+              <div>
+                <label for="startTime">Ora di inizio</label>
+                <input type="time" id="startTime" value="08:00">
+              </div>
+              <div>
+                <label for="endTime">Ora di fine</label>
+                <input type="time" id="endTime" value="16:00">
+              </div>
+            </div>
+            <div id="manualChoices" class="shift-choices"></div>
+            <button class="primary-btn finish-wide" id="addManualEntry" type="button" style="display:none">Aggiungi turno a questo giorno</button>
+            <section class="manual-summary" aria-labelledby="manualDraftTitle">
+              <h3 id="manualDraftTitle">Turni in preparazione</h3>
+              <div id="manualDayEntries" class="manual-day-entries"></div>
+            </section>
+            </div>
+          </div>
+          <footer class="panel-buttons manual-editor-actions">
+            <button class="secondary-btn" id="manualBack" type="button">Indietro</button>
+            <button class="primary-btn" id="manualNext" type="button">Avanti</button>
+          </footer>
+          <div id="manualCompletionActions">
+            <button class="outline-btn finish-wide" id="finishManual" type="button" aria-label="Completa inserimento"><span class="manual-desktop-label">Completa inserimento</span><span class="manual-mobile-label" aria-hidden="true">Completa</span></button>
+            <button class="secondary-btn finish-wide" id="exitManual" type="button" aria-label="Esci senza salvare"><span class="manual-desktop-label">Esci senza salvare</span><span class="manual-mobile-label" aria-hidden="true">×</span></button>
           </div>
         </div>
-        <div class="time-fields" id="manualTimedFields" style="display:none">
-          <div>
-            <label for="startTime">Ora di inizio</label>
-            <input type="time" id="startTime" value="08:00">
-          </div>
-          <div>
-            <label for="endTime">Ora di fine</label>
-            <input type="time" id="endTime" value="16:00">
-          </div>
-        </div>
-        <div id="manualChoices" class="shift-choices"></div>
-        <button class="primary-btn finish-wide" id="addManualEntry" type="button" style="display:none">Aggiungi turno a questo giorno</button>
-        <section class="manual-summary" aria-labelledby="manualDraftTitle">
-          <h3 id="manualDraftTitle">Turni in preparazione</h3>
-          <div id="manualDayEntries" class="manual-day-entries"></div>
-        </section>
-        <div class="panel-buttons">
-          <button class="secondary-btn" id="manualBack" type="button">Indietro</button>
-          <button class="primary-btn" id="manualNext" type="button">Avanti</button>
-        </div>
-        <button class="outline-btn finish-wide" id="finishManual" type="button">Completa inserimento</button>
-        <button class="secondary-btn finish-wide" id="exitManual" type="button">Esci senza salvare</button>
       </div>
 
       <div class="card success" id="manualFinish" style="display:none">
@@ -202,7 +221,7 @@
       </div>
 
       <div class="card" id="editEntry" style="display:none">
-        <h2 id="editDateTitle">Modifica turno</h2>
+        <h2 id="editDateTitle" tabindex="-1">Modifica turno</h2>
         <p class="panel-intro" id="currentShift"></p>
         <div id="editTimedEntries" class="manual-day-entries"></div>
         <div class="time-fields" id="editTimedFields" hidden>
@@ -265,7 +284,7 @@
         <fieldset class="theme-picker" aria-describedby="themeDescription">
           <legend>Tema dell’app</legend>
           <p id="themeDescription">Segui le impostazioni del dispositivo o scegli un tema.</p>
-          <div class="theme-options">
+          <div class="theme-options" id="themeOptions">
             <label><input id="theme-system" type="radio" name="app-theme" value="system" checked><span>Sistema</span></label>
             <label><input id="theme-light" type="radio" name="app-theme" value="light"><span>Chiaro</span></label>
             <label><input id="theme-dark" type="radio" name="app-theme" value="dark"><span>Scuro</span></label>
@@ -292,17 +311,18 @@
           <ul id="restoreCalendars"></ul>
           <div class="panel-buttons">
             <button id="restoreCancel" class="secondary-btn" type="button">Annulla</button>
-            <button id="restoreImport" class="primary-btn" type="button">Importa calendari</button>
+            <button id="restoreImport" class="primary-btn" type="button" aria-describedby="restoreSummary restoreCalendars">Importa calendari</button>
           </div>
         </div>
         <div id="restoreResult" hidden>
           <h4>Importazione completata</h4>
           <p id="restoreResultText"></p>
           <ul id="restoreResultNames"></ul>
-          <button id="restoreGoCalendars" class="outline-btn" type="button">Vai ai calendari</button>
+          <button id="restoreGoCalendars" class="outline-btn" type="button" aria-describedby="restoreResultText restoreResultNames">Vai ai calendari</button>
         </div>
       </div>
     </section>
+    </div>
     </div>
   </main>
 

@@ -2,6 +2,7 @@ import { formatDate, getContrastColor, keyOf, parseKey, escapeHtml } from '../se
 import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { getUsableActiveTypes } from '../services/type-utils.js';
+import { createSharedAxisTransition } from '../services/motion.js';
 
 const DEFAULT_TIMES = { startTime: '08:00', endTime: '16:00' };
 
@@ -14,6 +15,50 @@ export function createManualController(state, saveState, operationCoordinator, r
   let timeBaseline = null;
   let generatedIdSequence = 0;
   let calendarActivation = 0;
+  const mobile = globalThis.window?.matchMedia?.('(width < 600px)');
+  const viewport = globalThis.window?.visualViewport;
+  const dayMotion = createSharedAxisTransition(
+    document.getElementById('manualDayBody'), document.getElementById('manualDayContent')
+  );
+
+  function arrangeEditorActions() {
+    const finish = document.getElementById('finishManual');
+    const exit = document.getElementById('exitManual');
+    const focused = document.activeElement;
+    document.getElementById(mobile?.matches ? 'manualHeaderActions' : 'manualCompletionActions').append(finish, exit);
+    if ((focused === finish || focused === exit) && !document.getElementById('appDialog').open
+      && !focused.disabled && focused.getClientRects().length
+      && (document.activeElement === document.body || document.activeElement === focused)) {
+      focused.focus({ preventScroll: true });
+    }
+  }
+
+  function updateEditorViewport() {
+    const entry = document.getElementById('manualEntry');
+    if (!mobile?.matches || !document.getElementById('manualPanel').classList.contains('editing-day')) {
+      entry.style.height = '';
+      entry.style.top = '';
+      entry.classList.remove('manual-editor-short');
+      return;
+    }
+    const visible = viewport && viewport.scale === 1 ? viewport : null;
+    const height = visible?.height ?? globalThis.window.innerHeight;
+    entry.style.height = Number.isFinite(height) && height > 0 ? `${height}px` : '';
+    entry.style.top = visible ? `${visible.offsetTop}px` : '';
+    // At very low heights, let the whole editor scroll so fields remain reachable.
+    if (height < 280) entry.classList.add('manual-editor-short');
+    else entry.classList.remove('manual-editor-short');
+  }
+
+  mobile?.addEventListener('change', () => {
+    arrangeEditorActions();
+    document.getElementById('manualSavedSummary').open = !mobile.matches;
+    updateEditorViewport();
+  });
+  viewport?.addEventListener('resize', updateEditorViewport);
+  viewport?.addEventListener('scroll', updateEditorViewport);
+  globalThis.window?.addEventListener?.('resize', updateEditorViewport);
+  arrangeEditorActions();
 
   function captureCalendarOrigin() {
     const { activeCalendarId } = state;
@@ -74,9 +119,12 @@ export function createManualController(state, saveState, operationCoordinator, r
   }
 
   function hideSections() {
+    dayMotion.cancel();
     document.getElementById('manualSetup').style.display = 'none';
     document.getElementById('manualEntry').style.display = 'none';
     document.getElementById('manualFinish').style.display = 'none';
+    document.getElementById('manualPanel').classList.remove('editing-day');
+    updateEditorViewport();
   }
 
   function readTimeFields() {
@@ -132,7 +180,7 @@ export function createManualController(state, saveState, operationCoordinator, r
     document.getElementById('endTime').value = DEFAULT_TIMES.endTime;
     timeBaseline = DEFAULT_TIMES;
     document.querySelector('input[name="manualInsertionMode"][value="all-day"]').checked = true;
-    document.getElementById('manualTimedFields').style.display = 'none';
+    document.getElementById('manualTimedFields').hidden = true;
     document.getElementById('addManualEntry').style.display = 'none';
   }
 
@@ -222,6 +270,7 @@ export function createManualController(state, saveState, operationCoordinator, r
     const container = document.getElementById('manualSavedEntries');
     container.replaceChildren();
     const entries = entriesForDate(state.shifts, key);
+    document.getElementById('manualSavedTitle').textContent = `Turni già presenti (${entries.length})`;
     if (!entries.length) {
       const empty = document.createElement('p');
       empty.className = 'manual-summary-empty';
@@ -259,8 +308,10 @@ export function createManualController(state, saveState, operationCoordinator, r
   }
 
   function showDay({ preserveFields = false } = {}) {
-    hideSections();
+    document.getElementById('manualSetup').style.display = 'none';
+    document.getElementById('manualFinish').style.display = 'none';
     document.getElementById('manualEntry').style.display = 'block';
+    document.getElementById('manualPanel').classList.add('editing-day');
     document.querySelector('.progress').style.display = 'block';
     document.getElementById('finishManual').style.display = 'block';
     document.getElementById('manualBack').style.display = '';
@@ -284,12 +335,17 @@ export function createManualController(state, saveState, operationCoordinator, r
 
     document.getElementById('manualDateTitle').textContent = formatDate(key);
     document.getElementById('manualDateSubtitle').textContent = `Giorno ${manualIndex + 1} di ${totalDays}`;
+    document.getElementById('manualDateAnnouncement').textContent = `${formatDate(key)}. Giorno ${manualIndex + 1} di ${totalDays}.`;
     document.getElementById('manualProgress').style.width = `${((manualIndex + 1) / totalDays) * 100}%`;
 
     showChoices(manualSelected);
     document.getElementById('manualBack').disabled = false;
     document.getElementById('manualBack').textContent = 'Indietro';
     document.getElementById('manualNext').textContent = manualIndex === totalDays - 1 ? 'Termina' : 'Avanti';
+    document.getElementById('manualSavedSummary').open = !mobile?.matches;
+    document.getElementById('manualDayContent').scrollTop = 0;
+    document.getElementById('manualEditorLayout').scrollTop = 0;
+    updateEditorViewport();
   }
 
   function validateCurrentEntry() {
@@ -331,11 +387,19 @@ export function createManualController(state, saveState, operationCoordinator, r
     return result.warning ? dialog.warning(result.warning) : showShiftValidationWarning(result.validation, result.key);
   }
 
+  function focusEntryControl(control) {
+    if (!control || document.getElementById('manualEntry').style.display === 'none'
+      || document.getElementById('appDialog').open || control.disabled) return;
+    control.focus({ preventScroll: true });
+    control.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   async function saveCurrentDay() {
     if (!manualSelected) return true;
     const result = validateCurrentEntry();
     if (!result.entry) {
       await warnInvalidEntry(result);
+      focusEntryControl(result.focusTarget ?? document.getElementById('manualChoices').children[0]);
       return false;
     }
 
@@ -353,8 +417,10 @@ export function createManualController(state, saveState, operationCoordinator, r
 
   async function moveDay(step, isCurrent, controlId) {
     function showAdjacentDay() {
-      manualIndex += step;
-      showDay();
+      dayMotion.run(() => {
+        manualIndex += step;
+        showDay();
+      }, { direction: step });
     }
 
     if (!hasPendingEntryFields()) {
@@ -539,7 +605,7 @@ export function createManualController(state, saveState, operationCoordinator, r
         && document.getElementById('manualPanel').classList.contains('active')
         && target.getClientRects().length) target.focus();
     }
-    operation.result?.focusTarget?.focus();
+    if (operation.result?.focusTarget) focusEntryControl(operation.result.focusTarget);
 
     if (operation.result?.calendarMissing && recoverConflict) {
       await recoverConflict({ calendarMissing: true, isCurrent });
@@ -593,7 +659,7 @@ export function createManualController(state, saveState, operationCoordinator, r
   document.querySelectorAll('input[name="manualInsertionMode"]').forEach(radio => {
     radio.addEventListener('change', event => {
       insertionMode = event.target.value;
-      document.getElementById('manualTimedFields').style.display = insertionMode === 'timed' ? 'block' : 'none';
+      document.getElementById('manualTimedFields').hidden = insertionMode !== 'timed';
       updateAddButton();
     });
   });

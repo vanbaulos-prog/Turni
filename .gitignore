@@ -1,0 +1,5 @@
+# Metadati locali di Visual Studio
+/.vs/
+
+# Pagina diagnostica temporanea
+/web-share-diagnostica.html

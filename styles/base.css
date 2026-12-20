@@ -1,5 +1,17 @@
-:root {
+/* Older native-dialog implementations do not inherit custom properties into
+   ::backdrop. Share the existing palette at its source, including the fallback. */
+:root, :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
   --bg: #f6f1fa;
+  --scrim: rgba(25, 16, 33, .6);
+}
+
+:root[data-theme="dark"],
+:root[data-theme="dark"] :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
+  --bg: #15111b;
+  --scrim: rgba(0, 0, 0, .68);
+}
+
+:root {
   --surface: #fffbff;
   --ink: #211b29;
   --muted: #534a5e;
@@ -22,7 +34,6 @@
   --disabled-surface: #ece6ef;
   --disabled-ink: #655b6c;
   --shadow: 0 4px 16px rgba(39, 21, 58, .08);
-  --scrim: rgba(25, 16, 33, .6);
   --radius-small: 8px;
   --radius-medium: 12px;
   --radius-large: 20px;
@@ -35,6 +46,13 @@
   --space-5: 20px;
   --space-6: 24px;
   --control-size: 48px;
+  --type-label-small-size: .6875rem;
+  --type-label-medium-size: .75rem;
+  --type-label-large-size: .875rem;
+  --type-body-medium-size: .875rem;
+  --type-line-small: 1rem;
+  --type-line-medium: 1.25rem;
+  --type-calendar-day-size: .8125rem;
   --page-gutter: var(--space-3);
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -43,7 +61,6 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #15111b;
   --surface: #201a26;
   --ink: #f0e7f3;
   --muted: #cfc0d6;
@@ -66,7 +83,6 @@
   --disabled-surface: #3a3141;
   --disabled-ink: #b7a9bf;
   --shadow: 0 4px 16px rgba(0, 0, 0, .28);
-  --scrim: rgba(0, 0, 0, .68);
 }
 
 html { color-scheme: light; }
@@ -366,7 +382,13 @@ input[type="color"] {
 }
 
 .app-content:has(#calendarPanel.active) > #stateOperationStatus { grid-row: 2; }
-#calendarPanel.active { grid-row: 3; display: grid; grid-template-rows: minmax(0, 1fr); }
+.app-content:has(#calendarPanel.active) > .motion-panel-viewport {
+  grid-row: 3;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
+}
+#calendarPanel.active { display: grid; grid-template-rows: minmax(0, 1fr); }
 #calendarPanel.active > .card { overflow: auto; }
 
 @media (width < 600px) {

@@ -1,8 +1,67 @@
 import { formatDate, getContrastColor, keyOf, months, escapeHtml, parseKey } from '../services/date-utils.js';
 import { getShiftInterval } from '../services/shift-utils.js';
 import { isUsableTypeRecord } from '../services/type-utils.js';
+import { createFadeThroughTransition, createSharedAxisTransition } from '../services/motion.js';
+import { createDaySheetMotion, observeModalBackdrops } from '../services/sheet-motion.js';
 
 const daySheets = new WeakMap();
+let calendarViewMotion;
+let modalBackdrops;
+
+export function initializeCalendarViewMotion() {
+  calendarViewMotion?.destroy();
+  const viewport = document.getElementById('calendarViewViewport');
+  const content = document.getElementById('calendar');
+  const views = createFadeThroughTransition(viewport, { content: true });
+  // Independent instance of the approved F-SA implementation. The editor's
+  // instance, service code and parameters are not changed by calendar motion.
+  const periods = createSharedAxisTransition(content, viewport);
+  const cancel = () => { views.cancel(); periods.cancel(); };
+  const cancelPeriod = () => periods.cancel();
+  const scrollTarget = globalThis.window;
+  const scrollOptions = { capture: true, passive: true };
+  // Scroll does not bubble from the card. Capture also covers scrolling from
+  // controls outside the animated content and programmatic nested scrolling.
+  scrollTarget?.addEventListener?.('scroll', cancelPeriod, scrollOptions);
+
+  function layout() {
+    try {
+      if (typeof content?.animate !== 'function' || !viewport.getClientRects().length) return null;
+      const rect = viewport.getBoundingClientRect();
+      const ancestors = [];
+      for (let node = viewport.parentElement; node; node = node.parentElement) {
+        ancestors.push({ node, top: node.scrollTop, left: node.scrollLeft });
+      }
+      return { rect, ancestors };
+    } catch { return null; }
+  }
+
+  calendarViewMotion = {
+    cancel,
+    prepare(outgoing) { periods.cancel(); return views.prepare(outgoing); },
+    play: views.play,
+    discard: views.discard,
+    runPeriod(update, direction) {
+      views.cancel();
+      const before = layout();
+      // run() samples the currently visible period before its own cancellation.
+      // Rendering cancels old effects, but the detached prepared copy survives.
+      const result = periods.run(update, { direction });
+      const after = layout();
+      if (!before || !after
+        || ['top', 'left', 'width'].some(key => Math.abs(before.rect[key] - after.rect[key]) > 1)
+        || before.ancestors.some(({ node, top, left }) => node.scrollTop !== top || node.scrollLeft !== left)) {
+        periods.cancel();
+      }
+      return result;
+    },
+    destroy() {
+      cancel();
+      scrollTarget?.removeEventListener?.('scroll', cancelPeriod, scrollOptions);
+    }
+  };
+  return calendarViewMotion;
+}
 
 export function initializeDayDetail() {
   const detail = document.getElementById('dayDetail');
@@ -13,20 +72,29 @@ export function initializeDayDetail() {
   const app = document.querySelector('.app');
   const appDialog = document.getElementById('appDialog');
   const mobile = window.matchMedia('(width < 600px)');
+  const motion = createDaySheetMotion(sheet);
+  modalBackdrops?.disconnect();
+  modalBackdrops = observeModalBackdrops();
   let opener;
   let pressedBackdrop = false;
 
   function focusDay() {
     if (appDialog.open || app.inert || !panel.classList.contains('active')) return;
+    if ([...document.querySelectorAll('dialog[open]')].some(dialog => dialog !== sheet)) return;
     const target = opener && calendar.contains(opener) ? opener : calendar.querySelector('[tabindex="0"]');
     target?.focus();
   }
 
   function close(restoreFocus = false) {
+    motion.cancel();
     if (!sheet.open) return;
     sheet.close();
     if (restoreFocus) focusDay();
     opener = undefined;
+  }
+
+  function dismiss() {
+    motion.dismiss(() => close(true));
   }
 
   function arrangeDetail() {
@@ -41,7 +109,7 @@ export function initializeDayDetail() {
 
   sheet.addEventListener('cancel', event => {
     event.preventDefault();
-    close(true);
+    dismiss();
   });
   function isBackdrop(event) {
     if (event.target !== sheet) return false;
@@ -51,21 +119,22 @@ export function initializeDayDetail() {
 
   sheet.addEventListener('pointerdown', event => { pressedBackdrop = isBackdrop(event); });
   sheet.addEventListener('click', event => {
-    const dismiss = event.target.dataset?.closeDayDetail !== undefined || (pressedBackdrop && isBackdrop(event));
+    const requestedDismissal = event.target.dataset?.closeDayDetail !== undefined || (pressedBackdrop && isBackdrop(event));
     pressedBackdrop = false;
-    if (dismiss) close(true);
+    if (requestedDismissal) dismiss();
   });
   mobile.addEventListener('change', arrangeDetail);
   arrangeDetail();
 
   daySheets.set(detail, {
     open(button) {
-      if (!mobile.matches || sheet.open || appDialog.open || app.inert || app.getAttribute('aria-busy') === 'true'
+      if (!mobile.matches || (sheet.open && !motion.closing) || appDialog.open || app.inert || app.getAttribute('aria-busy') === 'true'
         || !panel.classList.contains('active')) return;
       opener = button;
       pressedBackdrop = false;
-      sheet.showModal();
+      if (!sheet.open) sheet.showModal();
       detail.querySelector('[data-close-day-detail]').focus();
+      motion.open();
     },
     close
   });
@@ -76,6 +145,7 @@ export function closeDayDetail() {
 }
 
 export function renderCalendarView(state) {
+  calendarViewMotion?.cancel();
   if (state.calendarView !== 'week' && state.calendarView !== 'list') {
     document.getElementById('prev').setAttribute('aria-label', 'Mese precedente');
     document.getElementById('next').setAttribute('aria-label', 'Mese successivo');
@@ -121,6 +191,7 @@ function getShiftEntries(state, key) {
 }
 
 export function renderCalendar(state) {
+  calendarViewMotion?.cancel();
   closeDayDetail();
   document.getElementById('monthTitle').textContent = `${months[state.shownMonth]} ${state.shownYear}`;
 
@@ -213,17 +284,15 @@ export function renderCalendar(state) {
     entries.slice(0, 2).forEach(entry => {
       if (entry.kind !== 'all-day' && entry.kind !== 'timed') return;
       const type = getType(state, entry.typeId);
-      if (!type) return;
-
-      const code = typeof type.code === 'string' && type.code.trim() ? type.code : entry.typeId;
+      const code = typeof type?.code === 'string' && type.code.trim() ? type.code : entry.typeId || 'Tipologia non disponibile';
       const shortCode = code.slice(0, 3);
       const label = document.createElement('span');
       label.className = 'shift-label';
       label.textContent = shortCode;
       label.title = entry.kind === 'timed'
-        ? `${code} ${entry.startTime}-${entry.endTime}`
-        : code;
-      if (validColor(type.color)) {
+        ? `${code}${!type ? ' · Tipologia non disponibile' : ''} ${entry.startTime}-${entry.endTime}`
+        : `${code}${!type ? ' · Tipologia non disponibile' : ''}`;
+      if (validColor(type?.color)) {
         label.style.background = type.color;
         label.style.color = getContrastColor(type.color);
       }
@@ -343,6 +412,12 @@ export function updateDayDetail(state) {
 }
 
 export function changeMonth(state, amount) {
+  const update = () => updatePeriod(state, amount);
+  return calendarViewMotion ? calendarViewMotion.runPeriod(update, amount) : update();
+}
+
+// Existing date rules and rendering remain synchronous and independent of WAAPI.
+function updatePeriod(state, amount) {
   if (state.calendarView === 'week') {
     const date = parseKey(state.selectedKey);
     date.setDate(date.getDate() + amount * 7);
@@ -410,7 +485,6 @@ export function renderWeek(state, container, selectDay, dates = weekDates(state.
     button.type = 'button';
     button.className = 'week-day';
     button.dataset.calendarDate = date;
-    button.setAttribute('aria-label', formatDate(date));
     button.setAttribute('aria-pressed', String(date === state.selectedKey));
     if (date === state.selectedKey) button.classList.add('selected');
     if (date === keyOf(new Date())) button.setAttribute('aria-current', 'date');

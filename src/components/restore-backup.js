@@ -70,6 +70,7 @@ export function initializeRestoreBackup({ coordinator, dialog, refreshCatalog, b
       const operation = await coordinator.run(async () => {
         const confirmed = await dialog.confirm({ title: 'Importare questi calendari?', message: 'I calendari del backup verranno aggiunti a quelli già presenti. Nessun calendario esistente verrà sostituito o eliminato.', primaryText: 'Importa calendari', secondaryText: 'Annulla' });
         if (!confirmed || request !== generation || !visible()) return { cancelled: true };
+        status.textContent = 'Importazione dei calendari in corso…';
         const result = await importData(selectedText);
         committed = true;
         let refreshFailed = false;

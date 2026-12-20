@@ -1,0 +1,156 @@
+/* TURNI motion foundation. Contracts and Material references: docs/design-system.md.
+   Only parameters consumed by implemented effects are instantiated here. */
+:root {
+  --motion-duration-short: 160ms;
+  --motion-duration-medium: 200ms;
+  --motion-duration-shared-axis: 300ms;
+  --motion-duration-fade-through: 300ms;
+  --motion-duration-selection-indicator: 250ms;
+  --motion-easing-emphasized-web: cubic-bezier(0.3, 0, 0, 1);
+  --motion-fade-through-threshold: 0.3;
+  --motion-fade-through-scale-enter: 0.92;
+  --motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --motion-easing-legacy: cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-easing-legacy-accelerate: cubic-bezier(0.4, 0, 1, 1);
+  --motion-easing-legacy-decelerate: cubic-bezier(0, 0, 0.2, 1);
+  --motion-distance-small: 8px;
+  --motion-distance-shared-axis: 30px;
+  --motion-shared-axis-fade-threshold: 0.3;
+  --motion-scale-enter: 0.98;
+  --motion-opacity-hidden: 0;
+  --motion-opacity-visible: 1;
+}
+
+/* A local clipping surface; neither the scroll viewport nor editor chrome is
+   transformed. Horizontal clipping lasts only while its body is animated. */
+.motion-shared-axis-viewport { position: relative; }
+.motion-shared-axis-viewport.motion-shared-axis-active { overflow-x: clip; }
+.motion-shared-axis-viewport.motion-shared-axis-active > :first-child {
+  position: relative;
+  z-index: 2;
+}
+.motion-shared-axis-viewport.motion-shared-axis-backward > :first-child { z-index: 0; }
+.manual-day-body { min-width: 0; display: flow-root; }
+.motion-shared-axis-viewport.motion-shared-axis-snapshot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  /* Flutter's _ExitTransition fades a stationary ColoredBox around its moving
+     child. Resolve fillColor to the editor's existing surface role on the Web. */
+  background: var(--surface);
+}
+
+/* This wrapper never transforms or becomes a scroll container, including in
+   the mobile editor. Only accepted main-destination changes add these classes. */
+.motion-panel-viewport { position: relative; min-width: 0; }
+.motion-panel-viewport.motion-fade-through-active { overflow: clip; }
+.motion-fade-through-incoming {
+  position: relative;
+  z-index: 1;
+  transform-origin: center;
+  background: var(--motion-fade-through-fill, var(--bg));
+}
+.motion-fade-through-snapshot {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: center;
+  background: var(--motion-fade-through-fill, var(--bg));
+  z-index: 2;
+}
+.motion-fade-through-snapshot[data-motion-source-id="calendarPanel"] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+.motion-fade-through-snapshot[data-motion-source-id="calendarPanel"] > .card { overflow: auto; }
+.motion-calendar-viewport { position: relative; min-width: 0; --motion-fade-through-fill: var(--surface); }
+.motion-calendar-viewport.motion-fade-through-active { overflow: clip; }
+.motion-calendar-snapshot { display: grid; }
+
+/* Product-approved capsule: Tabs indicator motion, native radio semantics.
+   Absolute decoration never takes a grid slot or receives input/focus. */
+.selection-indicator {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--accent-container);
+  border-radius: var(--radius-pill);
+  transform-origin: bottom left;
+}
+.theme-options.selection-indicator-ready input:checked + span { background: transparent; }
+
+/* Product choice, initially 2px for visual approval. Keep the existing scrim
+   as the unsupported-filter fallback. Never blur the application subtree. */
+:is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+.day-detail-sheet::backdrop { opacity: var(--day-sheet-scrim-opacity, 1); }
+.day-detail-sheet, .day-detail-sheet > .day-detail { transform-origin: top center; }
+:is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet).modal-backdrop-covered::backdrop {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--bg);
+    opacity: 1;
+  }
+}
+@media (forced-colors: active) {
+  .selection-indicator { display: none; }
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: Canvas;
+    opacity: 1;
+  }
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet) { border: 2px solid CanvasText; }
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet).modal-backdrop-covered::backdrop { background: transparent; }
+}
+
+/* No animation is the baseline, including browsers that do not evaluate this
+   preference query. Semantic state and the final layout are owned by the UI. */
+@media (prefers-reduced-motion: no-preference) {
+  .progress-bar {
+    /* Preserve the existing width contract; transform-based progress would also
+       require changes to the component's rendering, outside this migration. */
+    transition-property: width;
+    transition-duration: var(--motion-duration-medium);
+    transition-timing-function: var(--motion-easing-standard);
+  }
+
+  .app-dialog[open] {
+    animation-name: motion-surface-enter;
+    animation-duration: var(--motion-duration-short);
+    animation-timing-function: var(--motion-easing-emphasized-decelerate);
+    animation-fill-mode: none;
+  }
+}
+
+/* Reusable composition of fade, translate and scale for a surface that is
+   already open. No persistent transform, timer, or application callback. */
+@keyframes motion-surface-enter {
+  from {
+    opacity: var(--motion-opacity-hidden);
+    transform: translateY(var(--motion-distance-small)) scale(var(--motion-scale-enter));
+  }
+  to {
+    opacity: var(--motion-opacity-visible);
+    transform: translateY(0) scale(1);
+  }
+}

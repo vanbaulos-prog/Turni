@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { initializeRestoreBackup } from '../src/components/restore-backup.js';
 import { createOperationCoordinator } from '../src/services/operation-coordinator.js';
 import { FakeIndexedDB } from './fake-indexeddb.mjs';
@@ -38,6 +39,43 @@ async function select(ui, contents = '{}') {
   ui.element('restoreFile').files = [{ size: contents.length, text: async () => contents }];
   await ui.element('restoreFile').dispatch('change');
 }
+
+test('anteprima e risultato descrivono i comandi focalizzati senza regioni live duplicate', async t => {
+  const ui = setup(t, { preview: async () => ({ exportedAt: '2026-12-15T10:00:00Z', calendarCount: 1, typeCount: 1, shiftCount: 2,
+    calendars: [{ originalName: 'Lavoro', proposedName: 'Lavoro (2)', nameConflict: true, originIdConflict: true, warnings: ['mancante'] }] }) });
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="restoreImport"[^>]*aria-describedby="restoreSummary restoreCalendars"/);
+  assert.match(html, /id="restoreGoCalendars"[^>]*aria-describedby="restoreResultText restoreResultNames"/);
+  for (const id of ['restorePreview', 'restoreResult', 'restoreSummary', 'restoreCalendars', 'restoreResultText', 'restoreResultNames']) {
+    const tag = html.match(new RegExp(`<[^>]+id="${id}"[^>]*>`))[0];
+    assert.doesNotMatch(tag, /aria-live|role="(?:status|alert)"/);
+  }
+  await select(ui);
+  assert.equal(document.activeElement, ui.element('restoreImport'));
+  assert.match(ui.element('restoreSummary').textContent, /Calendari: 1.*turni: 2/);
+  const warning = ui.element('restoreCalendars').children[0].textContent;
+  for (const message of [/Lavoro \(2\)/, /non disponibile/, /copia indipendente/]) assert.match(warning, message);
+  assert.equal(ui.element('restoreStatus').textContent, '');
+  await ui.element('restoreImport').dispatch('click');
+  assert.equal(document.activeElement, ui.element('restoreGoCalendars'));
+  assert.match(ui.element('restoreResultText').textContent, /cambiati rispetto all’anteprima/);
+  assert.equal(ui.element('restoreResultNames').children[0].textContent, 'Lavoro (importato)');
+  assert.equal(ui.element('restoreStatus').textContent, '');
+});
+
+test('importazione annuncia attività dopo la conferma e conserva gli avvisi di aggiornamento', async t => {
+  let resolve;
+  const ui = setup(t, { importData: () => new Promise(r => { resolve = r; }), refreshCatalog: async () => { throw new Error('test'); } });
+  await select(ui);
+  const pending = ui.element('restoreImport').dispatch('click');
+  while (!resolve) await Promise.resolve();
+  assert.match(ui.element('restoreStatus').textContent, /in corso/);
+  resolve({ calendarCount: 1, typeCount: 1, shiftCount: 2, calendars: [{ name: 'Lavoro' }] });
+  await pending;
+  assert.match(ui.element('restoreResultText').textContent, /Impossibile aggiornare la lista/);
+  assert.equal(document.activeElement, ui.element('restoreGoCalendars'));
+  assert.equal(ui.element('restoreStatus').textContent, '');
+});
 
 test('anteprima non scrive, conferma importa una volta e mostra i nomi effettivi', async t => {
   const ui = setup(t);

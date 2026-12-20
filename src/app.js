@@ -9,9 +9,10 @@ import {
   switchActiveCalendar
 } from './services/active-calendar.js';
 import { createOperationCoordinator } from './services/operation-coordinator.js';
+import { createFadeThroughTransition, createSelectionIndicator } from './services/motion.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
 import { dialog } from './components/dialog.js';
-import { renderCalendarView, changeMonth, initializeDayDetail, closeDayDetail } from './components/calendar.js';
+import { renderCalendarView, changeMonth, initializeDayDetail, closeDayDetail, initializeCalendarViewMotion } from './components/calendar.js';
 import { createManualController } from './components/manual.js';
 import { createEditController, createConfigController } from './components/edit-config.js';
 import { initializeShare } from './components/share.js';
@@ -26,6 +27,10 @@ let editingOrigin;
 let calendarActions;
 let backupUi;
 let restoreUi;
+let panelMotion;
+let calendarViewMotion;
+let themeIndicator;
+let viewIndicator;
 
 export async function openShiftFromCalendar(date, shiftId, control) {
   return requestShiftEditor ? requestShiftEditor(date, shiftId, control) : false;
@@ -110,7 +115,7 @@ function initializeTheme() {
   function applyTheme() {
     const isDark = preference === 'system' ? systemTheme.matches : preference === 'dark';
     document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]').setAttribute('content', isDark ? '#151925' : '#5267d8');
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', isDark ? '#15111b' : '#f6f1fa');
   }
 
   for (const mode of ['system', 'light', 'dark']) {
@@ -120,6 +125,7 @@ function initializeTheme() {
       if (!option.checked || calendarInterfaceBlocked || coordinator.busy) return;
       preference = mode;
       applyTheme();
+      themeIndicator?.sync();
       try {
         localStorage.setItem(THEME_KEY, preference);
       } catch (error) {
@@ -131,9 +137,13 @@ function initializeTheme() {
     if (preference === 'system') applyTheme();
   });
   applyTheme();
+  themeIndicator = createSelectionIndicator(document.getElementById('themeOptions'),
+    ['system', 'light', 'dark'].map(mode => document.getElementById(`theme-${mode}`)));
 }
 
 function showPanel(panelId) {
+  calendarViewMotion?.cancel();
+  panelMotion?.cancel();
   if (panelId !== 'settingsPanel') backupUi?.leave();
   if (panelId !== 'settingsPanel') restoreUi?.leave();
   closeCalendarActions();
@@ -143,6 +153,8 @@ function showPanel(panelId) {
   for (const id of ['openCalendar', 'openConfig', 'openSettings']) {
     document.getElementById(id).setAttribute('aria-current', id === destination ? 'page' : 'false');
   }
+  themeIndicator?.sync({ animate: false });
+  viewIndicator?.sync({ animate: false });
 }
 
 function initializeNavigation() {
@@ -261,6 +273,8 @@ function focusCalendarOrigin({ date, action, shiftId } = {}) {
 
 function registerPanelTransitions(panels) {
   const calendarPanel = 'calendarPanel';
+  panelMotion = createFadeThroughTransition(document.getElementById('panelMotionViewport'));
+  const mainPanels = new Set([calendarPanel, 'configPanel', 'settingsPanel']);
   const detail = document.getElementById('dayDetail');
   let manualOrigin;
 
@@ -279,6 +293,11 @@ function registerPanelTransitions(panels) {
       && state.selectedKey === origin.date);
     if (!canStart() || !from || from === to || (requiredFrom && from !== requiredFrom) || !currentOrigin()) return;
 
+    calendarViewMotion?.cancel();
+    themeIndicator?.sync({ animate: false });
+    viewIndicator?.sync({ animate: false });
+    const motionTicket = mainPanels.has(from) && mainPanels.has(to)
+      ? panelMotion.prepare(document.getElementById(from)) : null;
     try {
       const transition = await stateOperationCoordinator.run(async () => {
         const leaving = panels[from]?.controller;
@@ -308,6 +327,9 @@ function registerPanelTransitions(panels) {
 
       if (!transition.started || calendarInterfaceBlocked || document.getElementById('appDialog').open) return;
       if (transition.result && activePanelId() === to) {
+        // The operation status/disabled controls have now been restored. Motion
+        // never extends the coordinator lock or observes its temporary layout.
+        panelMotion.play(motionTicket, document.getElementById(to));
         if (to === calendarPanel && from === 'editPanel') {
           focusCalendarOrigin(editingOrigin);
           editingOrigin = undefined;
@@ -327,6 +349,8 @@ function registerPanelTransitions(panels) {
       }
     } catch (error) {
       console.error('Cambio di pannello non completato:', error);
+    } finally {
+      panelMotion.discard(motionTicket);
     }
   }
 
@@ -1115,17 +1139,33 @@ async function initializeApp() {
     createFromSettings.disabled = calendars.length === 0;
   }
 
-  document.getElementById('prev').addEventListener('click', () => changeMonth(state, -1));
-  document.getElementById('next').addEventListener('click', () => changeMonth(state, 1));
+  const changePeriod = amount => {
+    panelMotion?.cancel();
+    changeMonth(state, amount);
+  };
+  document.getElementById('prev').addEventListener('click', () => changePeriod(-1));
+  document.getElementById('next').addEventListener('click', () => changePeriod(1));
 
+  calendarViewMotion = initializeCalendarViewMotion();
+  viewIndicator = createSelectionIndicator(document.getElementById('calendarViewOptions'),
+    ['calendarViewMonth', 'calendarViewWeek', 'calendarViewList'].map(id => document.getElementById(id)));
   for (const [id, view] of [['calendarViewMonth', 'month'], ['calendarViewWeek', 'week'], ['calendarViewList', 'list']]) {
     document.getElementById(id).addEventListener('change', event => {
       if (!event.target.checked || calendarInterfaceBlocked || coordinator.busy) return;
-      state.calendarView = view;
-      const date = new Date(...state.selectedKey.split('-').map((part, index) => Number(part) - (index === 1 ? 1 : 0)));
-      state.shownYear = date.getFullYear();
-      state.shownMonth = date.getMonth();
-      renderCalendarView(state);
+      if (state.calendarView === view) return;
+      panelMotion?.cancel();
+      const ticket = calendarViewMotion.prepare(document.getElementById('calendar'));
+      try {
+        state.calendarView = view;
+        const date = new Date(...state.selectedKey.split('-').map((part, index) => Number(part) - (index === 1 ? 1 : 0)));
+        state.shownYear = date.getFullYear();
+        state.shownMonth = date.getMonth();
+        renderCalendarView(state);
+        calendarViewMotion.play(ticket, document.getElementById('calendar'));
+        viewIndicator.sync();
+      } finally {
+        calendarViewMotion.discard(ticket);
+      }
     });
   }
 
