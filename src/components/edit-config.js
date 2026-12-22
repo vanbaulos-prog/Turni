@@ -1,5 +1,6 @@
 import { formatDate, keyOf, parseKey, escapeHtml } from '../services/date-utils.js';
 import { dialog } from './dialog.js';
+import { createSharedAxisStepTransition, createFadeThroughTransition } from '../services/motion.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { findActiveTypeCodeDuplicate, getUsableActiveTypes, isUsableTypeRecord, isValidTypeColor } from '../services/type-utils.js';
 
@@ -61,6 +62,11 @@ function trackCalendarOperations(state) {
 
 export function createEditController(state, saveState, returnAfterDeletion, operationCoordinator, recoverConflict) {
   const calendarOperations = trackCalendarOperations(state);
+  const stepMotion = createSharedAxisStepTransition(
+    document.getElementById('editStepBody'), document.getElementById('editStepViewport')
+  );
+  const detailsBody = document.getElementById('editDetailsBody');
+  const detailsMotion = createFadeThroughTransition(document.getElementById('editDetailsViewport'), { editor: true });
   let editDateKey = null;
   let editSelected = null;
   let editEntryId = null;
@@ -275,6 +281,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   function hideSections() {
+    detailsMotion.cancel();
+    stepMotion.cancel();
     document.getElementById('editSetup').style.display = 'none';
     document.getElementById('editEntry').style.display = 'none';
     document.getElementById('editDone').style.display = 'none';
@@ -339,86 +347,104 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   async function selectShift(date, id, trigger, direct) {
-    const focusOrigin = document.activeElement;
-    const dateField = document.getElementById('editDate');
-    const fromSetup = trigger === document.getElementById('loadEdit');
-    const section = document.getElementById(fromSetup ? 'editSetup' : 'editEntry');
-    let isCurrent = calendarOperations.capture();
-    const canContinue = () => isCurrent() && (direct ? direct.canOpen()
-      : section.style.display !== 'none' && (!fromSetup || dateField.value === date));
+    let motionTicket;
+    let detailsTicket;
+    let detailsChanged = false;
+    try {
+      const focusOrigin = document.activeElement;
+      const dateField = document.getElementById('editDate');
+      const fromSetup = trigger === document.getElementById('loadEdit');
+      const section = document.getElementById(fromSetup ? 'editSetup' : 'editEntry');
+      let isCurrent = calendarOperations.capture();
+      const canContinue = () => isCurrent() && (direct ? direct.canOpen()
+        : section.style.display !== 'none' && (!fromSetup || dateField.value === date));
 
-    const operation = await operationCoordinator.run(async () => {
-      if (!canContinue() || (loadedEditFields && !loadedEditFields.isCurrent())) return;
-      if (!date) {
-        await dialog.warning({ title: 'Data mancante', message: 'Seleziona una data.' });
-        return direct ? undefined : dateField;
+      if (fromSetup) motionTicket = stepMotion.prepare(1);
+      const switchingDetails = !direct && !fromSetup && date === editDateKey && id !== editEntryId;
+      if (switchingDetails) {
+        stepMotion.cancel();
+        detailsTicket = detailsMotion.prepare(detailsBody);
       }
-      if (direct && (typeof date !== 'string' || keyOf(parseKey(date)) !== date)) {
-        await dialog.warning({ title: 'Data non valida', message: 'La data del turno selezionato non è valida.' });
-        return;
-      }
-      if (fromSetup) {
-        if (date === editDateKey && editEntryId !== null) {
-          id = editEntryId;
-        } else {
-          const entries = state.shifts[date];
-          if (!Array.isArray(entries) || entries.length === 0) {
-            await dialog.warning({ title: 'Nessun turno trovato', message: 'Per questa data non risulta inserito nessun turno.' });
-            return dateField;
+      const operation = await operationCoordinator.run(async () => {
+        if (!canContinue() || (loadedEditFields && !loadedEditFields.isCurrent())) return;
+        if (!date) {
+          await dialog.warning({ title: 'Data mancante', message: 'Seleziona una data.' });
+          return direct ? undefined : dateField;
+        }
+        if (direct && (typeof date !== 'string' || keyOf(parseKey(date)) !== date)) {
+          await dialog.warning({ title: 'Data non valida', message: 'La data del turno selezionato non è valida.' });
+          return;
+        }
+        if (fromSetup) {
+          if (date === editDateKey && editEntryId !== null) {
+            id = editEntryId;
+          } else {
+            const entries = state.shifts[date];
+            if (!Array.isArray(entries) || entries.length === 0) {
+              await dialog.warning({ title: 'Nessun turno trovato', message: 'Per questa data non risulta inserito nessun turno.' });
+              return dateField;
+            }
+            id = entries[0]?.id;
           }
-          id = entries[0]?.id;
         }
-      }
 
-      let match = await resolveShift(date, id);
-      if (!canContinue() || !match) return trigger;
-      const sameShift = editDateKey === date && editEntryId === id;
-      const pending = direct ? hasPendingChanges() : hasPendingEditFields();
-      const sameKind = loadedEditFields?.timed === (match.entry.kind === 'timed');
-      const preserveProposal = pending && sameShift && sameKind;
-
-      if (pending && !preserveProposal) {
-        const confirmed = await dialog.confirm({
-          title: 'Scartare la modifica del turno?',
-          message: sameShift
-            ? 'Il turno ha cambiato modalità. Caricare il turno aggiornato scarterà la proposta non salvata.'
-            : 'Hai modifiche non salvate al turno selezionato. Cambiare turno scarterà la proposta.',
-          secondaryText: 'Resta qui',
-          primaryText: 'Scarta e continua'
-        });
-        if (!canContinue()) return;
-        if (!confirmed) {
-          if (fromSetup) dateField.value = editDateKey;
-          return trigger;
-        }
-        match = await resolveShift(date, id);
+        let match = await resolveShift(date, id);
         if (!canContinue() || !match) return trigger;
-      }
+        const sameShift = editDateKey === date && editEntryId === id;
+        const pending = direct ? hasPendingChanges() : hasPendingEditFields();
+        const sameKind = loadedEditFields?.timed === (match.entry.kind === 'timed');
+        const preserveProposal = pending && sameShift && sameKind;
 
-      if (!preserveProposal) {
-        calendarOperations.reset();
-        isCurrent = calendarOperations.capture();
-        if (direct) pendingDeletionIds.clear();
-        editDateKey = date;
-        editEntryId = id;
-        editSelected = match.entry.typeId;
-        populateEditFields(match.entry);
-      }
+        if (pending && !preserveProposal) {
+          const confirmed = await dialog.confirm({
+            title: 'Scartare la modifica del turno?',
+            message: sameShift
+              ? 'Il turno ha cambiato modalità. Caricare il turno aggiornato scarterà la proposta non salvata.'
+              : 'Hai modifiche non salvate al turno selezionato. Cambiare turno scarterà la proposta.',
+            secondaryText: 'Resta qui',
+            primaryText: 'Scarta e continua'
+          });
+          if (!canContinue()) return;
+          if (!confirmed) {
+            if (fromSetup) dateField.value = editDateKey;
+            return trigger;
+          }
+          match = await resolveShift(date, id);
+          if (!canContinue() || !match) return trigger;
+        }
 
-      if (direct) dateField.value = date;
-      hideSections();
-      document.getElementById('editEntry').style.display = 'block';
-      document.getElementById('editDateTitle').textContent = formatDate(date);
-      document.getElementById('currentShift').textContent = 'Turno attuale: ' + describeEntry(match.entry);
-      const activeButton = renderShiftEntries(match.entries);
-      showChoices();
-      direct?.onOpen();
-      return activeButton;
-    });
+        const changedRecord = switchingDetails && !sameShift;
+        if (!preserveProposal) {
+          calendarOperations.reset();
+          isCurrent = calendarOperations.capture();
+          if (direct) pendingDeletionIds.clear();
+          editDateKey = date;
+          editEntryId = id;
+          editSelected = match.entry.typeId;
+          populateEditFields(match.entry);
+        }
 
-    if (!isCurrent() || !operation.result) return false;
-    focusControl(operation.result, focusOrigin);
-    return true;
+        if (direct) dateField.value = date;
+        hideSections();
+        document.getElementById('editEntry').style.display = 'block';
+        document.getElementById('editDateTitle').textContent = formatDate(date);
+        document.getElementById('currentShift').textContent = 'Turno attuale: ' + describeEntry(match.entry);
+        const activeButton = renderShiftEntries(match.entries);
+        showChoices();
+        direct?.onOpen();
+        detailsChanged = changedRecord;
+        return activeButton;
+      });
+
+      if (!isCurrent() || !operation.result) return false;
+      if (fromSetup && document.getElementById('editEntry').style.display !== 'none') stepMotion.play(motionTicket);
+      if (detailsChanged) detailsMotion.play(detailsTicket, detailsBody);
+      focusControl(operation.result, focusOrigin);
+      return true;
+    } finally {
+      stepMotion.discard(motionTicket);
+      detailsMotion.discard(detailsTicket);
+    }
   }
 
   function openForShift(date, shiftId, { canOpen = () => true, onOpen = () => {} } = {}) {
@@ -432,14 +458,24 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   });
 
   document.getElementById('backEdit').addEventListener('click', async () => {
-    const isCurrent = calendarOperations.capture();
-    const operation = await operationCoordinator.run(() => {
-      if (!isCurrent() || document.getElementById('editEntry').style.display === 'none') return false;
-      hideSections();
-      document.getElementById('editSetup').style.display = 'block';
-      return true;
-    });
-    if (isCurrent() && operation.result) document.getElementById('editDate').focus();
+    detailsMotion.cancel();
+    let motionTicket;
+    try {
+      const isCurrent = calendarOperations.capture();
+      if (document.getElementById('editEntry').style.display !== 'none') motionTicket = stepMotion.prepare(-1);
+      const operation = await operationCoordinator.run(() => {
+        if (!isCurrent() || document.getElementById('editEntry').style.display === 'none') return false;
+        hideSections();
+        document.getElementById('editSetup').style.display = 'block';
+        return true;
+      });
+      if (isCurrent() && operation.result) {
+        stepMotion.play(motionTicket);
+        document.getElementById('editDate').focus();
+      }
+    } finally {
+      stepMotion.discard(motionTicket);
+    }
   });
 
   async function getSelectedEntryForDeletion() {
@@ -557,132 +593,138 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   });
 
   document.getElementById('saveEdit').addEventListener('click', async () => {
-    const isCurrent = calendarOperations.capture();
-    const operation = await operationCoordinator.run(async () => {
-    if (!isCurrent()) return;
-    if (loadedEditFields && !loadedEditFields.isCurrent()) return;
-    if (!editSelected) {
-      await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona il nuovo turno.' });
-      return;
-    }
-
-    const currentShift = state.shifts[editDateKey];
-    if (!Array.isArray(currentShift) || currentShift.length === 0) {
-      await dialog.warning({ title: 'Nessun turno trovato', message: 'Per questa data non risulta inserito nessun turno.' });
-      return;
-    }
-    const selectedIndex = currentShift.findIndex(entry => entry.id === editEntryId);
-    if (selectedIndex < 0) {
-      await dialog.warning({ title: 'Turno non disponibile', message: 'Il turno selezionato non è più disponibile. Ricarica la giornata e riprova.' });
-      return;
-    }
-
-    const matchingIds = Object.values(state.shifts)
-      .flatMap(entries => Array.isArray(entries) ? entries : [])
-      .filter(entry => entry?.id === editEntryId);
-    if (matchingIds.length !== 1) {
-      await dialog.warning({ title: 'Identificativo non univoco', message: 'Non è possibile identificare il turno in modo sicuro. Nessun dato è stato modificato.' });
-      return;
-    }
-
-    const selectedEntry = currentShift[selectedIndex];
-    if (selectedEntry.kind !== 'all-day' && selectedEntry.kind !== 'timed') {
-      await dialog.warning({ title: 'Turno non valido', message: 'La voce selezionata non ha un formato canonico valido.' });
-      return;
-    }
-    if (loadedEditFields && loadedEditFields.timed !== (selectedEntry.kind === 'timed')) {
-      await dialog.warning({
-        title: 'Modalità del turno cambiata',
-        message: 'Il turno è cambiato dopo il caricamento. Torna alla scelta della data e carica il turno aggiornato prima di salvare.'
-      });
-      return;
-    }
-
-    const candidateType = state.shiftTypes.find(type => isTypeRecord(type) && type.id === editSelected);
-    const isActiveUsableType = getUsableActiveTypes(state.shiftTypes).some(type => type.id === editSelected);
-    const isUnchangedArchivedType = selectedEntry.typeId === editSelected
-      && isUsableTypeRecord(candidateType)
-      && candidateType.archived === true
-      && state.shiftTypes.filter(type => isTypeRecord(type) && type.id === editSelected).length === 1;
-    if (!isActiveUsableType && !isUnchangedArchivedType) {
-      await dialog.warning({
-        title: 'Tipologia non disponibile',
-        message: 'La tipologia proposta non è più attiva o non è identificabile in modo univoco. Scegline una disponibile; nessun dato è stato modificato.'
-      });
-      return;
-    }
-
-    const candidate = { ...selectedEntry, typeId: editSelected };
-    if (candidate.kind === 'timed') {
-      candidate.startTime = document.getElementById('editStartTime').value;
-      candidate.endTime = document.getElementById('editEndTime').value;
-      delete candidate.endDate;
-    }
-
-    const interval = getShiftInterval(editDateKey, candidate);
-    if (!interval.valid) {
-      await showIntervalWarning(interval);
-      return;
-    }
-
-    if (candidate.kind === 'timed' && interval.endDate !== editDateKey) {
-      candidate.endDate = interval.endDate;
-    }
-
-    const validation = findShiftConflicts(state.shifts, editDateKey, candidate, { excludeId: editEntryId });
-    if (!validation.valid) {
-      if (validation.error) await showIntervalWarning(validation);
-      else await showConflictWarning(validation);
-      return;
-    }
-
-    const originalShifts = { ...state.shifts };
-    const originalEntry = { ...selectedEntry };
-    const proposal = { ...candidate };
-    state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex ? candidate : entry);
-    let result;
+    detailsMotion.cancel();
+    const motionTicket = document.getElementById('editEntry').style.display !== 'none'
+      ? stepMotion.prepare(1) : null;
     try {
-      result = await saveState(state);
-    } catch (error) {
-      state.shifts = originalShifts;
-      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${error?.message || String(error)}` });
-      return;
-    }
-    if (!result?.ok) {
-      state.shifts = originalShifts;
-      if (result?.status === 'calendar-not-found') return { calendarMissing: true };
-      if (result?.status === 'conflict' || result?.status === 'pending-realignment') return { recoverConflict: true, originalEntry, proposal };
-      await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}` });
-      return;
-    }
-    loadedEditFields = null;
-    if (result.warning) await dialog.warning({ title: 'Modifica salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
+      const isCurrent = calendarOperations.capture();
+      const operation = await operationCoordinator.run(async () => {
+      if (!isCurrent()) return;
+      if (loadedEditFields && !loadedEditFields.isCurrent()) return;
+      if (!editSelected) {
+        await dialog.warning({ title: 'Tipologia mancante', message: 'Seleziona il nuovo turno.' });
+        return;
+      }
 
-    const date = parseKey(editDateKey);
-    state.shownYear = date.getFullYear();
-    state.shownMonth = date.getMonth();
-    state.selectedKey = editDateKey;
+      const currentShift = state.shifts[editDateKey];
+      if (!Array.isArray(currentShift) || currentShift.length === 0) {
+        await dialog.warning({ title: 'Nessun turno trovato', message: 'Per questa data non risulta inserito nessun turno.' });
+        return;
+      }
+      const selectedIndex = currentShift.findIndex(entry => entry.id === editEntryId);
+      if (selectedIndex < 0) {
+        await dialog.warning({ title: 'Turno non disponibile', message: 'Il turno selezionato non è più disponibile. Ricarica la giornata e riprova.' });
+        return;
+      }
 
-    hideSections();
-    document.getElementById('editDone').style.display = 'block';
-    return { recoverConflict: false, completed: true };
-    });
-    if (!isCurrent()) return;
-    if (operation.result?.completed) {
-      const target = document.getElementById('returnAfterEdit');
-      if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
-        && document.getElementById('editPanel').classList.contains('active')
-        && target.getClientRects().length) target.focus();
-    }
-    if (!operation.started) {
-      await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
-      return;
-    }
-    if (operation.result?.calendarMissing) {
-      await recoverEditConflict({ operation: 'edit', calendarMissing: true, isCurrent });
-    } else if (operation.result?.recoverConflict) {
-      await reconcileEditAfterReload(operation.result.originalEntry, operation.result.proposal, isCurrent);
-    }
+      const matchingIds = Object.values(state.shifts)
+        .flatMap(entries => Array.isArray(entries) ? entries : [])
+        .filter(entry => entry?.id === editEntryId);
+      if (matchingIds.length !== 1) {
+        await dialog.warning({ title: 'Identificativo non univoco', message: 'Non è possibile identificare il turno in modo sicuro. Nessun dato è stato modificato.' });
+        return;
+      }
+
+      const selectedEntry = currentShift[selectedIndex];
+      if (selectedEntry.kind !== 'all-day' && selectedEntry.kind !== 'timed') {
+        await dialog.warning({ title: 'Turno non valido', message: 'La voce selezionata non ha un formato canonico valido.' });
+        return;
+      }
+      if (loadedEditFields && loadedEditFields.timed !== (selectedEntry.kind === 'timed')) {
+        await dialog.warning({
+          title: 'Modalità del turno cambiata',
+          message: 'Il turno è cambiato dopo il caricamento. Torna alla scelta della data e carica il turno aggiornato prima di salvare.'
+        });
+        return;
+      }
+
+      const candidateType = state.shiftTypes.find(type => isTypeRecord(type) && type.id === editSelected);
+      const isActiveUsableType = getUsableActiveTypes(state.shiftTypes).some(type => type.id === editSelected);
+      const isUnchangedArchivedType = selectedEntry.typeId === editSelected
+        && isUsableTypeRecord(candidateType)
+        && candidateType.archived === true
+        && state.shiftTypes.filter(type => isTypeRecord(type) && type.id === editSelected).length === 1;
+      if (!isActiveUsableType && !isUnchangedArchivedType) {
+        await dialog.warning({
+          title: 'Tipologia non disponibile',
+          message: 'La tipologia proposta non è più attiva o non è identificabile in modo univoco. Scegline una disponibile; nessun dato è stato modificato.'
+        });
+        return;
+      }
+
+      const candidate = { ...selectedEntry, typeId: editSelected };
+      if (candidate.kind === 'timed') {
+        candidate.startTime = document.getElementById('editStartTime').value;
+        candidate.endTime = document.getElementById('editEndTime').value;
+        delete candidate.endDate;
+      }
+
+      const interval = getShiftInterval(editDateKey, candidate);
+      if (!interval.valid) {
+        await showIntervalWarning(interval);
+        return;
+      }
+
+      if (candidate.kind === 'timed' && interval.endDate !== editDateKey) {
+        candidate.endDate = interval.endDate;
+      }
+
+      const validation = findShiftConflicts(state.shifts, editDateKey, candidate, { excludeId: editEntryId });
+      if (!validation.valid) {
+        if (validation.error) await showIntervalWarning(validation);
+        else await showConflictWarning(validation);
+        return;
+      }
+
+      const originalShifts = { ...state.shifts };
+      const originalEntry = { ...selectedEntry };
+      const proposal = { ...candidate };
+      state.shifts[editDateKey] = currentShift.map((entry, index) => index === selectedIndex ? candidate : entry);
+      let result;
+      try {
+        result = await saveState(state);
+      } catch (error) {
+        state.shifts = originalShifts;
+        await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${error?.message || String(error)}` });
+        return;
+      }
+      if (!result?.ok) {
+        state.shifts = originalShifts;
+        if (result?.status === 'calendar-not-found') return { calendarMissing: true };
+        if (result?.status === 'conflict' || result?.status === 'pending-realignment') return { recoverConflict: true, originalEntry, proposal };
+        await dialog.error({ title: 'Modifica non salvata', message: `Modifica non salvata: ${result?.error?.message || 'esito del salvataggio non valido.'}` });
+        return;
+      }
+      loadedEditFields = null;
+      if (result.warning) await dialog.warning({ title: 'Modifica salvata con avviso', message: `Dati salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
+
+      const date = parseKey(editDateKey);
+      state.shownYear = date.getFullYear();
+      state.shownMonth = date.getMonth();
+      state.selectedKey = editDateKey;
+
+      hideSections();
+      document.getElementById('editDone').style.display = 'block';
+      return { recoverConflict: false, completed: true };
+      });
+      if (!isCurrent()) return;
+      if (operation.result?.completed) {
+        stepMotion.play(motionTicket);
+        const target = document.getElementById('returnAfterEdit');
+        if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
+          && document.getElementById('editPanel').classList.contains('active')
+          && target.getClientRects().length) target.focus();
+      }
+      if (!operation.started) {
+        await dialog.warning({ title: 'Operazione in corso', message: 'Attendi il completamento del salvataggio in corso prima di avviare un’altra modifica.' });
+        return;
+      }
+      if (operation.result?.calendarMissing) {
+        await recoverEditConflict({ operation: 'edit', calendarMissing: true, isCurrent });
+      } else if (operation.result?.recoverConflict) {
+        await reconcileEditAfterReload(operation.result.originalEntry, operation.result.proposal, isCurrent);
+      }
+    } finally { stepMotion.discard(motionTicket); }
   });
 
   return { open, openForShift, hasPendingChanges, resetTransientState };

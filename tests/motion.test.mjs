@@ -1,7 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createSharedAxisTransition, createFadeThroughTransition, createSelectionIndicator } from '../src/services/motion.js';
+import { createSharedAxisTransition, createSharedAxisStepTransition, createFadeThroughTransition, createSelectionIndicator } from '../src/services/motion.js';
+
+test('stili Tema/Vista: capsula, focus e contrasto forzato restano distinti senza bordi decorativi', () => {
+  const panels = readFileSync(new URL('../styles/panels.css', import.meta.url), 'utf8');
+  const calendar = readFileSync(new URL('../styles/calendar.css', import.meta.url), 'utf8');
+  const motion = readFileSync(new URL('../styles/motion.css', import.meta.url), 'utf8');
+  assert.match(panels, /\.theme-options\s*\{[^}]*border: 1px solid transparent/);
+  assert.match(panels, /label \+ label \{ border-inline-start: 1px solid transparent/);
+  assert.doesNotMatch(panels, /input:checked \+ span::after \{ border-color: var\(--accent\)/);
+  assert.doesNotMatch(calendar, /\.calendar-view-picker \.theme-options(?:::before| label \+ label::before)/);
+  assert.match(panels, /input:enabled:focus-visible \+ span\s*\{\s*outline: 3px solid var\(--focus\)/);
+  assert.match(panels, /input:checked \+ span::after \{ border-color: CanvasText/);
+  assert.match(panels, /outline: 3px dashed Highlight; outline-offset: 2px/);
+  assert.match(panels, /label:hover input:enabled \+ span/);
+  assert.match(panels, /label:active input:enabled \+ span/);
+  assert.match(motion, /\.theme-options.selection-indicator-ready input:checked \+ span \{ background: transparent/);
+  assert.match(motion, /forced-colors: active[\s\S]*\.selection-indicator \{ display: none/);
+});
+
+test('stili azioni calendario: superficie trasparente, area touch e focus con ripiego di sistema', () => {
+  const calendar = readFileSync(new URL('../styles/calendar.css', import.meta.url), 'utf8');
+  const base = readFileSync(new URL('../styles/base.css', import.meta.url), 'utf8');
+  assert.match(calendar, /\.calendar-toolbar-toggle\s*\{[^}]*width: var\(--control-size\)[^}]*border-color: transparent;[^}]*background: transparent/);
+  assert.match(calendar, /\.calendar-toolbar-toggle:enabled:hover/);
+  assert.match(calendar, /\.calendar-toolbar-toggle:enabled:active/);
+  assert.match(calendar, /\.calendar-toolbar-toggle:focus-visible \{ outline: 3px dashed Highlight/);
+  assert.match(calendar, /border-color: ButtonText; background: ButtonFace; color: ButtonText/);
+  assert.match(base, /:where\(button, input, select\):focus-visible\s*\{\s*outline: 3px solid var\(--focus\)/);
+  assert.doesNotMatch(calendar, /\.calendar-toolbar-toggle[^{}]*\{[^}]*(?:transition|animation|outline:\s*(?:0|none))/);
+});
 
 // Controlled DOM/WAAPI doubles: validate lifecycle and orchestration, not pixels
 // or the browser's interpolation. Visual approval is supplied by the user.
@@ -164,6 +193,315 @@ function setup(t) {
 }
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+function setupEditorDetails(t) {
+  const ui = setup(t);
+  const motion = createFadeThroughTransition(ui.viewport, { editor: true });
+  t.after(() => motion.cancel());
+  return { ...ui, motion, copies: () => ui.viewport.querySelectorAll('.motion-fade-through-snapshot') };
+}
+
+test('Fade Through dettagli: markup circoscritto a orari e tipologie', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../styles/motion.css', import.meta.url), 'utf8');
+  assert.match(css, /\.motion-editor-details-viewport\s*\{[^}]*margin-bottom: var\(--space-4\)/);
+  assert.match(css, /\.edit-details-body > \.shift-choices \{ margin-bottom: 0; \}/);
+  const stack = [], ancestors = new Map();
+  const voidTags = new Set(['meta', 'link', 'input', 'img', 'br', 'hr']);
+  for (const [, closing, tag, attributes] of html.matchAll(/<(\/?)([a-z][\w-]*)([^>]*)>/gi)) {
+    if (closing) { stack.pop(); continue; }
+    const id = attributes.match(/\bid="([^"]+)"/)?.[1];
+    if (id) ancestors.set(id, stack.filter(Boolean));
+    if (!voidTags.has(tag) && !/\/\s*$/.test(attributes)) stack.push(id);
+  }
+  for (const id of ['editTimedFields', 'editChoices']) assert.ok(ancestors.get(id).includes('editDetailsBody'));
+  for (const id of ['editDateTitle', 'currentShift', 'editTimedEntries', 'backEdit', 'saveEdit', 'deleteSelectedShift']) {
+    assert.equal(ancestors.get(id).includes('editDetailsViewport'), false);
+  }
+});
+
+test('Fade Through dettagli: profilo Flutter 90/210, scala e copia inerte senza layout calendario', async t => {
+  const ui = setupEditorDetails(t);
+  const ticket = ui.motion.prepare(ui.content);
+  ui.content.textContent = 'new shift';
+  ui.motion.play(ticket, ui.content);
+  const [out, enter, scale] = ui.animations;
+  assert.equal(out.options.duration, 90);
+  assert.equal(out.options.easing, 'cubic-bezier(0.4, 0, 1, 1)');
+  assert.equal(enter.options.delay, 90);
+  assert.equal(enter.options.duration, 210);
+  assert.equal(enter.options.easing, 'cubic-bezier(0, 0, 0.2, 1)');
+  assert.deepEqual(scale.keyframes, [{ transform: 'scale(0.92)' }, { transform: 'scale(1)' }]);
+  assert.ok(ui.animations.every(animation => animation.startTime === 1234));
+  assert.equal(ui.copies()[0].inert, true);
+  assert.equal(ui.copies()[0].getAttribute('aria-hidden'), 'true');
+  assert.equal(ui.copies()[0].querySelectorAll('[id]').length, 0);
+  assert.equal(ui.copies()[0].classList.contains('motion-calendar-snapshot'), false);
+  ui.animations.forEach(animation => animation.finish()); await flush();
+  assert.equal(ui.copies().length, 0);
+  assert.equal(ui.content.textContent, 'new shift');
+});
+
+for (const timing of ['before', 'after']) {
+  test(`Fade Through dettagli: focus interno ${timing} cattura usa il risultato statico`, t => {
+    const ui = setupEditorDetails(t);
+    if (timing === 'before') ui.document.activeElement = ui.input;
+    const ticket = ui.motion.prepare(ui.content);
+    ui.document.activeElement = ui.input;
+    ui.motion.play(ticket, ui.content);
+    assert.equal(ui.animations.length, 0);
+    assert.equal(ui.document.activeElement, ui.input);
+    assert.equal(ui.copies().length, 0);
+  });
+}
+
+for (const change of ['top', 'width', 'scroll']) {
+  test(`Fade Through dettagli: ${change} variato prima della presentazione usa fallback`, t => {
+    const ui = setupEditorDetails(t);
+    const ticket = ui.motion.prepare(ui.content);
+    if (change === 'scroll') ui.viewport.scrollTop = 100;
+    else ui.viewport.rect = { ...ui.viewport.getBoundingClientRect(), [change]: 320 };
+    ui.motion.play(ticket, ui.content);
+    assert.equal(ui.animations.length, 0);
+    assert.equal(ui.copies().length, 0);
+  });
+}
+
+test('Fade Through dettagli: 50 selezioni, focus e reduced motion eliminano fill e copie', t => {
+  const ui = setupEditorDetails(t);
+  for (let index = 0; index < 50; index++) {
+    const ticket = ui.motion.prepare(ui.content);
+    ui.content.textContent = String(index);
+    ui.motion.play(ticket, ui.content);
+    assert.equal(ui.copies().length, 1);
+  }
+  ui.content.dispatchEvent(new Event('focusin'));
+  assert.equal(ui.copies().length, 0);
+  ui.motion.play(ui.motion.prepare(ui.content), ui.content);
+  ui.preference.matches = false;
+  ui.preference.dispatchEvent(new Event('change'));
+  assert.equal(ui.copies().length, 0);
+  assert.equal(ui.content.textContent, '49');
+  assert.ok(ui.animations.every(animation => animation.cancelled));
+});
+
+test('Fade Through dettagli: resize osservato elimina effetti e osservatori', t => {
+  const ui = setupEditorDetails(t);
+  let resize, disconnected = false;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() { disconnected = true; }
+  } });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'ResizeObserver', previous) : delete globalThis.ResizeObserver);
+  ui.motion.play(ui.motion.prepare(ui.content), ui.content);
+  ui.viewport.rect = { top: 0, left: 0, width: 393, height: 300 };
+  resize();
+  assert.equal(ui.copies().length, 0);
+  assert.equal(disconnected, true);
+});
+
+for (const failure of ['reduced', 'api', 'partial']) {
+  test(`Fade Through dettagli: fallback ${failure} mantiene il contenuto aggiornato`, t => {
+    const ui = setupEditorDetails(t);
+    if (failure === 'reduced') ui.preference.matches = false;
+    if (failure === 'api') ui.content.animate = undefined;
+    // The animation fixture shares the environment through each element.
+    if (failure === 'partial') ui.content.environment.throwOnAnimation = 2;
+    const ticket = ui.motion.prepare(ui.content);
+    ui.content.textContent = 'accepted';
+    ui.motion.play(ticket, ui.content);
+    assert.equal(ui.copies().length, 0);
+    assert.equal(ui.content.textContent, 'accepted');
+    assert.ok(ui.animations.every(animation => animation.cancelled));
+  });
+}
+
+for (const direction of [1, -1]) {
+  test(`fasi Modifica ${direction}: ricetta Flutter e focus iniziale immediato`, async t => {
+    const ui = setup(t);
+    const motion = createSharedAxisStepTransition(ui.content, ui.viewport);
+    t.after(() => motion.cancel());
+    ui.document.activeElement = ui.input;
+    const ticket = motion.prepare(direction);
+    assert.ok(ticket);
+    assert.equal(ui.animations.length, 0);
+    ui.content.textContent = 'accepted step';
+    motion.play(ticket);
+    ui.content.dispatchEvent(new Event('focusin'));
+    assert.equal(ui.snapshots().length, 1);
+    assert.equal(ui.document.activeElement, ui.input);
+    const [exit, enter, fadeOut, fadeIn] = ui.animations;
+    assert.equal(exit.keyframes.at(-1).transform, `translateX(${-direction * 30}px)`);
+    assert.equal(enter.keyframes[0].transform, `translateX(${direction * 30}px)`);
+    assert.equal(exit.options.duration, 300);
+    assert.equal(enter.options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
+    assert.equal(fadeOut.options.duration, 90);
+    assert.equal(fadeIn.options.delay, 90);
+    assert.equal(fadeIn.options.duration, 210);
+    assert.ok(ui.animations.every(animation => animation.startTime === 1234));
+    assert.equal(ui.viewport.classList.contains('motion-shared-axis-backward'), direction < 0);
+    assert.equal(ui.snapshots()[0].inert, true);
+    assert.equal(ui.snapshots()[0].querySelectorAll('[id]').length, 0);
+    ui.animations.forEach(animation => animation.finish());
+    await flush();
+    assert.equal(ui.snapshots().length, 0);
+  });
+}
+
+test('fasi Modifica: ticket scartati o superati non avviano effetti', t => {
+  const ui = setup(t);
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport);
+  t.after(() => motion.cancel());
+  const rejected = motion.prepare();
+  motion.discard(rejected); motion.play(rejected);
+  const stale = motion.prepare(), current = motion.prepare(-1);
+  motion.play(stale);
+  assert.equal(ui.animations.length, 0);
+  motion.play(current);
+  assert.equal(ui.animations.length, 4);
+});
+
+for (const change of ['width', 'scroll', 'reduced', 'hidden']) {
+  test(`fasi Modifica: ${change} fra cattura e presentazione conserva il risultato statico`, t => {
+    const ui = setup(t);
+    const motion = createSharedAxisStepTransition(ui.content, ui.viewport);
+    const ticket = motion.prepare();
+    if (change === 'width') ui.viewport.rect = { top: 0, left: 0, width: 320, height: 400 };
+    if (change === 'scroll') ui.viewport.scrollTop = 100;
+    if (change === 'reduced') ui.preference.matches = false;
+    if (change === 'hidden') ui.viewport.hidden = true;
+    motion.play(ticket);
+    assert.equal(ui.animations.length, 0);
+    assert.equal(ui.snapshots().length, 0);
+  });
+}
+
+test('fasi Modifica: 50 ritorni rapidi e input eliminano copie e callback superate', async t => {
+  const ui = setup(t);
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport);
+  t.after(() => motion.cancel());
+  for (let index = 0; index < 50; index++) {
+    const ticket = motion.prepare(index % 2 ? -1 : 1);
+    ui.content.textContent = String(index);
+    motion.play(ticket);
+    assert.equal(ui.snapshots().length, 1);
+  }
+  ui.content.dispatchEvent(new Event('pointerdown'));
+  await flush();
+  assert.equal(ui.snapshots().length, 0);
+  assert.equal(ui.content.textContent, '49');
+  assert.ok(ui.animations.every(animation => animation.cancelled));
+});
+
+test('fasi Modifica: Tab esterno e movimento ridotto dinamico puliscono gli effetti', t => {
+  const ui = setup(t);
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport);
+  t.after(() => motion.cancel());
+  motion.play(motion.prepare());
+  ui.window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Tab' }));
+  assert.equal(ui.snapshots().length, 0);
+  motion.play(motion.prepare(-1));
+  ui.preference.matches = false;
+  ui.preference.dispatchEvent(new Event('change'));
+  assert.equal(ui.snapshots().length, 0);
+});
+
+test('fasi Modifica: variazione di geometria osservata rimuove copia e listener', t => {
+  const ui = setup(t);
+  let resize, disconnected = false;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() { disconnected = true; }
+  } });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'ResizeObserver', previous) : delete globalThis.ResizeObserver);
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport);
+  motion.play(motion.prepare());
+  ui.viewport.rect = { top: 0, left: 0, width: 393, height: 300 };
+  resize();
+  assert.equal(disconnected, true);
+  ui.assertClean();
+});
+
+for (const direction of [1, -1]) {
+  test(`fasi Inserimento ${direction}: cambio di frame conserva ricetta e copia alle coordinate originarie`, t => {
+    const ui = setup(t);
+    const motion = createSharedAxisStepTransition(ui.content, ui.viewport, { frameChange: true });
+    t.after(() => motion.cancel());
+    const ticket = motion.prepare(direction);
+    ui.viewport.rect = { top: 50, left: 12, width: 393, height: 640 };
+    motion.play(ticket);
+    const copy = ui.snapshots()[0];
+    assert.equal(copy.style.position, 'fixed');
+    assert.equal(copy.style.left, '0px');
+    assert.equal(copy.style.width, '600px');
+    assert.equal(ui.animations.length, 4);
+    assert.equal(ui.animations[0].keyframes.at(-1).transform, `translateX(${-direction * 30}px)`);
+    assert.equal(ui.animations[1].options.duration, 300);
+    ui.window.visualViewport.dispatchEvent(new Event('resize'));
+    assert.equal(ui.snapshots().length, 0);
+  });
+}
+
+test('fasi Inserimento: tastiera cambiata durante una conferma usa il risultato statico', t => {
+  const ui = setup(t);
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport, { frameChange: true });
+  const ticket = motion.prepare();
+  ui.window.visualViewport.height = 250;
+  motion.play(ticket);
+  assert.equal(ui.animations.length, 0);
+  assert.equal(ui.snapshots().length, 0);
+});
+
+test('fasi Inserimento: copia preserva stili dipendenti dagli ID prima di rimuoverli', t => {
+  const ui = setup(t);
+  const computed = globalThis.getComputedStyle;
+  Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: node => ({
+    ...computed(node), getPropertyValue: name => name === 'padding' ? '0px' : computed(node).getPropertyValue(name)
+  }) });
+  const originalClone = ui.viewport.cloneNode.bind(ui.viewport);
+  ui.viewport.cloneNode = () => {
+    const copy = originalClone(true);
+    for (const node of [copy, ...copy.querySelectorAll('*')]) {
+      node.style.setProperty = (name, value) => { node.style[name] = value; };
+    }
+    return copy;
+  };
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport, { frameChange: true });
+  t.after(() => motion.cancel());
+  motion.play(motion.prepare());
+  assert.equal(ui.snapshots()[0].firstElementChild.style.padding, '0px');
+  assert.equal(ui.snapshots()[0].querySelectorAll('[id]').length, 0);
+});
+
+test('fasi Inserimento: 50 cambi di frame, interazione e preferenza ridotta puliscono le copie', t => {
+  const ui = setup(t);
+  const motion = createSharedAxisStepTransition(ui.content, ui.viewport, { frameChange: true });
+  t.after(() => motion.cancel());
+  for (let index = 0; index < 50; index++) {
+    const ticket = motion.prepare(index % 2 ? -1 : 1);
+    ui.viewport.rect = { top: index % 2 ? 100 : 0, left: 0, width: 393, height: 640 };
+    motion.play(ticket);
+    assert.equal(ui.snapshots().length, 1);
+  }
+  ui.content.dispatchEvent(new Event('keydown'));
+  assert.equal(ui.snapshots().length, 0);
+  ui.preference.matches = false;
+  motion.play(motion.prepare());
+  assert.equal(ui.snapshots().length, 0);
+  assert.ok(ui.animations.every(animation => animation.cancelled));
+});
+
+test('fasi Inserimento: frame mobile stabile e contenitori di scorrimento preservati nel CSS', () => {
+  const css = readFileSync(new URL('../styles/panels.css', import.meta.url), 'utf8');
+  assert.match(css, /#manualPanel\.editing-day #manualStepViewport\s*\{[^}]*position: fixed;[^}]*overflow: hidden/);
+  assert.match(css, /#manualPanel\.editing-day #manualStepBody > #manualEntry \{ position: static; \}/);
+  assert.match(css, /\.manual-editor-content\s*\{[^}]*overflow: auto/);
+  assert.match(css, /\.manual-editor-short \.manual-editor-layout[^}]*overflow: auto/);
+});
 
 for (const direction of [1, -1]) {
   test(`Shared Axis ${direction}: rendering immediato e quattro tracce conformi al pin Flutter`, t => {

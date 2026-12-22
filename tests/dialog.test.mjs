@@ -97,6 +97,34 @@ async function setup(t) {
   return { dialog, modal, title, actions, opener, openerInitiallyDisabled, document, prompt, pressEnter, pressEscape };
 }
 
+test('dialoghi generali accodati risolvono una volta e la chiusura nativa precede la richiesta successiva', async t => {
+  const ui = await setup(t);
+  const first = ui.dialog.confirm({ title: 'Prima richiesta' });
+  const second = ui.dialog.info({ title: 'Seconda richiesta' });
+  assert.equal(ui.title.textContent, 'Prima richiesta');
+  ui.actions.children[1].click();
+  assert.equal(ui.modal.open, false);
+  assert.equal(await first, true);
+  assert.equal(ui.title.textContent, 'Seconda richiesta');
+  assert.equal(ui.modal.open, true);
+  ui.pressEscape();
+  assert.equal(await second, false);
+  assert.equal(ui.document.activeElement, ui.opener);
+  assert.equal(ui.modal.closeCount, 2);
+});
+
+test('chiusura nativa esterna conserva il risultato di annullamento e la coda', async t => {
+  const ui = await setup(t);
+  const first = ui.dialog.confirm({ title: 'Chiusa esternamente' });
+  const second = ui.dialog.confirm({ title: 'Conferma successiva' });
+  ui.modal.close();
+  assert.equal(await first, false);
+  assert.equal(ui.title.textContent, 'Conferma successiva');
+  ui.actions.children[1].click();
+  assert.equal(await second, true);
+  assert.equal(ui.document.activeElement, ui.opener);
+});
+
 test('il prompt usa il dialogo esistente, associa campo e guida, e restituisce il focus dopo Invio', async t => {
   const ui = await setup(t);
   assert.equal(ui.openerInitiallyDisabled, true);

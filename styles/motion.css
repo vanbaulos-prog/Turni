@@ -1,7 +1,7 @@
 /* TURNI motion foundation. Contracts and Material references: docs/design-system.md.
    Only parameters consumed by implemented effects are instantiated here. */
 :root {
-  --motion-duration-short: 160ms;
+  --motion-material-surfaces: 1;
   --motion-duration-medium: 200ms;
   --motion-duration-shared-axis: 300ms;
   --motion-duration-fade-through: 300ms;
@@ -10,14 +10,11 @@
   --motion-fade-through-threshold: 0.3;
   --motion-fade-through-scale-enter: 0.92;
   --motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
-  --motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
   --motion-easing-legacy: cubic-bezier(0.4, 0, 0.2, 1);
   --motion-easing-legacy-accelerate: cubic-bezier(0.4, 0, 1, 1);
   --motion-easing-legacy-decelerate: cubic-bezier(0, 0, 0.2, 1);
-  --motion-distance-small: 8px;
   --motion-distance-shared-axis: 30px;
   --motion-shared-axis-fade-threshold: 0.3;
-  --motion-scale-enter: 0.98;
   --motion-opacity-hidden: 0;
   --motion-opacity-visible: 1;
 }
@@ -32,6 +29,9 @@
 }
 .motion-shared-axis-viewport.motion-shared-axis-backward > :first-child { z-index: 0; }
 .manual-day-body { min-width: 0; display: flow-root; }
+.edit-step-body { min-width: 0; display: flow-root; }
+.manual-step-body { min-width: 0; display: flow-root; }
+.restore-motion-body, .restore-state { min-width: 0; display: flow-root; }
 .motion-shared-axis-viewport.motion-shared-axis-snapshot {
   position: absolute;
   inset: 0;
@@ -77,6 +77,16 @@
 .motion-calendar-viewport { position: relative; min-width: 0; --motion-fade-through-fill: var(--surface); }
 .motion-calendar-viewport.motion-fade-through-active { overflow: clip; }
 .motion-calendar-snapshot { display: grid; }
+.motion-editor-details-viewport {
+  position: relative;
+  min-width: 0;
+  margin-bottom: var(--space-4);
+  --motion-fade-through-fill: var(--surface);
+}
+.motion-editor-details-viewport.motion-fade-through-active { overflow: clip; }
+.edit-details-body { display: flow-root; min-width: 0; }
+/* Preserve the existing collapsed gap before the editor's action row. */
+.edit-details-body > .shift-choices { margin-bottom: 0; }
 
 /* Product-approved capsule: Tabs indicator motion, native radio semantics.
    Absolute decoration never takes a grid slot or receives input/focus. */
@@ -92,19 +102,26 @@
 
 /* Product choice, initially 2px for visual approval. Keep the existing scrim
    as the unsupported-filter fallback. Never blur the application subtree. */
-:is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
+.motion-modal-backdrop { background: var(--scrim); }
+@supports (backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px)) {
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop,
+  .motion-modal-backdrop {
+    background: var(--modal-blur-scrim);
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+  }
 }
-.day-detail-sheet::backdrop { opacity: var(--day-sheet-scrim-opacity, 1); }
-.day-detail-sheet, .day-detail-sheet > .day-detail { transform-origin: top center; }
+.day-detail-sheet::backdrop, .calendar-toolbar-sheet::backdrop { opacity: var(--day-sheet-scrim-opacity, 1); }
+.day-detail-sheet, .day-detail-sheet > .day-detail,
+.calendar-toolbar-sheet, .calendar-toolbar-sheet > .calendar-toolbar-menu { transform-origin: top center; }
 :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet).modal-backdrop-covered::backdrop {
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 @media (prefers-reduced-transparency: reduce) {
-  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop,
+  .motion-modal-backdrop {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: var(--bg);
@@ -113,7 +130,8 @@
 }
 @media (forced-colors: active) {
   .selection-indicator { display: none; }
-  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
+  :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop,
+  .motion-modal-backdrop {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: Canvas;
@@ -134,23 +152,22 @@
     transition-timing-function: var(--motion-easing-standard);
   }
 
-  .app-dialog[open] {
-    animation-name: motion-surface-enter;
-    animation-duration: var(--motion-duration-short);
-    animation-timing-function: var(--motion-easing-emphasized-decelerate);
-    animation-fill-mode: none;
-  }
 }
 
-/* Reusable composition of fade, translate and scale for a surface that is
-   already open. No persistent transform, timer, or application callback. */
-@keyframes motion-surface-enter {
-  from {
-    opacity: var(--motion-opacity-hidden);
-    transform: translateY(var(--motion-distance-small)) scale(var(--motion-scale-enter));
-  }
-  to {
-    opacity: var(--motion-opacity-visible);
-    transform: translateY(0) scale(1);
-  }
+/* Material Web surface presentation. Exits have no input or modal ownership. */
+.motion-surface-exit { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+.motion-modal-backdrop { position: absolute; inset: 0; }
+.app-dialog.motion-material-dialog { isolation: isolate; background: transparent; border-color: transparent; box-shadow: none; }
+.app-dialog.motion-material-dialog::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: inherit;
+  box-shadow: var(--shadow);
+  pointer-events: none;
 }
+.app-dialog.motion-material-dialog > * { position: relative; z-index: 1; }
+.motion-menu-body { display: grid; min-width: 0; }
+.motion-menu-active { overflow: hidden; }

@@ -3,12 +3,14 @@
 :root, :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
   --bg: #f6f1fa;
   --scrim: rgba(25, 16, 33, .6);
+  --modal-blur-scrim: rgba(25, 16, 33, .24);
 }
 
 :root[data-theme="dark"],
 :root[data-theme="dark"] :is(.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet)::backdrop {
   --bg: #15111b;
   --scrim: rgba(0, 0, 0, .68);
+  --modal-blur-scrim: rgba(0, 0, 0, .32);
 }
 
 :root {

@@ -5,22 +5,7 @@
   border: 0;
   font-size: var(--type-label-large-size);
 }
-.calendar-view-picker .theme-options::before {
-  content: '';
-  position: absolute;
-  inset: 4px 0;
-  border: 1px solid var(--outline);
-  border-radius: 2rem;
-  pointer-events: none;
-}
 .calendar-view-picker .theme-options label + label { border-inline-start: 0; }
-.calendar-view-picker .theme-options label + label::before {
-  content: '';
-  position: absolute;
-  inset: 4px auto 4px 0;
-  border-inline-start: 1px solid var(--outline);
-  pointer-events: none;
-}
 .calendar-view-picker .theme-options label > span {
   min-block-size: 36px;
   margin-block: 4px;
@@ -29,7 +14,32 @@
 .calendar-toolbar { display: flex; align-items: end; gap: var(--space-2); }
 .calendar-toolbar .calendar-view-picker { flex: 1; min-width: 0; }
 .calendar-toolbar-actions { position: relative; margin-bottom: var(--space-2); }
-.calendar-toolbar-toggle { width: var(--control-size); min-width: var(--control-size); padding: 0; font-size: 1.5rem; }
+.calendar-toolbar-toggle {
+  width: var(--control-size);
+  min-width: var(--control-size);
+  padding: 0;
+  font-size: 1.5rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .calendar-toolbar-toggle:enabled:hover {
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 8%, transparent);
+  }
+}
+.calendar-toolbar-toggle:enabled:active,
+.calendar-toolbar-toggle:enabled:focus-visible {
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 12%, transparent);
+}
+@media (forced-colors: active) {
+  .calendar-toolbar-toggle { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+  .calendar-toolbar-toggle:focus-visible { outline: 3px dashed Highlight; }
+  @media (hover: hover) {
+    .calendar-toolbar-toggle:enabled:hover { background: Highlight; color: HighlightText; }
+  }
+  .calendar-toolbar-toggle:enabled:active { background: Highlight; color: HighlightText; }
+}
 .calendar-toolbar-menu {
   position: absolute;
   z-index: 4;
@@ -100,6 +110,10 @@
   display: grid;
   gap: var(--space-1);
 }
+
+#calendar.calendar-swipe-ready[role="grid"] { touch-action: pan-y pinch-zoom; }
+#calendar.calendar-swipe-dragging[role="grid"] { user-select: none; }
+#calendar.calendar-swipe-dragging[role="grid"] .day { cursor: grabbing; }
 
 .calendar-row {
   display: grid;

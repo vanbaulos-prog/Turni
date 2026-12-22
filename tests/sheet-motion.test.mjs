@@ -309,7 +309,23 @@ test('CSS: blur condiviso 2px, fallback, accessibilità e coreografia dialoghi c
   assert.match(css, /prefers-reduced-transparency: reduce/);
   assert.match(css, /forced-colors: active/);
   assert.match(css, /modal-backdrop-covered::backdrop/);
-  assert.match(css, /\.app-dialog\[open\][\s\S]*animation-name: motion-surface-enter/);
-  assert.match(css, /--motion-duration-short: 160ms/);
+  assert.doesNotMatch(css, /animation-name: motion-surface-enter|--motion-duration-short: 160ms/);
+  assert.match(css, /\.app-dialog\.motion-material-dialog::before/);
   assert.doesNotMatch(css, /transition[^;]*backdrop-filter|filter: blur\((?!2px)/);
+});
+
+test('CSS: tinta leggera solo con blur supportato e ripiego tematico più coprente', () => {
+  const css = readFileSync(new URL('../styles/motion.css', import.meta.url), 'utf8');
+  const palette = readFileSync(new URL('../styles/base.css', import.meta.url), 'utf8');
+  const calendar = readFileSync(new URL('../styles/calendar.css', import.meta.url), 'utf8');
+  const dialogs = readFileSync(new URL('../styles/dialog.css', import.meta.url), 'utf8');
+  assert.match(palette, /--modal-blur-scrim: rgba\(25, 16, 33, \.24\)/);
+  assert.match(palette, /--modal-blur-scrim: rgba\(0, 0, 0, \.32\)/);
+  assert.match(css, /@supports \(backdrop-filter: blur\(2px\)\) or \(-webkit-backdrop-filter: blur\(2px\)\)\s*\{\s*:is\(\.app-dialog, \.calendar-toolbar-sheet, \.day-detail-sheet\)::backdrop,\s*\.motion-modal-backdrop\s*\{\s*background: var\(--modal-blur-scrim\)/);
+  assert.match(calendar, /\.day-detail-sheet::backdrop\s*\{ background: var\(--scrim\)/);
+  assert.match(calendar, /\.calendar-toolbar-sheet::backdrop\s*\{ background: var\(--scrim\)/);
+  assert.match(dialogs, /\.app-dialog::backdrop\s*\{\s*background: var\(--scrim\)/);
+  assert.match(css, /@media \(prefers-reduced-transparency: reduce\)[\s\S]*background: var\(--bg\);\s*opacity: 1/);
+  assert.match(css, /@media \(forced-colors: active\)[\s\S]*background: Canvas;\s*opacity: 1/);
+  assert.doesNotMatch(css, /(?:calendar-actions-menu|day-detail-slot)[^{}]*\{[^}]*backdrop-filter/);
 });

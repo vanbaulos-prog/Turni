@@ -3,12 +3,13 @@ import { getShiftInterval } from '../services/shift-utils.js';
 import { isUsableTypeRecord } from '../services/type-utils.js';
 import { createFadeThroughTransition, createSharedAxisTransition } from '../services/motion.js';
 import { createDaySheetMotion, observeModalBackdrops } from '../services/sheet-motion.js';
+import { createCalendarSwipe } from '../services/calendar-swipe.js';
 
 const daySheets = new WeakMap();
 let calendarViewMotion;
 let modalBackdrops;
 
-export function initializeCalendarViewMotion() {
+export function initializeCalendarViewMotion({ canSwipe, navigate } = {}) {
   calendarViewMotion?.destroy();
   const viewport = document.getElementById('calendarViewViewport');
   const content = document.getElementById('calendar');
@@ -16,7 +17,9 @@ export function initializeCalendarViewMotion() {
   // Independent instance of the approved F-SA implementation. The editor's
   // instance, service code and parameters are not changed by calendar motion.
   const periods = createSharedAxisTransition(content, viewport);
-  const cancel = () => { views.cancel(); periods.cancel(); };
+  const swipe = typeof canSwipe === 'function' && typeof navigate === 'function'
+    ? createCalendarSwipe(content, { canNavigate: canSwipe, navigate }) : null;
+  const cancel = () => { views.cancel(); periods.cancel(); swipe?.cancel(); };
   const cancelPeriod = () => periods.cancel();
   const scrollTarget = globalThis.window;
   const scrollOptions = { capture: true, passive: true };
@@ -57,6 +60,7 @@ export function initializeCalendarViewMotion() {
     },
     destroy() {
       cancel();
+      swipe?.destroy();
       scrollTarget?.removeEventListener?.('scroll', cancelPeriod, scrollOptions);
     }
   };

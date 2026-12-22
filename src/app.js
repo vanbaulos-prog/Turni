@@ -18,6 +18,8 @@ import { createEditController, createConfigController } from './components/edit-
 import { initializeShare } from './components/share.js';
 import { initializeBackup } from './components/backup.js';
 import { initializeRestoreBackup } from './components/restore-backup.js';
+import { createMaterialMenuMotion } from './services/surface-motion.js';
+import { createDaySheetMotion } from './services/sheet-motion.js';
 
 const state = { ...createInitialState(), calendarView: 'month' };
 const THEME_KEY = 'gloriaCalendarTheme';
@@ -199,11 +201,16 @@ function initializeCalendarToolbarActions() {
   const sheet = document.getElementById('calendarActionsSheet');
   const share = document.getElementById('openShare');
   const mobile = window.matchMedia('(width < 600px)');
+  const sheetMotion = createDaySheetMotion(sheet);
+  let menuMotion = createMaterialMenuMotion(content);
   let opened = false;
   let pressedBackdrop = false;
 
-  function close(restoreFocus = false) {
+  function close(restoreFocus = false, animate = true) {
     if (!opened) return;
+    if (animate && !mobile.matches) menuMotion.close();
+    else menuMotion.cancel();
+    sheetMotion.cancel();
     opened = false;
     toggle.setAttribute('aria-expanded', 'false');
     content.hidden = true;
@@ -213,26 +220,35 @@ function initializeCalendarToolbarActions() {
 
   function arrange() {
     const shouldRestore = opened;
-    close();
+    close(false, false);
+    menuMotion.destroy();
+    menuMotion = createMaterialMenuMotion(content);
     (mobile.matches ? sheet : slot).appendChild(content);
     if (mobile.matches) toggle.setAttribute('aria-haspopup', 'dialog');
     else toggle.removeAttribute('aria-haspopup');
     if (shouldRestore && toggle.isConnected && !toggle.disabled && toggle.getClientRects().length) toggle.focus();
   }
 
+  function dismiss() {
+    if (mobile.matches) sheetMotion.dismiss(() => close(true, false));
+    else close(true);
+  }
+
   toggle.addEventListener('click', () => {
     if (calendarInterfaceBlocked || coordinator.busy || document.getElementById('appDialog').open) return;
-    if (opened) return close(true);
+    if (opened && !sheetMotion.closing) return dismiss();
     opened = true;
     content.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
-    if (mobile.matches) sheet.showModal();
+    if (mobile.matches && !sheet.open) sheet.showModal();
+    if (mobile.matches) sheetMotion.open();
+    else menuMotion.open();
     share.focus();
   });
-  document.getElementById('calendarActionsClose').addEventListener('click', () => close(true));
+  document.getElementById('calendarActionsClose').addEventListener('click', dismiss);
   share.addEventListener('click', () => close(true));
-  sheet.addEventListener('cancel', event => { event.preventDefault(); close(true); });
-  sheet.addEventListener('close', () => { if (opened) close(true); });
+  sheet.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
+  sheet.addEventListener('close', () => { if (!sheet.open && opened) close(true, false); });
   function isBackdrop(event) {
     if (event.target !== sheet) return false;
     const rect = sheet.getBoundingClientRect();
@@ -242,7 +258,7 @@ function initializeCalendarToolbarActions() {
   sheet.addEventListener('click', event => {
     const dismiss = pressedBackdrop && isBackdrop(event);
     pressedBackdrop = false;
-    if (dismiss) close(true);
+    if (dismiss) sheetMotion.dismiss(() => close(true, false));
   });
   document.addEventListener('click', event => {
     if (opened && !mobile.matches && !slot.contains(event.target)) close(content.contains(document.activeElement));
@@ -293,6 +309,7 @@ function registerPanelTransitions(panels) {
       && state.selectedKey === origin.date);
     if (!canStart() || !from || from === to || (requiredFrom && from !== requiredFrom) || !currentOrigin()) return;
 
+    if (from === 'settingsPanel') restoreUi?.cancelMotion();
     calendarViewMotion?.cancel();
     themeIndicator?.sync({ animate: false });
     viewIndicator?.sync({ animate: false });
@@ -401,9 +418,10 @@ function registerPanelTransitions(panels) {
 
 function closeCalendarActions(restoreFocus = false) {
   if (!calendarActions) return;
-  const { toggle, menu } = calendarActions;
+  const { toggle, menu, motion } = calendarActions;
   calendarActions = undefined;
   toggle.setAttribute('aria-expanded', 'false');
+  motion?.close();
   menu.hidden = true;
   if (restoreFocus) toggle.focus();
 }
@@ -444,6 +462,7 @@ function renderCalendarManagement(calendars) {
     const menu = document.createElement('div');
     menu.id = `calendar-actions-${index}`;
     menu.className = 'calendar-actions-menu';
+    const menuMotion = createMaterialMenuMotion(menu);
     menu.hidden = true;
     toggle.setAttribute('aria-controls', menu.id);
     const rename = document.createElement('button');
@@ -474,9 +493,10 @@ function renderCalendarManagement(calendars) {
       const alreadyOpen = calendarActions?.toggle === toggle;
       closeCalendarActions();
       if (alreadyOpen) return;
-      calendarActions = { toggle, menu, container: actions };
+      calendarActions = { toggle, menu, motion: menuMotion, container: actions };
       toggle.setAttribute('aria-expanded', 'true');
       menu.hidden = false;
+      menuMotion.open();
     });
     actions.append(toggle, menu);
     row.append(name, action, actions);
@@ -1117,7 +1137,7 @@ async function initializeApp() {
       const action = button.dataset.calendarAction;
       try {
         if (action) {
-          if (coordinator.busy || button.disabled || calendarActions?.menu !== button.parentElement) return;
+          if (coordinator.busy || button.disabled || !calendarActions?.menu.contains(button)) return;
           closeCalendarActions(true);
           if (action === 'delete') await deleteCalendarFromSettings(calendarId, calendars, controllers, calendarManagementList);
           else if (action === 'rename') await renameCalendarFromSettings(calendarId, calendars, calendarManagementList);
@@ -1146,7 +1166,14 @@ async function initializeApp() {
   document.getElementById('prev').addEventListener('click', () => changePeriod(-1));
   document.getElementById('next').addEventListener('click', () => changePeriod(1));
 
-  calendarViewMotion = initializeCalendarViewMotion();
+  calendarViewMotion = initializeCalendarViewMotion({
+    canSwipe: () => state.calendarView === 'month' && !calendarInterfaceBlocked && !coordinator.busy
+      && document.getElementById('calendarPanel').classList.contains('active')
+      && !document.querySelector('.app').inert
+      && document.querySelector('.app').getAttribute('aria-busy') !== 'true'
+      && document.querySelectorAll('dialog[open]').length === 0,
+    navigate: changePeriod
+  });
   viewIndicator = createSelectionIndicator(document.getElementById('calendarViewOptions'),
     ['calendarViewMonth', 'calendarViewWeek', 'calendarViewList'].map(id => document.getElementById(id)));
   for (const [id, view] of [['calendarViewMonth', 'month'], ['calendarViewWeek', 'week'], ['calendarViewList', 'list']]) {
@@ -1173,15 +1200,3 @@ async function initializeApp() {
 }
 
 initializeApp();
-
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', async () => {
-    try {
-      await navigator.serviceWorker.register('./sw.js', {
-        updateViaCache: 'none'
-      });
-    } catch (error) {
-      console.warn('Service Worker non registrato:', error);
-    }
-  });
-}

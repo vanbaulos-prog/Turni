@@ -17,7 +17,7 @@ class Element {
     this.textContent = '';
   }
   addEventListener(name, callback) { this.listeners.set(name, callback); }
-  async dispatch(name) { return this.listeners.get(name)?.({ target: this }); }
+  async dispatch(name) { return this.listeners.get(name)?.({ target: this, preventDefault() {} }); }
   appendChild(child) { this.children.push(child); }
   replaceChildren() { this.children = []; }
   showModal() { this.open = true; }
@@ -64,6 +64,22 @@ async function setup(t, navigatorValue = {}) {
   await element('openShare').dispatch('click');
   return { element, state, links, revoked, blobs };
 }
+
+test('ICS: Esc e Chiudi chiudono subito, e un close precedente non invalida la nuova apertura', async t => {
+  const { element } = await setup(t);
+  const modal = element('shareDialog');
+  await modal.dispatch('cancel');
+  assert.equal(modal.open, false);
+  await element('openShare').dispatch('click');
+  assert.equal(modal.open, true);
+  await modal.dispatch('close');
+  assert.equal(modal.open, true);
+  await element('sharePrepare').dispatch('click');
+  assert.equal(element('shareDownload').hidden, false);
+  await element('shareClose').dispatch('click');
+  assert.equal(modal.open, false);
+  assert.equal(element('shareDownload').hidden, true);
+});
 
 test('preparazione del file, avviso e download conservano calendario e bozza', async t => {
   const ui = await setup(t);

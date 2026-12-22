@@ -33,11 +33,117 @@ function setup(t, overrides = {}) {
     importData: async () => { count++; return { calendarCount: 1, typeCount: 1, shiftCount: 2, calendars: [{ name: 'Lavoro (importato)' }] }; },
     refreshCatalog: async () => { refreshed++; }, ...overrides };
   const ui = initializeRestoreBackup(options);
-  return { element, ui, counts: () => ({ count, refreshed }) };
+  return { element, ui, coordinator: options.coordinator, counts: () => ({ count, refreshed }) };
 }
 async function select(ui, contents = '{}') {
   ui.element('restoreFile').files = [{ size: contents.length, text: async () => contents }];
   await ui.element('restoreFile').dispatch('change');
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('fix lettura: scarto per coordinatore occupato termina lo stato Lettura', async t => {
+  const reading = deferred(), busy = deferred();
+  const ui = setup(t, { preview: () => reading.promise });
+  const pending = select(ui);
+  await Promise.resolve();
+  const operation = ui.coordinator.run(() => busy.promise);
+  reading.resolve({});
+  await pending;
+  busy.resolve(); await operation;
+  assert.doesNotMatch(ui.element('restoreStatus').textContent, /Lettura del backup/);
+  assert.equal(ui.element('restorePreview').hidden, true);
+});
+
+test('fix lettura: uscita e rientro consentono una nuova scelta prima della lettura precedente', async t => {
+  const old = deferred();
+  const ui = setup(t);
+  ui.element('restoreFile').files = [{ size: 2, text: () => old.promise }];
+  const pending = ui.element('restoreFile').dispatch('change');
+  ui.ui.leave();
+  let clicks = 0;
+  ui.element('restoreFile').click = () => { clicks++; };
+  ui.element('restoreBackup').dispatch('click');
+  old.resolve('{}'); await pending;
+  assert.equal(clicks, 1);
+  assert.equal(ui.element('restorePreview').hidden, true);
+});
+
+test('fix lettura: callback vecchia non sblocca né sovrascrive una nuova lettura', async t => {
+  const first = deferred(), second = deferred();
+  const ui = setup(t);
+  const file = ui.element('restoreFile');
+  file.files = [{ size: 2, text: () => first.promise }];
+  const old = file.dispatch('change');
+  ui.ui.leave();
+  file.files = [{ size: 2, text: () => second.promise }];
+  const current = file.dispatch('change');
+  first.resolve('{}'); await old;
+  let clicks = 0;
+  file.click = () => { clicks++; };
+  ui.element('restoreBackup').dispatch('click');
+  assert.equal(clicks, 0);
+  assert.match(ui.element('restoreStatus').textContent, /Lettura del backup/);
+  second.resolve('{}'); await current;
+  assert.equal(ui.element('restorePreview').hidden, false);
+  assert.equal(document.activeElement, ui.element('restoreImport'));
+});
+
+for (const stage of ['import', 'refresh']) {
+  test(`fix contesto: uscita durante ${stage} evita risultato obsoleto e secondo import`, async t => {
+    const gate = deferred();
+    let imports = 0;
+    const result = { calendarCount: 1, typeCount: 1, shiftCount: 1, calendars: [{ name: 'Lavoro' }] };
+    const ui = setup(t, {
+      importData: async () => { imports++; return stage === 'import' ? gate.promise : result; },
+      refreshCatalog: async () => stage === 'refresh' ? gate.promise : undefined
+    });
+    await select(ui);
+    const pending = ui.element('restoreImport').dispatch('click');
+    while (!imports) await Promise.resolve();
+    if (stage === 'refresh') { await Promise.resolve(); await Promise.resolve(); }
+    ui.ui.leave();
+    ui.element('restoreBackup').focus();
+    gate.resolve(stage === 'import' ? result : undefined); await pending;
+    await ui.element('restoreImport').dispatch('click');
+    assert.equal(ui.element('restoreResult').hidden, true);
+    assert.equal(ui.element('restoreStatus').textContent, '');
+    assert.equal(imports, 1);
+    assert.equal(document.activeElement, ui.element('restoreBackup'));
+  });
+}
+
+test('regressione contesto: conferma obsoleta non avvia importazioni', async t => {
+  const confirmation = deferred();
+  const ui = setup(t, { dialog: { confirm: () => confirmation.promise } });
+  await select(ui);
+  const pending = ui.element('restoreImport').dispatch('click');
+  ui.ui.leave();
+  confirmation.resolve(true); await pending;
+  assert.equal(ui.counts().count, 0);
+  assert.equal(ui.element('restoreResult').hidden, true);
+});
+
+for (const state of ['preview', 'result']) {
+  test(`regressione selettore: annullare la scelta conserva ${state}`, async t => {
+    const ui = setup(t);
+    await select(ui);
+    if (state === 'result') await ui.element('restoreImport').dispatch('click');
+    let clicks = 0;
+    ui.element('restoreFile').click = () => { clicks++; };
+    ui.element('restoreFile').value = 'backup.json';
+    ui.element('restoreBackup').dispatch('click');
+    ui.element('restoreFile').files = [];
+    await ui.element('restoreFile').dispatch('change');
+    assert.equal(clicks, 1);
+    assert.equal(ui.element('restoreFile').value, '');
+    assert.equal(ui.element(state === 'preview' ? 'restorePreview' : 'restoreResult').hidden, false);
+    assert.equal(ui.counts().count, state === 'result' ? 1 : 0);
+  });
 }
 
 test('anteprima e risultato descrivono i comandi focalizzati senza regioni live duplicate', async t => {

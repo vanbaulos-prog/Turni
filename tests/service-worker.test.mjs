@@ -187,8 +187,8 @@ test('il precache include tutte le risorse locali dichiarate e gli import transi
   const requests = worker.installRequests;
   const urls = new Set(requests.map(request => request.url));
   const expected = appResourceUrls();
-  assert.equal(cacheName, 'turni-gloria-v36');
-  assert.equal(requests.length, 30);
+  assert.equal(cacheName, 'turni-gloria-v46');
+  assert.equal(requests.length, 33);
   assert.equal(urls.size, requests.length, 'Ogni risorsa deve comparire una sola volta');
   assert.ok(expected.has(preferencesUrl.href), 'Il grafo degli import deve scoprire il modulo delle preferenze');
   assert.ok(urls.has(preferencesUrl.href), 'Il precache deve includere il modulo delle preferenze');
@@ -236,10 +236,10 @@ test('il worker lascia al browser la scelta di quando attivarsi e acquisire il c
   assert.equal(worker.storage.get(cacheName).size, worker.installRequests.length);
 });
 
-test('l’app registra il worker ma un cambio di controller non ricarica la pagina', async () => {
+test('il bootstrap autonomo registra il worker ma un cambio di controller non ricarica la pagina', async () => {
   const appSource = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  const [, registrationSource] = appSource.split(/^initializeApp\(\);[ \t]*\r?$/m);
-  assert.ok(registrationSource, 'La registrazione deve essere verificabile dopo l’avvio dell’app');
+  const registrationSource = readFileSync(new URL('../src/services/app-update.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(appSource, /serviceWorker\.register\s*\(/);
 
   const registrations = [];
   let updateCalls = 0;
@@ -253,6 +253,7 @@ test('l’app registra il worker ma un cambio di controller non ricarica la pagi
 
   runInNewContext(registrationSource, {
     navigator: { serviceWorker },
+    document: { readyState: 'loading', addEventListener() {} },
     window: {
       addEventListener(name, callback) {
         assert.equal(name, 'load');
@@ -260,7 +261,7 @@ test('l’app registra il worker ma un cambio di controller non ricarica la pagi
       },
       location: { reload() { reloadCalls++; } }
     }
-  }, { filename: 'src/app.js' });
+  }, { filename: 'src/services/app-update.js' });
 
   assert.equal(typeof loadHandler, 'function');
   await loadHandler();

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createCalendar, createDefaultShiftTypes, createInitialState, deleteCalendar, listCalendars, loadCalendarState, saveCalendarState } from '../src/services/storage.js';
 import { FakeIndexedDB, FakeLocalStorage } from './fake-indexeddb.mjs';
 import { keyOf, parseKey } from '../src/services/date-utils.js';
+import { exportBackup } from '../src/services/backup.js';
 
 const dialogElements = new Map();
 const lastActiveCalendarKey = 'turni:lastActiveCalendarId';
@@ -405,6 +406,552 @@ function enableViewAndIndicatorMotion(t, element) {
   };
   return { ...motion, local, select };
 }
+
+function enableRestoreMotion(t, element, movingCatalog = false) {
+  const motion = enableNavigationMotion(t, element);
+  const support = node => {
+    motion.support(node);
+    node.inert = false;
+    Object.defineProperty(node, 'childNodes', { configurable: true, get() { return this.children; } });
+    const query = node.querySelectorAll.bind(node);
+    node.querySelectorAll = selector => selector === 'input, select, textarea' ? [] : query(selector);
+    return node;
+  };
+  const create = document.createElement;
+  document.createElement = tag => support(create(tag));
+  support(motion.viewport);
+  const viewport = support(element('restoreMotionViewport'));
+  const body = support(element('restoreMotionBody'));
+  element('settingsPanel').appendChild(viewport);
+  viewport.appendChild(body);
+  for (const id of ['restorePreview', 'restoreResult']) body.appendChild(support(element(id)));
+  for (const id of ['restoreSummary', 'restoreCalendars', 'restoreCancel', 'restoreImport']) element('restorePreview').appendChild(support(element(id)));
+  for (const id of ['restoreResultText', 'restoreResultNames', 'restoreGoCalendars']) element('restoreResult').appendChild(support(element(id)));
+  viewport.getBoundingClientRect = () => ({ top: 100 + (movingCatalog ? element('calendarManagementList').children.length * 80 : 0),
+    left: 0, width: 393, height: 400 });
+  return { ...motion, restoreViewport: viewport,
+    restoreCopies: () => viewport.querySelectorAll('.motion-shared-axis-snapshot'),
+    exits: () => document.body.children.filter(node => node.classList.contains('motion-surface-exit')) };
+}
+
+for (const moving of [false, true]) {
+  test(`Ripristino motion: commit, rinomine e risultato con geometria ${moving ? 'variata' : 'stabile'}`, async t => {
+    const ui = await setupCalendarCreation(t, `restore-motion-${moving}`, { prepare: element => enableRestoreMotion(t, element, moving) });
+    const motion = ui.prepared;
+    await ui.element('openSettings').dispatch('click');
+    motion.windowEvents.dispatchEvent(new Event('resize'));
+    const backup = await exportBackup();
+    ui.element('restoreFile').files = [{ size: backup.length, text: async () => backup }];
+    const count = motion.animations.length;
+    await ui.element('restoreFile').dispatch('change');
+    assert.equal(ui.element('restorePreview').hidden, false);
+    assert.equal(motion.animations.length, count + 2);
+    assert.equal(document.activeElement, ui.element('restoreImport'));
+    const pending = ui.element('restoreImport').dispatch('click');
+    await ui.waitForDialog('Importare questi calendari?');
+    const gate = ui.indexedDB.holdNextComplete();
+    await ui.actions.children[1].dispatch('click'); await gate.held;
+    assert.equal(ui.element('restoreResult').hidden, true);
+    assert.equal(ui.element('restorePreview').hidden, false);
+    gate.release(); await pending;
+    assert.equal(ui.element('restoreResult').hidden, false);
+    assert.equal(document.activeElement, ui.element('restoreGoCalendars'));
+    assert.equal(motion.animations.length, count + 2 + (moving ? 0 : 4));
+    assert.equal(motion.restoreCopies().length, moving ? 0 : 1);
+    assert.equal(ui.element('restoreResultNames').children.length, 1);
+    assert.notEqual(ui.element('restoreResultNames').children[0].textContent, 'Lavoro');
+    assert.equal((await listCalendars()).length, 2);
+    assert.equal(ui.catalog.activeId, ui.localId);
+    assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+    await ui.element('restoreGoCalendars').dispatch('click');
+    assert.equal(motion.restoreCopies().length, 0);
+    assert.equal(document.activeElement, ui.element('calendarManagementTitle'));
+  });
+}
+
+test('Ripristino motion: annullamento immediato, nuova scelta e uscita eliminano le copie', async t => {
+  const ui = await setupCalendarCreation(t, 'restore-motion-cancel', { prepare: element => enableRestoreMotion(t, element) });
+  const motion = ui.prepared;
+  await ui.element('openSettings').dispatch('click');
+  motion.windowEvents.dispatchEvent(new Event('resize'));
+  const backup = await exportBackup();
+  const select = async () => {
+    ui.element('restoreFile').files = [{ size: backup.length, text: async () => backup }];
+    await ui.element('restoreFile').dispatch('change');
+  };
+  await select();
+  motion.windowEvents.dispatchEvent(new Event('resize'));
+  await ui.element('restoreCancel').dispatch('click');
+  assert.equal(ui.element('restorePreview').hidden, true);
+  assert.equal(document.activeElement, ui.element('restoreBackup'));
+  assert.equal(motion.exits().length, 1);
+  await select();
+  assert.equal(motion.exits().length, 0);
+  await ui.element('openCalendar').dispatch('click');
+  assert.equal(ui.element('restorePreview').hidden, true);
+  assert.equal(motion.exits().length, 0);
+  assert.equal(ui.element('restorePreview').classList.contains('motion-material-fade'), false);
+  assert.equal(motion.viewport.querySelectorAll('.motion-material-fade').length, 0);
+});
+
+test('Ripristino motion: conferma annullata conserva anteprima e focus senza Shared Axis', async t => {
+  const ui = await setupCalendarCreation(t, 'restore-motion-confirm-cancel', { prepare: element => enableRestoreMotion(t, element) });
+  const motion = ui.prepared;
+  await ui.element('openSettings').dispatch('click'); motion.windowEvents.dispatchEvent(new Event('resize'));
+  const backup = await exportBackup();
+  ui.element('restoreFile').files = [{ size: backup.length, text: async () => backup }];
+  await ui.element('restoreFile').dispatch('change');
+  const count = motion.animations.length;
+  const pending = ui.element('restoreImport').dispatch('click');
+  await ui.waitForDialog('Importare questi calendari?');
+  await ui.modal.dispatch('cancel'); await pending;
+  assert.equal(motion.animations.length, count);
+  assert.equal(motion.restoreCopies().length, 0);
+  assert.equal(ui.element('restorePreview').hidden, false);
+  assert.equal(ui.element('restoreResult').hidden, true);
+  assert.equal(document.activeElement, ui.element('restoreImport'));
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+function enableManualStepMotion(t, element) {
+  const motion = enableNavigationMotion(t, element);
+  window.innerHeight = 640;
+  window.innerWidth = 393;
+  window.visualViewport = Object.assign(new EventTarget(), { height: 640, width: 393, offsetTop: 0, scale: 1 });
+  const viewport = motion.support(element('manualStepViewport'));
+  const body = motion.support(element('manualStepBody'));
+  viewport.inert = false;
+  element('manualPanel').appendChild(viewport);
+  viewport.appendChild(body);
+  for (const id of ['manualSetup', 'manualEntry', 'manualFinish']) body.appendChild(motion.support(element(id)));
+  element('manualFinish').appendChild(element('returnCalendarBtn'));
+  for (const id of ['startDate', 'startManual']) element('manualSetup').appendChild(element(id));
+  element('manualEntry').appendChild(element('manualEditorLayout'));
+  const content = motion.support(element('manualDayContent'));
+  const day = motion.support(element('manualDayBody'));
+  content.inert = false;
+  content.appendChild(day);
+  element('manualEditorLayout').appendChild(content);
+  for (const id of ['manualChoices', 'manualTimedFields', 'manualDayEntries', 'manualSavedEntries']) day.appendChild(element(id));
+  for (const id of ['startTime', 'endTime']) element('manualTimedFields').appendChild(element(id));
+  for (const id of ['manualBack', 'manualNext']) element('manualEditorLayout').appendChild(element(id));
+  viewport.getBoundingClientRect = () => element('manualPanel').classList.contains('editing-day')
+    ? { top: 0, left: 0, width: 393, height: 640 }
+    : { top: 100, left: 12, width: 369, height: 200 };
+  const animate = body.animate;
+  body.animate = (frames, options) => {
+    assert.equal(document.querySelector('.app').getAttribute('aria-busy'), 'false');
+    return animate(frames, options);
+  };
+  return { ...motion, body, stepViewport: viewport,
+    copies: () => viewport.querySelectorAll('.motion-shared-axis-snapshot') };
+}
+
+test('Inserimento: fasi mobile, focus, bozza e ripresa conservati senza scritture', async t => {
+  const ui = await setupCalendarCreation(t, 'manual-steps', {
+    mobile: Object.assign(new EventTarget(), { matches: true }),
+    prepare: element => enableManualStepMotion(t, element)
+  });
+  const motion = ui.prepared;
+  await detailAdd(ui.element).dispatch('click');
+  assert.equal(motion.animations.length, 0);
+  ui.element('startDate').value = '2001-02-01';
+  const date = ui.element('startDate').value;
+  await ui.element('startManual').dispatch('click');
+  assert.equal(motion.animations.length, 4);
+  assert.equal(document.activeElement, ui.element('manualChoices').children[0]);
+  assert.equal(ui.element('manualStepViewport').style.height, '640px');
+  assert.equal(ui.element('manualEntry').style.height, '640px');
+  await ui.element('manualChoices').children[0].dispatch('click');
+  await ui.element('manualBack').dispatch('click');
+  assert.equal(ui.element('manualSetup').style.display, 'block');
+  assert.equal(document.activeElement, ui.element('startDate'));
+  assert.equal(motion.copies().length, 1);
+  assert.equal(motion.stepViewport.classList.contains('motion-shared-axis-backward'), true);
+  assert.equal(ui.element('manualDayEntries').children.length, 1);
+  await ui.element('startManual').dispatch('click');
+  assert.equal(ui.element('startDate').value, date);
+  assert.equal(ui.element('manualDayEntries').children.length, 1);
+  assert.equal(motion.copies().length, 1);
+  window.visualViewport.height = 300;
+  window.visualViewport.dispatchEvent(new Event('resize'));
+  assert.equal(motion.copies().length, 0);
+  assert.equal(ui.element('manualStepViewport').style.height, '300px');
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+test('Inserimento: data mancante, scarto annullato e conferma obsoleta non animano', async t => {
+  const ui = await setupCalendarCreation(t, 'manual-steps-rejected', { prepare: element => enableManualStepMotion(t, element) });
+  const motion = ui.prepared;
+  await detailAdd(ui.element).dispatch('click');
+  const originalDate = '2001-02-01';
+  ui.element('startDate').value = '';
+  const invalid = ui.element('startManual').dispatch('click');
+  await ui.waitForDialog('Data mancante');
+  await ui.actions.children[0].dispatch('click'); await invalid;
+  assert.equal(motion.animations.length, 0);
+  ui.element('startDate').value = originalDate;
+  await ui.element('startManual').dispatch('click');
+  await ui.element('manualChoices').children[0].dispatch('click');
+  await ui.element('manualBack').dispatch('click');
+  motion.windowEvents.dispatchEvent(new Event('resize'));
+  const count = motion.animations.length;
+  ui.element('startDate').value = '2001-01-01';
+  const cancelled = ui.element('startManual').dispatch('click');
+  await ui.waitForDialog('Cambiare la data di inizio?');
+  await ui.actions.children[0].dispatch('click'); await cancelled;
+  assert.equal(motion.animations.length, count);
+  assert.equal(motion.copies().length, 0);
+  const obsolete = ui.element('startManual').dispatch('click');
+  await ui.waitForDialog('Cambiare la data di inizio?');
+  ui.element('startDate').value = originalDate;
+  await ui.actions.children[1].dispatch('click'); await obsolete;
+  assert.equal(motion.animations.length, count);
+  assert.equal(ui.element('manualSetup').style.display, 'block');
+  assert.equal(ui.element('manualDayEntries').children.length, 1);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+for (const flow of ['manual', 'edit']) {
+  async function prepareCompletion(t, scenario) {
+    const manual = flow === 'manual';
+    const ui = await setupCalendarCreation(t, `completion-${flow}-${scenario}`, {
+      entries: manual ? [] : undefined,
+      mobile: Object.assign(new EventTarget(), { matches: manual }),
+      prepare: element => manual ? enableManualStepMotion(t, element) : enableEditStepMotion(t, element)
+    });
+    await (manual ? detailAdd(ui.element) : detailEdit(ui.element)).dispatch('click');
+    if (manual) {
+      ui.element('startDate').value = '2001-02-01';
+      await ui.element('startManual').dispatch('click');
+    }
+    await ui.element(manual ? 'manualChoices' : 'editChoices').children[manual ? 0 : 1].dispatch('click');
+    ui.prepared.windowEvents.dispatchEvent(new Event('resize'));
+    const save = () => ui.element(manual ? 'finishManual' : 'saveEdit').dispatch('click');
+    const confirm = async () => {
+      if (manual) {
+        await ui.waitForDialog('Salvare i turni?');
+        await ui.actions.children[1].dispatch('click');
+      }
+    };
+    return { ...ui, before: await loadCalendarState(ui.localId), save, confirm, manual,
+      entry: ui.element(manual ? 'manualEntry' : 'editEntry'),
+      done: ui.element(manual ? 'manualFinish' : 'editDone'),
+      returnId: manual ? 'returnCalendarBtn' : 'returnAfterEdit', count: ui.prepared.animations.length };
+  }
+
+  test(`Completamento ${flow}: attende la scrittura, presenta il successo e focalizza subito`, async t => {
+    const ui = await prepareCompletion(t, 'success');
+    const gate = ui.indexedDB.holdNextComplete();
+    const saving = ui.save(); await ui.confirm(); await gate.held;
+    assert.equal(ui.done.style.display, 'none');
+    assert.equal(ui.entry.style.display, 'block');
+    assert.equal(ui.prepared.animations.length, ui.count);
+    gate.release(); await saving;
+    assert.equal(ui.done.style.display, 'block');
+    assert.equal(ui.entry.style.display, 'none');
+    assert.equal(document.activeElement, ui.element(ui.returnId));
+    assert.equal(ui.prepared.animations.length, ui.count + 4);
+    assert.equal(ui.prepared.copies().length, 1);
+    assert.equal((await loadCalendarState(ui.localId)).revision, ui.before.revision + 1);
+    await ui.element(ui.returnId).dispatch('click');
+    assert.equal(ui.element('calendarPanel').classList.contains('active'), true);
+    assert.equal(ui.prepared.copies().length, 0);
+  });
+
+  for (const fallback of ['reduced', 'geometry']) {
+    test(`Completamento ${flow}: ${fallback} durante il salvataggio conserva esito e focus statici`, async t => {
+      const ui = await prepareCompletion(t, fallback);
+      const gate = ui.indexedDB.holdNextComplete();
+      const saving = ui.save(); await ui.confirm(); await gate.held;
+      if (fallback === 'reduced') ui.prepared.preference.matches = false;
+      else if (ui.manual) {
+        window.visualViewport.height = 300;
+        window.visualViewport.dispatchEvent(new Event('resize'));
+      } else ui.prepared.stepViewport.getBoundingClientRect = () => ({ top: 100, left: 0, width: 320, height: 400 });
+      gate.release(); await saving;
+      assert.equal(ui.done.style.display, 'block');
+      assert.equal(document.activeElement, ui.element(ui.returnId));
+      assert.equal(ui.prepared.animations.length, ui.count);
+      assert.equal(ui.prepared.copies().length, 0);
+      assert.equal((await loadCalendarState(ui.localId)).revision, ui.before.revision + 1);
+    });
+  }
+
+  for (const failure of ['error', 'conflict']) {
+    test(`Completamento ${flow}: ${failure} conserva la proposta senza esito animato`, async t => {
+      const ui = await prepareCompletion(t, failure);
+      if (failure === 'error') ui.indexedDB.failNextPut({ storeName: 'calendars', key: ui.localId });
+      else assert.equal((await saveCalendarState(ui.localId, ui.before, ui.before.revision)).ok, true);
+      const beforeSave = await loadCalendarState(ui.localId);
+      const saving = ui.save(); await ui.confirm();
+      await ui.waitForDialog(failure === 'conflict' ? 'Il calendario è stato aggiornato'
+        : ui.manual ? 'Salvataggio non riuscito' : 'Modifica non salvata');
+      await ui.actions.children[0].dispatch('click'); await saving;
+      assert.equal(ui.done.style.display, 'none');
+      assert.equal(ui.entry.style.display, 'block');
+      assert.equal(ui.prepared.animations.length, ui.count);
+      assert.equal(ui.prepared.copies().length, 0);
+      if (ui.manual) assert.equal(ui.element('manualDayEntries').children.length, 1);
+      else assert.equal(ui.element('editChoices').children[1].getAttribute('aria-pressed'), 'true');
+      assert.deepEqual(await loadCalendarState(ui.localId), beforeSave);
+      if (failure === 'error') {
+        const retry = ui.save(); await ui.confirm(); await retry;
+        assert.equal(ui.done.style.display, 'block');
+        assert.equal(ui.prepared.animations.length, ui.count + 4);
+        assert.equal((await loadCalendarState(ui.localId)).revision, beforeSave.revision + 1);
+      }
+    });
+  }
+}
+
+test('Completamento manual: annullare la conferma conserva la bozza e permette il tentativo successivo', async t => {
+  const ui = await setupCalendarCreation(t, 'completion-cancel', { entries: [], prepare: element => enableManualStepMotion(t, element) });
+  const before = await loadCalendarState(ui.localId);
+  await detailAdd(ui.element).dispatch('click');
+  await ui.element('startManual').dispatch('click');
+  await ui.element('manualChoices').children[0].dispatch('click');
+  ui.prepared.windowEvents.dispatchEvent(new Event('resize'));
+  const count = ui.prepared.animations.length;
+  const saving = ui.element('finishManual').dispatch('click');
+  await ui.waitForDialog('Salvare i turni?');
+  await ui.modal.dispatch('cancel'); await saving;
+  assert.equal(ui.element('manualEntry').style.display, 'block');
+  assert.equal(ui.element('manualFinish').style.display, 'none');
+  assert.equal(ui.element('manualDayEntries').children.length, 1);
+  assert.equal(ui.prepared.animations.length, count);
+  assert.equal(ui.prepared.copies().length, 0);
+  assert.deepEqual(await loadCalendarState(ui.localId), before);
+  const retry = ui.element('finishManual').dispatch('click');
+  await ui.waitForDialog('Salvare i turni?');
+  await ui.actions.children[1].dispatch('click'); await retry;
+  assert.equal(ui.element('manualFinish').style.display, 'block');
+  assert.equal(ui.prepared.animations.length, count + 4);
+  assert.equal((await loadCalendarState(ui.localId)).revision, before.revision + 1);
+});
+
+function enableEditStepMotion(t, element) {
+  const motion = enableNavigationMotion(t, element);
+  const viewport = motion.support(element('editStepViewport'));
+  const body = motion.support(element('editStepBody'));
+  viewport.inert = false;
+  element('editPanel').appendChild(viewport);
+  viewport.appendChild(body);
+  for (const id of ['editSetup', 'editEntry', 'editDone']) body.appendChild(motion.support(element(id)));
+  element('editDone').appendChild(element('returnAfterEdit'));
+  for (const id of ['editDate', 'loadEdit']) element('editSetup').appendChild(element(id));
+  for (const id of ['editDateTitle', 'currentShift', 'editTimedEntries', 'editTimedFields', 'editChoices', 'backEdit', 'saveEdit']) {
+    element('editEntry').appendChild(element(id));
+  }
+  for (const id of ['editStartTime', 'editEndTime']) element('editTimedFields').appendChild(element(id));
+  const details = motion.support(element('editDetailsViewport'));
+  const detailsBody = motion.support(element('editDetailsBody'));
+  details.inert = false;
+  element('editEntry').appendChild(details);
+  details.appendChild(detailsBody);
+  for (const id of ['editTimedFields', 'editChoices']) detailsBody.appendChild(element(id));
+  const animate = body.animate;
+  body.animate = (frames, options) => {
+    assert.equal(document.querySelector('.app').getAttribute('aria-busy'), 'false');
+    return animate(frames, options);
+  };
+  const animateDetails = detailsBody.animate;
+  detailsBody.animate = (frames, options) => {
+    assert.equal(document.querySelector('.app').getAttribute('aria-busy'), 'false');
+    return animateDetails(frames, options);
+  };
+  return { ...motion, body, stepViewport: viewport, details, detailsBody,
+    detailCopies: () => details.querySelectorAll('.motion-fade-through-snapshot'),
+    copies: () => viewport.querySelectorAll('.motion-shared-axis-snapshot') };
+}
+
+async function prepareShiftDetails(t, scenario, { allDay = false } = {}) {
+  const ui = await setupCalendarCreation(t, `shift-details-${scenario}`, {
+    prepare: element => enableEditStepMotion(t, element),
+    entries: [
+      { id: 'existing', kind: 'timed', typeId: 'M2', startTime: '08:00', endTime: '12:00' },
+      allDay ? { id: 'second', kind: 'all-day', typeId: 'M4' }
+        : { id: 'second', kind: 'timed', typeId: 'M4', startTime: '14:00', endTime: '18:00' }
+    ]
+  });
+  await detailEdit(ui.element).dispatch('click');
+  const choose = async index => {
+    const button = ui.element('editTimedEntries').children[index];
+    button.focus();
+    await button.dispatch('click');
+  };
+  return { ...ui, choose };
+}
+
+test('Dettagli turno: cambio accettato anima solo orari e tipologie con focus al selettore', async t => {
+  const ui = await prepareShiftDetails(t, 'accepted');
+  await ui.choose(1);
+  const motion = ui.prepared;
+  assert.equal(motion.animations.length, 3);
+  assert.equal(motion.detailCopies().length, 1);
+  assert.equal(ui.element('editStartTime').value, '14:00');
+  assert.equal(ui.element('editEndTime').value, '18:00');
+  assert.match(ui.element('currentShift').textContent, /14:00/);
+  assert.equal(document.activeElement, ui.element('editTimedEntries').children[1]);
+  assert.equal(document.activeElement.getAttribute('aria-pressed'), 'true');
+  for (const id of ['editDateTitle', 'currentShift', 'editTimedEntries', 'backEdit', 'saveEdit', 'deleteSelectedShift']) {
+    assert.equal(motion.details.contains(ui.element(id)), false);
+  }
+  await ui.choose(1);
+  assert.equal(motion.animations.length, 3, 'La riselezione termina la presentazione senza avviarne altre');
+  assert.equal(motion.detailCopies().length, 0);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+test('Dettagli turno: giornata intera e orario aggiornano subito campi e selezione', async t => {
+  const ui = await prepareShiftDetails(t, 'all-day', { allDay: true });
+  await ui.choose(1);
+  assert.equal(ui.element('editTimedFields').hidden, true);
+  assert.equal(ui.element('editStartTime').value, '');
+  assert.match(ui.element('currentShift').textContent, /intera giornata/);
+  await ui.choose(0);
+  assert.equal(ui.element('editTimedFields').hidden, false);
+  assert.equal(ui.element('editStartTime').value, '08:00');
+  assert.equal(ui.prepared.animations.length, 6);
+  assert.equal(ui.prepared.detailCopies().length, 1);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+for (const outcome of ['cancel', 'escape', 'accept', 'stale']) {
+  test(`Dettagli turno: proposta pendente e conferma ${outcome}`, async t => {
+    const ui = await prepareShiftDetails(t, outcome);
+    ui.element('editEndTime').value = '13:00';
+    const target = ui.element('editTimedEntries').children[1];
+    target.focus();
+    const changing = target.dispatch('click');
+    await ui.waitForDialog('Scartare la modifica del turno?');
+    assert.equal(ui.prepared.animations.length, 0);
+    assert.equal(ui.element('editEndTime').value, '13:00');
+    if (outcome === 'stale') {
+      // Simulate a context made obsolete while the confirmation is pending.
+      ui.element('editEntry').style.display = 'none';
+    }
+    if (outcome === 'escape') await ui.modal.dispatch('cancel');
+    else await ui.actions.children[outcome === 'cancel' ? 0 : 1].dispatch('click');
+    await changing;
+    assert.equal(ui.prepared.animations.length, outcome === 'accept' ? 3 : 0);
+    if (outcome === 'cancel' || outcome === 'escape') {
+      assert.equal(ui.element('editEndTime').value, '13:00');
+      assert.equal(ui.element('editTimedEntries').children[0].getAttribute('aria-pressed'), 'true');
+    }
+    assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+  });
+}
+
+test('Dettagli turno: focus interno conserva i campi statici e non viene sottratto', async t => {
+  const ui = await prepareShiftDetails(t, 'focus');
+  const target = ui.element('editTimedEntries').children[1];
+  target.focus();
+  const changing = target.dispatch('click');
+  ui.element('editEndTime').focus();
+  await changing;
+  assert.equal(ui.prepared.animations.length, 0);
+  assert.equal(document.activeElement, ui.element('editEndTime'));
+  assert.equal(ui.element('editEndTime').value, '18:00');
+});
+
+test('Dettagli turno: cambi rapidi e Shared Axis annullano copie locali prima della cattura', async t => {
+  const ui = await prepareShiftDetails(t, 'rapid');
+  for (let index = 0; index < 20; index++) {
+    await ui.choose(index % 2 ? 0 : 1);
+    assert.equal(ui.prepared.detailCopies().length, 1);
+  }
+  await ui.element('backEdit').dispatch('click');
+  assert.equal(ui.prepared.detailCopies().length, 0);
+  assert.equal(ui.prepared.copies().length, 1);
+  assert.equal(ui.prepared.copies()[0].querySelectorAll('.motion-fade-through-snapshot').length, 0);
+  await ui.element('loadEdit').dispatch('click');
+  await ui.choose(1);
+  await ui.element('saveEdit').dispatch('click');
+  assert.equal(ui.prepared.detailCopies().length, 0);
+  assert.equal(ui.element('editDone').style.display, 'block');
+  assert.equal(ui.prepared.copies()[0].querySelectorAll('.motion-fade-through-snapshot').length, 0);
+});
+
+test('Modifica: fasi avanti/indietro mantengono focus, proposta e persistenza', async t => {
+  const ui = await setupCalendarCreation(t, 'edit-steps', {
+    prepare: element => enableEditStepMotion(t, element),
+    entries: [{ id: 'existing', kind: 'timed', typeId: 'M2', startTime: '08:00', endTime: '12:00' }]
+  });
+  const motion = ui.prepared;
+  await detailEdit(ui.element).dispatch('click');
+  assert.equal(motion.animations.length, 0, 'Ingresso diretto invariato');
+  ui.element('editEndTime').value = '13:00';
+  await ui.element('backEdit').dispatch('click');
+  assert.equal(ui.element('editSetup').style.display, 'block');
+  assert.equal(document.activeElement, ui.element('editDate'));
+  assert.equal(motion.animations.length, 4);
+  assert.equal(motion.stepViewport.classList.contains('motion-shared-axis-backward'), true);
+  assert.equal(motion.copies().length, 1);
+  await ui.element('loadEdit').dispatch('click');
+  assert.equal(ui.element('editEntry').style.display, 'block');
+  assert.equal(ui.element('editEndTime').value, '13:00');
+  assert.equal(document.activeElement, ui.element('editTimedEntries').children[0]);
+  assert.equal(motion.animations.length, 8);
+  assert.equal(motion.copies().length, 1);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+  motion.body.listeners.get('pointerdown').forEach(listener => listener({}));
+  assert.equal(motion.copies().length, 0);
+});
+
+test('Modifica: validazione fallita e conferma annullata scartano la cattura', async t => {
+  const ui = await setupCalendarCreation(t, 'edit-steps-rejected', {
+    prepare: element => enableEditStepMotion(t, element),
+    additionalShifts: { '2001-01-01': [{ id: 'other', kind: 'all-day', typeId: 'M2' }] }
+  });
+  const motion = ui.prepared;
+  await detailEdit(ui.element).dispatch('click');
+  await ui.element('backEdit').dispatch('click');
+  motion.windowEvents.dispatchEvent(new Event('resize'));
+  ui.element('editDate').value = '';
+  const invalid = ui.element('loadEdit').dispatch('click');
+  await ui.waitForDialog('Data mancante');
+  await ui.actions.children[0].dispatch('click'); await invalid;
+  assert.equal(motion.animations.length, 4);
+  assert.equal(motion.copies().length, 0);
+  assert.equal(document.activeElement, ui.element('editDate'));
+  ui.element('editDate').value = Object.keys(ui.before.shifts).find(date => date !== '2001-01-01');
+  await ui.element('loadEdit').dispatch('click');
+  await ui.element('editChoices').children[1].dispatch('click');
+  await ui.element('backEdit').dispatch('click');
+  motion.windowEvents.dispatchEvent(new Event('resize'));
+  const count = motion.animations.length;
+  ui.element('editDate').value = '2001-01-01';
+  const cancelled = ui.element('loadEdit').dispatch('click');
+  await ui.waitForDialog('Scartare la modifica del turno?');
+  await ui.actions.children[0].dispatch('click'); await cancelled;
+  assert.equal(motion.animations.length, count);
+  assert.equal(ui.element('editSetup').style.display, 'block');
+  assert.equal(document.activeElement, ui.element('loadEdit'));
+  assert.equal(motion.copies().length, 0);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+test('Modifica: conferma obsoleta conserva preparazione senza nuove animazioni', async t => {
+  const ui = await setupCalendarCreation(t, 'edit-steps-stale', {
+    prepare: element => enableEditStepMotion(t, element),
+    additionalShifts: { '2001-01-01': [{ id: 'other', kind: 'all-day', typeId: 'M2' }] }
+  });
+  await detailEdit(ui.element).dispatch('click');
+  await ui.element('editChoices').children[1].dispatch('click');
+  await ui.element('backEdit').dispatch('click');
+  ui.prepared.windowEvents.dispatchEvent(new Event('resize'));
+  const originalDate = ui.element('editDate').value;
+  ui.element('editDate').value = '2001-01-01';
+  const loading = ui.element('loadEdit').dispatch('click');
+  await ui.waitForDialog('Scartare la modifica del turno?');
+  ui.element('editDate').value = originalDate;
+  await ui.actions.children[1].dispatch('click'); await loading;
+  assert.equal(ui.prepared.animations.length, 4);
+  assert.equal(ui.prepared.copies().length, 0);
+  assert.equal(ui.element('editSetup').style.display, 'block');
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
 
 test('Apri dalle Impostazioni protegge il cambio e indirizza i salvataggi al calendario selezionato', { timeout: 5000 }, async t => {
   const indexedDB = new FakeIndexedDB();
@@ -851,14 +1398,14 @@ for (const [phase, injectFailure] of postLoadFailures) {
   });
 }
 
-async function setupCalendarCreation(t, scenario, { secondary = false, storage, systemTheme, mobile, entries, extraCalendar, prepare } = {}) {
+async function setupCalendarCreation(t, scenario, { secondary = false, storage, systemTheme, mobile, entries, extraCalendar, prepare, additionalShifts = {} } = {}) {
   const indexedDB = new FakeIndexedDB();
   const element = installBrowser(t, indexedDB, undefined, storage, systemTheme, mobile);
   const prepared = prepare?.(element);
   const localId = 'local-default';
   const defaultTypes = createDefaultShiftTypes();
   const date = createInitialState().selectedKey;
-  const shifts = { [date]: entries ?? [{ id: 'existing', kind: 'all-day', typeId: 'M2' }] };
+  const shifts = { ...additionalShifts, [date]: entries ?? [{ id: 'existing', kind: 'all-day', typeId: 'M2' }] };
   assert.equal((await createCalendar({ id: localId, name: 'Lavoro', shifts, shiftTypes: defaultTypes })).ok, true);
   assert.equal((await saveCalendarState(localId, { shifts, shiftTypes: defaultTypes }, 0)).ok, true);
   if (secondary) {
@@ -1159,6 +1706,44 @@ test('un guasto di reset dopo l’eliminazione attiva mantiene il blocco e chied
   assert.equal(localStorage.getItem(lastActiveCalendarKey), 'calendar-b');
   assert.equal(document.querySelector('.app').inert, true);
   assert.equal(ui.button.disabled, true);
+});
+
+test('Menu W nelle Impostazioni: wrapper decorativo conserva scelta azione, Esc e focus', async t => {
+  const ui = await setupCalendarCreation(t, 'material-menu-settings', {
+    prepare: element => {
+      const addDocumentListener = document.addEventListener;
+      const motion = enableViewAndIndicatorMotion(t, element);
+      // Keep the fixture's document in the bubbling ancestry for Escape.
+      document.addEventListener = addDocumentListener;
+      const create = document.createElement;
+      document.createElement = tag => {
+        const node = create(tag);
+        node.inert = false;
+        Object.defineProperty(node, 'childNodes', { get() { return this.children; } });
+        const query = node.querySelectorAll.bind(node);
+        node.querySelectorAll = selector => selector === 'button'
+          ? node.children.flatMap(child => [child, ...child.querySelectorAll('*')]).filter(child => child.tag === 'button') : query(selector);
+        return node;
+      };
+      return motion;
+    }
+  });
+  await ui.element('openSettings').dispatch('click');
+  const { toggle, menu, rename } = calendarMenu(ui);
+  await toggle.dispatch('click');
+  assert.equal(menu.children[0].className, 'motion-menu-body');
+  assert.equal(menu.contains(rename), true);
+  assert.notEqual(rename.parent, menu);
+  const flow = rename.dispatch('click');
+  await ui.waitForDialog('Rinomina calendario');
+  assert.equal(menu.hidden, true);
+  await ui.actions.children[0].children.at(-1).children[0].dispatch('click');
+  await flow;
+  assert.equal(document.activeElement, toggle);
+  await toggle.dispatch('click');
+  await rename.dispatch('keydown', { key: 'Escape' });
+  assert.equal(menu.hidden, true);
+  assert.equal(document.activeElement, toggle);
 });
 
 test('il menu di rinomina si chiude con Esc e all’esterno, e il prompt annullato restituisce il focus', async t => {
@@ -1819,7 +2404,7 @@ test('il dettaglio mobile si apre solo con una selezione e restituisce il focus 
   assert.deepEqual(await loadCalendarState(localId), before);
 });
 
-function enableDaySheetFrames(t, element) {
+function enableDaySheetFrames(t, element, sheetId = 'dayDetailSheet') {
   const preference = new EventTarget();
   preference.matches = true;
   const hostEvents = new EventTarget();
@@ -1833,7 +2418,7 @@ function enableDaySheetFrames(t, element) {
   window.innerHeight = 800;
   window.requestAnimationFrame = callback => { frames.set(++id, callback); return id; };
   window.cancelAnimationFrame = id => frames.delete(id);
-  const sheet = element('dayDetailSheet');
+  const sheet = element(sheetId);
   sheet.getBoundingClientRect = () => ({ left: 0, right: 393, top: 350, bottom: 727, height: 377 });
   sheet.style.setProperty = (name, value) => { sheet.style[name] = value; };
   sheet.style.removeProperty = name => { delete sheet.style[name]; };
@@ -1871,6 +2456,32 @@ test('sheet animata: X, Esc e backdrop completano la chiusura con focus sulla gi
   assert.deepEqual(await loadCalendarState(localId), before);
 });
 
+test('azioni calendario mobile: profilo sheet, Esc/backdrop animati e azione ICS immediata', async t => {
+  const mobile = new EventTarget(); mobile.matches = true;
+  const { element, prepared } = await setupCalendarCreation(t, 'toolbar-sheet-motion', {
+    mobile, prepare: element => enableDaySheetFrames(t, element, 'calendarActionsSheet')
+  });
+  const toggle = element('calendarActionsToggle'), sheet = element('calendarActionsSheet');
+  await toggle.dispatch('click');
+  assert.equal(sheet.open, true);
+  assert.equal(prepared.frames.size, 1);
+  await sheet.dispatch('cancel');
+  assert.equal(sheet.open, true);
+  prepared.tick(2000);
+  assert.equal(sheet.open, false);
+  assert.equal(document.activeElement, toggle);
+  await toggle.dispatch('click');
+  await sheet.dispatch('pointerdown', { clientX: 100, clientY: 200 });
+  await sheet.dispatch('click', { clientX: 100, clientY: 200 });
+  prepared.tick(4000);
+  assert.equal(sheet.open, false);
+  await toggle.dispatch('click');
+  await element('openShare').dispatch('click');
+  assert.equal(sheet.open, false);
+  assert.equal(prepared.frames.size, 0);
+  assert.equal(element('shareDialog').open, true);
+});
+
 test('sheet animata: riapertura, Aggiungi e Modifica interrompono il ciclo senza attendere la molla', async t => {
   const mobile = new EventTarget();
   mobile.matches = true;
@@ -1900,6 +2511,36 @@ test('sheet animata: riapertura, Aggiungi e Modifica interrompono il ciclo senza
   assert.equal(document.activeElement, element('startDate'));
   assert.deepEqual(await loadCalendarState(localId), before);
 });
+
+for (const action of ['add', 'edit']) {
+  test(`sheet animata: ${action} durante l’uscita apre subito l’editor e invalida la vecchia chiusura`, async t => {
+    const mobile = new EventTarget();
+    mobile.matches = true;
+    const { element, prepared, localId, before } = await setupCalendarCreation(t, `day-exit-${action}`, {
+      mobile, prepare: element => enableDaySheetFrames(t, element)
+    });
+    const date = Object.keys(before.shifts)[0];
+    const day = calendarDayButtons(element('calendar')).find(day => day.dataset.calendarDate === date);
+    const sheet = element('dayDetailSheet');
+    await day.dispatch('click');
+    prepared.tick(80);
+    await sheet.dispatch('cancel');
+    prepared.tick(100);
+    assert.equal(sheet.open, true);
+    const control = element('dayDetail').querySelectorAll('[data-day-action]').find(button => button.dataset.dayAction === action);
+    await control.dispatch('click');
+    assert.equal(sheet.open, false);
+    assert.equal(prepared.frames.size, 0);
+    assert.equal(sheet.style.transform, undefined);
+    const expectedPanel = action === 'add' ? 'manualPanel' : 'editPanel';
+    assert.equal(element(expectedPanel).classList.contains('active'), true);
+    const focus = document.activeElement;
+    prepared.tick(2000);
+    assert.equal(element(expectedPanel).classList.contains('active'), true);
+    assert.equal(document.activeElement, focus);
+    assert.deepEqual(await loadCalendarState(localId), before);
+  });
+}
 
 test('sheet animata: breakpoint, movimento ridotto e altra modale preservano destinazione del focus', async t => {
   const mobile = new EventTarget();
@@ -2686,6 +3327,120 @@ function selectedCalendarDate(element) {
   return days.find(day => day.classList.contains('selected') || day.getAttribute('aria-pressed') === 'true')?.dataset.calendarDate
     ?? days.find(day => day.dataset.emptyAdd !== undefined)?.dataset.calendarDate;
 }
+
+function enableMonthSwipe(t, element) {
+  const motion = enableViewAndIndicatorMotion(t, element);
+  window.PointerEvent = function PointerEvent() {};
+  const grid = element('calendar');
+  const captures = new Set();
+  grid.setPointerCapture = id => captures.add(id);
+  grid.releasePointerCapture = id => captures.delete(id);
+  grid.hasPointerCapture = id => captures.has(id);
+  const pointer = (type, x, y = 100) => {
+    const event = new Event(type, { cancelable: true });
+    for (const [key, value] of Object.entries({ pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1 })) {
+      Object.defineProperty(event, key, { value });
+    }
+    motion.windowEvents.dispatchEvent(event);
+  };
+  const down = async day => day.dispatch('pointerdown', {
+    pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, clientX: 300, clientY: 100
+  });
+  const swipe = async (direction = 1) => {
+    await down(grid.querySelectorAll('[data-calendar-date]')[0]);
+    pointer('pointermove', direction > 0 ? 50 : 550);
+    pointer('pointerup', direction > 0 ? 50 : 550);
+  };
+  return { ...motion, down, pointer, swipe };
+}
+
+test('swipe Mese: stessa data e Shared Axis delle frecce, al massimo un mese e nessun click residuo', async t => {
+  const { element, prepared: motion, localId, before } = await setupCalendarCreation(t, 'month-swipe-directions', {
+    prepare: element => enableMonthSwipe(t, element)
+  });
+  const initial = parseKey(selectedCalendarDate(element));
+  element('next').focus();
+  const focused = document.activeElement;
+  const count = motion.animations.length;
+  await motion.swipe();
+  assert.equal(selectedCalendarDate(element), keyOf(new Date(initial.getFullYear(), initial.getMonth() + 1, 1)));
+  assert.equal(motion.animations.length, count + 4);
+  assert.deepEqual(motion.animations[count].frames.at(-1), { transform: 'translateX(-30px)' });
+  assert.equal(document.activeElement, focused);
+  const grid = element('calendar');
+  const click = await grid.querySelectorAll('[data-calendar-date]')[0].dispatch('click', { detail: 1 });
+  assert.equal(click.stopped, true);
+  assert.equal(element('dayDetailSheet').open, false);
+  const after = selectedCalendarDate(element);
+  motion.pointer('pointerup', 0);
+  assert.equal(selectedCalendarDate(element), after);
+  await motion.swipe(-1);
+  assert.equal(selectedCalendarDate(element), keyOf(initial));
+  grid.querySelectorAll('[data-calendar-date]')[0].focus();
+  const beforeFocusedSwipe = motion.animations.length;
+  await motion.swipe();
+  assert.equal(document.activeElement.dataset.calendarDate, selectedCalendarDate(element));
+  assert.equal(motion.animations.length, beforeFocusedSwipe, 'Il fallback esistente conserva il focus dentro la griglia');
+  assert.deepEqual(await loadCalendarState(localId), before);
+});
+
+test('swipe Mese: gesto breve, verticale e annullamento conservano il mese; tap apre il dettaglio', async t => {
+  const mobile = new EventTarget();
+  mobile.matches = true;
+  const { element, prepared: motion } = await setupCalendarCreation(t, 'month-swipe-tap', {
+    mobile, prepare: element => enableMonthSwipe(t, element)
+  });
+  const title = element('monthTitle').textContent;
+  const day = element('calendar').querySelectorAll('[data-calendar-date]')[0];
+  for (const [x, y, cancelled] of [[250, 100, false], [280, 180, false], [50, 100, true]]) {
+    await motion.down(day);
+    motion.pointer('pointermove', x, y);
+    if (cancelled) motion.pointer('pointercancel', x, y);
+    motion.pointer('pointerup', x, y);
+    assert.equal(element('monthTitle').textContent, title);
+  }
+  await motion.down(day);
+  motion.pointer('pointerup', 300);
+  await day.dispatch('click', { detail: 1 });
+  assert.equal(element('dayDetailSheet').open, true);
+  assert.equal(document.activeElement, element('dayDetail').querySelector('[data-close-day-detail]'));
+  await motion.swipe();
+  assert.equal(element('monthTitle').textContent, title);
+  await element('dayDetailSheet').dispatch('cancel');
+});
+
+test('swipe Mese: escluso da Settimana/Elenco, interrotto dai cambi vista e supporta reduced motion', async t => {
+  const { element, prepared: motion } = await setupCalendarCreation(t, 'month-swipe-views', {
+    prepare: element => enableMonthSwipe(t, element)
+  });
+  for (const option of ['calendarViewWeek', 'calendarViewList']) {
+    await motion.select(option);
+    const title = element('monthTitle').textContent;
+    // The list can be empty, so begin on the live grid container itself.
+    const grid = element('calendar');
+    for (const handler of grid.captureListeners.get('pointerdown') || []) handler({
+      pointerId: 1, pointerType: 'touch', button: 0, clientX: 300, clientY: 100
+    });
+    motion.pointer('pointermove', 30);
+    motion.pointer('pointerup', 30);
+    assert.equal(element('monthTitle').textContent, title);
+  }
+  await motion.select('calendarViewMonth');
+  await motion.down(element('calendar').querySelectorAll('[data-calendar-date]')[0]);
+  motion.pointer('pointermove', 30);
+  await motion.select('calendarViewWeek');
+  const title = element('monthTitle').textContent;
+  motion.pointer('pointerup', 30);
+  assert.equal(element('monthTitle').textContent, title);
+  await motion.select('calendarViewMonth');
+  motion.preference.matches = false;
+  motion.preference.dispatchEvent(new Event('change'));
+  const count = motion.animations.length;
+  const before = element('monthTitle').textContent;
+  await motion.swipe();
+  assert.notEqual(element('monthTitle').textContent, before);
+  assert.equal(motion.animations.length, count);
+});
 
 for (const view of ['month', 'week', 'list']) {
   test(`periodi ${view}: avanti/indietro F-SA, regole della data, focus e persistenza invariati`, async t => {

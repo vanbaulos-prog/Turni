@@ -131,6 +131,8 @@
     </section>
 
     <section id="manualPanel" class="panel" aria-label="Inserimento nuovi turni">
+      <div id="manualStepViewport" class="motion-shared-axis-viewport">
+      <div id="manualStepBody" class="manual-step-body">
       <div class="card" id="manualSetup">
         <h2>Inserisci nuovi turni</h2>
         <p class="panel-intro">Scegli una data. Puoi inserire uno o più turni nello stesso giorno, proseguire nei giorni successivi, saltarli e terminare quando vuoi entro la fine del mese.</p>
@@ -204,9 +206,13 @@
         <p>I turni sono stati salvati correttamente.</p>
         <button class="primary-btn" id="returnCalendarBtn" type="button">Torna al calendario</button>
       </div>
+      </div>
+      </div>
     </section>
 
     <section id="editPanel" class="panel" aria-label="Modifica turno">
+      <div id="editStepViewport" class="motion-shared-axis-viewport">
+      <div id="editStepBody" class="edit-step-body">
       <div class="card" id="editSetup">
         <h2>Modifica turni</h2>
         <p class="panel-intro">Seleziona il giorno del quale vuoi modificare il turno.</p>
@@ -224,6 +230,8 @@
         <h2 id="editDateTitle" tabindex="-1">Modifica turno</h2>
         <p class="panel-intro" id="currentShift"></p>
         <div id="editTimedEntries" class="manual-day-entries"></div>
+        <div id="editDetailsViewport" class="motion-editor-details-viewport">
+        <div id="editDetailsBody" class="edit-details-body">
         <div class="time-fields" id="editTimedFields" hidden>
           <div>
             <label for="editStartTime">Ora inizio</label>
@@ -235,6 +243,8 @@
           </div>
         </div>
         <div id="editChoices" class="shift-choices"></div>
+        </div>
+        </div>
         <div class="panel-buttons">
           <button class="danger-btn" id="deleteSelectedShift" type="button" hidden>Elimina turno selezionato</button>
         </div>
@@ -249,6 +259,8 @@
         <h2>Turno modificato!</h2>
         <p>La modifica è stata salvata correttamente.</p>
         <button class="primary-btn" id="returnAfterEdit" type="button">Torna al calendario</button>
+      </div>
+      </div>
       </div>
     </section>
 
@@ -305,7 +317,9 @@
         <button id="restoreBackup" class="outline-btn" type="button">Ripristina da backup</button>
         <input id="restoreFile" type="file" accept=".json,application/json" hidden>
         <p id="restoreStatus" role="status" aria-live="polite"></p>
-        <div id="restorePreview" hidden>
+        <div id="restoreMotionViewport" class="motion-shared-axis-viewport">
+        <div id="restoreMotionBody" class="restore-motion-body">
+        <div id="restorePreview" class="restore-state" hidden>
           <h4>Backup selezionato</h4>
           <p id="restoreSummary"></p>
           <ul id="restoreCalendars"></ul>
@@ -314,11 +328,13 @@
             <button id="restoreImport" class="primary-btn" type="button" aria-describedby="restoreSummary restoreCalendars">Importa calendari</button>
           </div>
         </div>
-        <div id="restoreResult" hidden>
+        <div id="restoreResult" class="restore-state" hidden>
           <h4>Importazione completata</h4>
           <p id="restoreResultText"></p>
           <ul id="restoreResultNames"></ul>
           <button id="restoreGoCalendars" class="outline-btn" type="button" aria-describedby="restoreResultText restoreResultNames">Vai ai calendari</button>
+        </div>
+        </div>
         </div>
       </div>
     </section>
@@ -326,6 +342,7 @@
     </div>
   </main>
 
+  <script src="./src/services/app-update.js"></script>
   <script type="module" src="./src/components/dialog.js"></script>
   <script type="module" src="./src/app.js"></script>
 </body>

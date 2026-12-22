@@ -2,8 +2,15 @@
  * SharedAxisTransition + PageTransitionSwitcher. See docs/motion-specification.md.
  * The caller commits its UI synchronously, once; no application state or locks
  * belong here. Single-outgoing retargeting is a documented Web adaptation. */
-export function createSharedAxisTransition(content, viewport) {
+function createSharedAxisMotion(content, viewport, steps = false, frameChange = false) {
   let active = null;
+  let sequence = 0;
+  const frameMetrics = () => {
+    const host = globalThis.window;
+    const visual = host?.visualViewport;
+    return [host?.innerWidth, host?.innerHeight, visual?.width, visual?.height,
+      visual?.scale, visual?.offsetTop, visual?.offsetLeft];
+  };
 
   function cancel() {
     const effect = active;
@@ -17,13 +24,14 @@ export function createSharedAxisTransition(content, viewport) {
   }
 
   function prepare(direction) {
+    const id = ++sequence;
     if (!content?.isConnected || !viewport?.isConnected
       || typeof content.animate !== 'function' || !('inert' in viewport)
       || viewport.firstElementChild !== content
       || typeof globalThis.getComputedStyle !== 'function') return null;
     const preference = globalThis.window?.matchMedia?.('(prefers-reduced-motion: no-preference)');
     if (!preference?.matches || typeof preference.addEventListener !== 'function') return null;
-    if (!viewport.getClientRects().length || content.contains(document.activeElement)) return null;
+    if (!viewport.getClientRects().length || (!steps && content.contains(document.activeElement))) return null;
 
     // Read parameters before any snapshot insertion or UI writes.
     const style = getComputedStyle(content);
@@ -58,6 +66,26 @@ export function createSharedAxisTransition(content, viewport) {
     const initialTransform = getComputedStyle(sourceBody).transform;
     if (!Number.isFinite(initialOpacity)) return null;
     const snapshot = source.cloneNode(true);
+    if (frameChange) {
+      // The manual editor changes from page flow to a fixed mobile frame.
+      // Preserve ID-dependent box styles before stripping identity from copies.
+      const originals = [source, ...source.querySelectorAll('*')];
+      const copies = [snapshot, ...snapshot.querySelectorAll('*')];
+      const properties = ['display', 'position', 'inset', 'width', 'height', 'min-width', 'min-height',
+        'max-width', 'max-height', 'margin', 'padding', 'border', 'border-radius', 'box-shadow',
+        'overflow', 'font-size', 'line-height', 'order'];
+      originals.forEach((node, index) => {
+        if (!node.getAttribute('id')) return;
+        const computed = getComputedStyle(node);
+        for (const property of properties) {
+          const value = computed.getPropertyValue(property);
+          if (value) copies[index].style.setProperty(property, value);
+        }
+      });
+      const bounds = source.getBoundingClientRect();
+      Object.assign(snapshot.style, { position: 'fixed', inset: 'auto', top: `${bounds.top}px`,
+        left: `${bounds.left}px`, width: `${bounds.width}px`, height: `${bounds.height}px` });
+    }
     // Never clone a history of outgoing layers on rapid navigation.
     for (const previous of snapshot.querySelectorAll('.motion-shared-axis-snapshot')) previous.remove();
     snapshot.classList.remove('motion-shared-axis-active', 'motion-shared-axis-backward');
@@ -76,20 +104,34 @@ export function createSharedAxisTransition(content, viewport) {
     snapshot.inert = true;
     snapshot.setAttribute('aria-hidden', 'true');
     snapshot.classList.add('motion-shared-axis-snapshot');
-    return { snapshot, scrollTop: source.scrollTop, scrollLeft: source.scrollLeft,
+    const rect = steps ? viewport.getBoundingClientRect() : null;
+    const ancestors = [];
+    if (steps) {
+      for (let node = viewport; node; node = node.parentElement) {
+        ancestors.push({ node, top: node.scrollTop, left: node.scrollLeft });
+      }
+    }
+    return { id, consumed: false, rect, ancestors, frameMetrics: frameChange ? frameMetrics() : null,
+      snapshot, scrollTop: source.scrollTop, scrollLeft: source.scrollLeft,
       initialOpacity, initialTransform,
       direction: direction < 0 ? -1 : 1, duration, distance, easing, fadeOutEasing,
       fadeInEasing, threshold, hidden, visible, preference };
   }
 
-  function run(update, { direction = 1 } = {}) {
-    let prepared = null;
-    try { prepared = prepare(direction); } catch { /* Static UI is the fallback. */ }
-    cancel();
+  function discard(prepared) {
+    if (!prepared || prepared.consumed) return;
+    prepared.consumed = true;
+    prepared.snapshot.remove();
+  }
 
-    // Never swallow rendering errors or wait for an animation before updating.
-    const result = update();
-    if (!prepared) return result;
+  function capture(direction = 1) {
+    try { return prepare(direction); } catch { return null; }
+  }
+
+  function play(prepared) {
+    if (!prepared || prepared.consumed || prepared.id !== sequence) { discard(prepared); return; }
+    prepared.consumed = true;
+    cancel();
 
     const effect = { snapshot: prepared.snapshot, animations: [], listeners: [], observer: null };
     active = effect;
@@ -101,7 +143,17 @@ export function createSharedAxisTransition(content, viewport) {
     try {
       if (!content.isConnected || !viewport.getClientRects().length || !prepared.preference.matches) {
         stop();
-        return result;
+        return;
+      }
+      if (frameChange && frameMetrics().some((value, index) => value !== prepared.frameMetrics[index])) {
+        stop(); return;
+      }
+      if (steps && !frameChange) {
+        const rect = viewport.getBoundingClientRect();
+        if (['top', 'left', 'width'].some(key => rect[key] !== prepared.rect[key])
+          || prepared.ancestors.some(({ node, top, left }) => node.scrollTop !== top || node.scrollLeft !== left)) {
+          stop(); return;
+        }
       }
       viewport.classList.add('motion-shared-axis-active');
       if (prepared.direction < 0) viewport.classList.add('motion-shared-axis-backward');
@@ -113,7 +165,7 @@ export function createSharedAxisTransition(content, viewport) {
         threshold, hidden, visible, initialOpacity, initialTransform } = prepared;
       // One DocumentTimeline origin for spatial movement and both opacity phases.
       const startTime = document.timeline?.currentTime;
-      if (typeof startTime !== 'number') { stop(); return result; }
+      if (typeof startTime !== 'number') { stop(); return; }
       const finished = [];
       const animate = (target, keyframes, options) => {
         const animation = target.animate(keyframes, options);
@@ -147,8 +199,23 @@ export function createSharedAxisTransition(content, viewport) {
 
       listen(prepared.preference, 'change', () => { if (!prepared.preference.matches) stop(); });
       // Stop motion before interacting with the real controls, never block them.
-      for (const type of ['pointerdown', 'keydown', 'focusin', 'wheel', 'touchstart']) {
+      const interactions = steps ? ['pointerdown', 'keydown', 'wheel', 'touchstart']
+        : ['pointerdown', 'keydown', 'focusin', 'wheel', 'touchstart'];
+      for (const type of interactions) {
         listen(content, type, stop, { capture: true, passive: true });
+      }
+      if (steps) {
+        listen(window, 'keydown', event => { if (event.key === 'Tab') stop(); }, { capture: true });
+        listen(window, 'scroll', stop, { capture: true, passive: true });
+        if (typeof globalThis.ResizeObserver === 'function') {
+          const rect = viewport.getBoundingClientRect();
+          const observer = new ResizeObserver(() => {
+            const current = viewport.getBoundingClientRect();
+            if (current.width !== rect.width || current.height !== rect.height) stop();
+          });
+          observer.observe(viewport);
+          effect.listeners.push(() => observer.disconnect());
+        }
       }
       listen(window, 'resize');
       listen(window, 'scroll');
@@ -173,16 +240,37 @@ export function createSharedAxisTransition(content, viewport) {
     } catch {
       stop(); // Missing/failed WAAPI or CSS: retain the already-committed UI.
     }
+  }
+
+  function run(update, { direction = 1 } = {}) {
+    const prepared = capture(direction);
+    cancel();
+    // Application rendering remains synchronous, once, and errors propagate.
+    const result = update();
+    play(prepared);
     return result;
   }
 
+  return { run, cancel, prepare: capture, play, discard };
+}
+
+export function createSharedAxisTransition(content, viewport) {
+  const { run, cancel } = createSharedAxisMotion(content, viewport);
   return { run, cancel };
+}
+
+// Same Flutter recipe, with separate capture/play for accepted editor steps.
+// Initial application focus is immediate; actual input interrupts presentation.
+export function createSharedAxisStepTransition(content, viewport, { frameChange = false } = {}) {
+  const { prepare, play, discard, cancel } = createSharedAxisMotion(content, viewport, true, frameChange);
+  return { prepare, play, discard, cancel };
 }
 
 /** Fade Through F-FT: Flutter animations 2.0.11, same pinned source as above.
  * Capture before controller resets/operation locks; play only after acceptance.
  * No focus, scrolling, application callbacks or locks belong to this service. */
-export function createFadeThroughTransition(viewport, { content = false } = {}) {
+export function createFadeThroughTransition(viewport, { content = false, editor = false } = {}) {
+  const local = content || editor;
   let active = null;
   let sequence = 0;
 
@@ -207,7 +295,7 @@ export function createFadeThroughTransition(viewport, { content = false } = {}) 
       const preference = window.matchMedia?.('(prefers-reduced-motion: no-preference)');
       if (!preference?.matches || typeof preference.addEventListener !== 'function'
         || !viewport.getClientRects().length) return null;
-      if (content && outgoing.contains(document.activeElement)) return null;
+      if (local && outgoing.contains(document.activeElement)) return null;
       const style = getComputedStyle(outgoing);
       const durationValue = style.getPropertyValue('--motion-duration-fade-through').trim();
       const duration = /ms$/.test(durationValue) ? parseFloat(durationValue)
@@ -257,8 +345,8 @@ export function createFadeThroughTransition(viewport, { content = false } = {}) 
       if (content) snapshot.classList.add('motion-calendar-snapshot');
       snapshot.style.height = `${height}px`;
       const ancestors = [];
-      if (content) {
-        for (let node = viewport.parentElement; node; node = node.parentElement) {
+      if (local) {
+        for (let node = editor ? viewport : viewport.parentElement; node; node = node.parentElement) {
           ancestors.push({ node, top: node.scrollTop, left: node.scrollLeft });
         }
       }
@@ -290,9 +378,10 @@ export function createFadeThroughTransition(viewport, { content = false } = {}) 
       // View modes retain their existing block layout (compact month chrome).
       // Position the picture in that final local frame, but never conceal an
       // actual scroll/clamp or inline-size change with a misaligned animation.
-      const geometryKeys = content ? ['left', 'width'] : ['top', 'left', 'width'];
+      const geometryKeys = content && !editor ? ['left', 'width'] : ['top', 'left', 'width'];
       if (!incoming.isConnected || !viewport.getClientRects().length || !ticket.preference.matches
-        || geometryKeys.some(key => Math.abs(rect[key] - ticket.rect[key]) > 1)
+        || (editor && incoming.contains(document.activeElement))
+        || geometryKeys.some(key => editor ? rect[key] !== ticket.rect[key] : Math.abs(rect[key] - ticket.rect[key]) > 1)
         || ticket.ancestors.some(({ node, top, left }) => node.scrollTop !== top || node.scrollLeft !== left)) {
         stop(); return;
       }
@@ -323,6 +412,19 @@ export function createFadeThroughTransition(viewport, { content = false } = {}) 
         easing: enterEasing, fill: 'both' };
       animate(incoming, [{ opacity: hidden }, { opacity: visible }], entering);
       animate(incoming, [{ transform: `scale(${scale})` }, { transform: 'scale(1)' }], entering);
+
+      if (editor) {
+        listen(incoming, 'focusin');
+        if (typeof globalThis.ResizeObserver === 'function') {
+          const before = viewport.getBoundingClientRect();
+          const observer = new ResizeObserver(() => {
+            const after = viewport.getBoundingClientRect();
+            if (['top', 'left', 'width', 'height'].some(key => before[key] !== after[key])) stop();
+          });
+          observer.observe(viewport);
+          effect.listeners.push(() => observer.disconnect());
+        }
+      }
 
       // Expected programmatic heading focus must not cancel the effect.
       // Actual input ends it before the live controls are used; never prevent it.

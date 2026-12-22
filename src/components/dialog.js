@@ -1,3 +1,5 @@
+import { createMaterialDialogMotion } from '../services/surface-motion.js';
+
 const DIALOG_TYPES = new Set(['info', 'success', 'warning', 'error', 'confirm', 'danger']);
 const CONFIRM_TYPES = new Set(['confirm', 'danger']);
 const DEFAULTS = {
@@ -21,6 +23,7 @@ if (!dialogElement || !titleElement || !messageElement || !iconElement || !actio
 }
 
 const requests = [];
+const motion = createMaterialDialogMotion(dialogElement);
 let activeRequest = null;
 
 function isConfirmation(type) {
@@ -61,6 +64,7 @@ function finish(value, request = activeRequest) {
   request.settling = true;
   request.closeResult = value ?? cancelled;
   try {
+    motion.close();
     dialogElement.close();
   } catch {
     // Never leave this request pending if the host environment rejects close().
@@ -185,6 +189,7 @@ function processQueue() {
       ? actionsElement.querySelector('.dialog-btn--secondary')
       : primary);
     (initialFocus || primary).focus();
+    motion.open();
   } catch (error) {
     activeRequest = null;
     request.reject(error);

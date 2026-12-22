@@ -2,7 +2,7 @@ import { formatDate, getContrastColor, keyOf, parseKey, escapeHtml } from '../se
 import { dialog } from './dialog.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { getUsableActiveTypes } from '../services/type-utils.js';
-import { createSharedAxisTransition } from '../services/motion.js';
+import { createSharedAxisTransition, createSharedAxisStepTransition } from '../services/motion.js';
 
 const DEFAULT_TIMES = { startTime: '08:00', endTime: '16:00' };
 
@@ -19,6 +19,10 @@ export function createManualController(state, saveState, operationCoordinator, r
   const viewport = globalThis.window?.visualViewport;
   const dayMotion = createSharedAxisTransition(
     document.getElementById('manualDayBody'), document.getElementById('manualDayContent')
+  );
+  const stepFrame = document.getElementById('manualStepViewport');
+  const stepMotion = createSharedAxisStepTransition(
+    document.getElementById('manualStepBody'), stepFrame, { frameChange: true }
   );
 
   function arrangeEditorActions() {
@@ -38,6 +42,8 @@ export function createManualController(state, saveState, operationCoordinator, r
     if (!mobile?.matches || !document.getElementById('manualPanel').classList.contains('editing-day')) {
       entry.style.height = '';
       entry.style.top = '';
+      stepFrame.style.height = '';
+      stepFrame.style.top = '';
       entry.classList.remove('manual-editor-short');
       return;
     }
@@ -45,6 +51,8 @@ export function createManualController(state, saveState, operationCoordinator, r
     const height = visible?.height ?? globalThis.window.innerHeight;
     entry.style.height = Number.isFinite(height) && height > 0 ? `${height}px` : '';
     entry.style.top = visible ? `${visible.offsetTop}px` : '';
+    stepFrame.style.height = entry.style.height;
+    stepFrame.style.top = entry.style.top;
     // At very low heights, let the whole editor scroll so fields remain reachable.
     if (height < 280) entry.classList.add('manual-editor-short');
     else entry.classList.remove('manual-editor-short');
@@ -119,6 +127,7 @@ export function createManualController(state, saveState, operationCoordinator, r
   }
 
   function hideSections() {
+    stepMotion.cancel();
     dayMotion.cancel();
     document.getElementById('manualSetup').style.display = 'none';
     document.getElementById('manualEntry').style.display = 'none';
@@ -417,6 +426,7 @@ export function createManualController(state, saveState, operationCoordinator, r
 
   async function moveDay(step, isCurrent, controlId) {
     function showAdjacentDay() {
+      stepMotion.cancel();
       dayMotion.run(() => {
         manualIndex += step;
         showDay();
@@ -483,170 +493,175 @@ export function createManualController(state, saveState, operationCoordinator, r
     const entryPanel = document.getElementById('manualEntry');
     const canComplete = () => isCurrent() && entryPanel.style.display !== 'none';
     if (!canComplete()) return;
-    const operation = await operationCoordinator.run(async () => {
-    if (!canComplete()) return;
-    if (manualSelected) {
-      const result = validateCurrentEntry();
-      if (!result.entry) {
-        await warnInvalidEntry(result);
-        return { focusTarget: result.focusTarget ?? document.getElementById('manualChoices').children[0] };
+    dayMotion.cancel();
+    const motionTicket = stepMotion.prepare(1);
+    try {
+      const operation = await operationCoordinator.run(async () => {
+      if (!canComplete()) return;
+      if (manualSelected) {
+        const result = validateCurrentEntry();
+        if (!result.entry) {
+          await warnInvalidEntry(result);
+          return { focusTarget: result.focusTarget ?? document.getElementById('manualChoices').children[0] };
+        }
+        addToDraft(result);
+      } else if (hasPendingEntryFields()) {
+        return warnPendingCompletion();
       }
-      addToDraft(result);
-    } else if (hasPendingEntryFields()) {
-      return warnPendingCompletion();
-    }
-    if (Object.keys(manualEntries).length === 0) {
-      await dialog.warning({ title: 'Nessun turno inserito', message: 'Non hai ancora inserito nessun turno.' });
-      return { focusTarget: document.getElementById('manualChoices').children[0] };
-    }
-
-    if (confirmSave) {
-      const draftBeforeConfirm = JSON.stringify(manualEntries);
-      const dateBeforeConfirm = manualStart;
-      const dayBeforeConfirm = manualIndex;
-      const confirmed = await dialog.confirm({ title: 'Salvare i turni?', message: 'Vuoi salvare i turni inseriti finora?' });
-      if (!confirmed || !canComplete()) return;
-      if (hasPendingEntryFields()) return warnPendingCompletion();
-      if (manualStart !== dateBeforeConfirm || manualIndex !== dayBeforeConfirm
-        || JSON.stringify(manualEntries) !== draftBeforeConfirm) {
-        await dialog.warning({ title: 'Bozza modificata', message: 'Controlla la bozza aggiornata prima di completare di nuovo l’inserimento.' });
-        return { focusTarget: document.getElementById('finishManual') };
+      if (Object.keys(manualEntries).length === 0) {
+        await dialog.warning({ title: 'Nessun turno inserito', message: 'Non hai ancora inserito nessun turno.' });
+        return { focusTarget: document.getElementById('manualChoices').children[0] };
       }
-    }
 
-    const activeTypeIds = new Set(activeShiftTypes().map(type => type.id));
-    for (const [date, pendingEntries] of Object.entries(manualEntries)) {
-      if (pendingEntries.some(entry => !activeTypeIds.has(entry.typeId))) {
-        await dialog.warning({
-          title: 'Tipologia non disponibile',
-          message: `Una tipologia della bozza per ${date} non è più valida o attiva. Rimuovi la voce e aggiungila di nuovo con una tipologia disponibile. La bozza non è stata salvata.`
+      if (confirmSave) {
+        const draftBeforeConfirm = JSON.stringify(manualEntries);
+        const dateBeforeConfirm = manualStart;
+        const dayBeforeConfirm = manualIndex;
+        const confirmed = await dialog.confirm({ title: 'Salvare i turni?', message: 'Vuoi salvare i turni inseriti finora?' });
+        if (!confirmed || !canComplete()) return;
+        if (hasPendingEntryFields()) return warnPendingCompletion();
+        if (manualStart !== dateBeforeConfirm || manualIndex !== dayBeforeConfirm
+          || JSON.stringify(manualEntries) !== draftBeforeConfirm) {
+          await dialog.warning({ title: 'Bozza modificata', message: 'Controlla la bozza aggiornata prima di completare di nuovo l’inserimento.' });
+          return { focusTarget: document.getElementById('finishManual') };
+        }
+      }
+
+      const activeTypeIds = new Set(activeShiftTypes().map(type => type.id));
+      for (const [date, pendingEntries] of Object.entries(manualEntries)) {
+        if (pendingEntries.some(entry => !activeTypeIds.has(entry.typeId))) {
+          await dialog.warning({
+            title: 'Tipologia non disponibile',
+            message: `Una tipologia della bozza per ${date} non è più valida o attiva. Rimuovi la voce e aggiungila di nuovo con una tipologia disponibile. La bozza non è stata salvata.`
+          });
+          return;
+        }
+      }
+
+      const existingIds = new Set(Object.values(state.shifts)
+        .flatMap(entries => Array.isArray(entries) ? entries : [])
+        .map(entry => entry.id));
+      const pendingIds = new Set();
+
+      for (const [date, pendingEntries] of Object.entries(manualEntries)) {
+        for (const entry of pendingEntries) {
+          if (existingIds.has(entry.id) || pendingIds.has(entry.id)) {
+            await dialog.warning({ title: 'Conflitto nei dati', message: `Conflitto nell'identificativo di un turno della giornata ${date}. Nessun dato salvato è stato modificato.` });
+            return;
+          }
+          pendingIds.add(entry.id);
+        }
+      }
+
+      const combinedShifts = shiftsIncludingDraft();
+      for (const [date, pendingEntries] of Object.entries(manualEntries)) {
+        for (const entry of pendingEntries) {
+          const validation = findShiftConflicts(combinedShifts, date, entry, { excludeId: entry.id });
+          if (!validation.valid) {
+            await showShiftValidationWarning(validation, date);
+            return;
+          }
+        }
+      }
+
+      const previousShifts = { ...state.shifts };
+      Object.entries(manualEntries).forEach(([date, entries]) => {
+        const existingEntries = entriesForDate(state.shifts, date);
+        state.shifts[date] = [...existingEntries, ...entries];
+      });
+
+      let result;
+      try {
+        result = await saveState(state);
+      } catch (error) {
+        state.shifts = previousShifts;
+        await dialog.error({
+          title: 'Salvataggio non riuscito',
+          message: `Turni non salvati: ${error?.message || String(error)}`
         });
         return;
       }
-    }
 
-    const existingIds = new Set(Object.values(state.shifts)
-      .flatMap(entries => Array.isArray(entries) ? entries : [])
-      .map(entry => entry.id));
-    const pendingIds = new Set();
-
-    for (const [date, pendingEntries] of Object.entries(manualEntries)) {
-      for (const entry of pendingEntries) {
-        if (existingIds.has(entry.id) || pendingIds.has(entry.id)) {
-          await dialog.warning({ title: 'Conflitto nei dati', message: `Conflitto nell'identificativo di un turno della giornata ${date}. Nessun dato salvato è stato modificato.` });
-          return;
+      if (!result?.ok) {
+        state.shifts = previousShifts;
+        if (result?.status === 'calendar-not-found') return { calendarMissing: true };
+        if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
+          return { recoverConflict: true };
         }
-        pendingIds.add(entry.id);
-      }
-    }
-
-    const combinedShifts = shiftsIncludingDraft();
-    for (const [date, pendingEntries] of Object.entries(manualEntries)) {
-      for (const entry of pendingEntries) {
-        const validation = findShiftConflicts(combinedShifts, date, entry, { excludeId: entry.id });
-        if (!validation.valid) {
-          await showShiftValidationWarning(validation, date);
-          return;
-        }
-      }
-    }
-
-    const previousShifts = { ...state.shifts };
-    Object.entries(manualEntries).forEach(([date, entries]) => {
-      const existingEntries = entriesForDate(state.shifts, date);
-      state.shifts[date] = [...existingEntries, ...entries];
-    });
-
-    let result;
-    try {
-      result = await saveState(state);
-    } catch (error) {
-      state.shifts = previousShifts;
-      await dialog.error({
-        title: 'Salvataggio non riuscito',
-        message: `Turni non salvati: ${error?.message || String(error)}`
-      });
-      return;
-    }
-
-    if (!result?.ok) {
-      state.shifts = previousShifts;
-      if (result?.status === 'calendar-not-found') return { calendarMissing: true };
-      if (result?.status === 'conflict' || result?.status === 'pending-realignment') {
-        return { recoverConflict: true };
-      }
-      await dialog.error({
-        title: 'Salvataggio non riuscito',
-        message: `Turni non salvati: ${result?.error?.message || 'esito del salvataggio non valido.'}`
-      });
-      return { recoverConflict: false };
-    }
-    const lastDate = Object.keys(manualEntries).sort().pop();
-    manualEntries = {};
-    document.getElementById('manualDayEntries').replaceChildren();
-    if (result.warning) await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
-
-    if (lastDate) {
-      const date = parseKey(lastDate);
-      state.shownYear = date.getFullYear();
-      state.shownMonth = date.getMonth();
-      state.selectedKey = lastDate;
-    }
-
-    hideSections();
-    document.getElementById('manualFinish').style.display = 'block';
-    return { recoverConflict: false, completed: true };
-    });
-
-    if (!isCurrent()) return;
-    if (operation.result?.completed) {
-      const target = document.getElementById('returnCalendarBtn');
-      if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
-        && document.getElementById('manualPanel').classList.contains('active')
-        && target.getClientRects().length) target.focus();
-    }
-    if (operation.result?.focusTarget) focusEntryControl(operation.result.focusTarget);
-
-    if (operation.result?.calendarMissing && recoverConflict) {
-      await recoverConflict({ calendarMissing: true, isCurrent });
-      return;
-    }
-
-    if (operation.result?.recoverConflict) {
-      let reloaded = false;
-      if (typeof recoverConflict === 'function') {
-        reloaded = await recoverConflict({ isCurrent });
-      } else {
         await dialog.error({
-          title: 'Il calendario è stato aggiornato',
-          message: 'I turni inseriti non sono stati salvati. La bozza è ancora disponibile, ma il calendario deve essere ricaricato prima di poter salvare.'
+          title: 'Salvataggio non riuscito',
+          message: `Turni non salvati: ${result?.error?.message || 'esito del salvataggio non valido.'}`
         });
+        return { recoverConflict: false };
       }
+      const lastDate = Object.keys(manualEntries).sort().pop();
+      manualEntries = {};
+      document.getElementById('manualDayEntries').replaceChildren();
+      if (result.warning) await dialog.warning({ title: 'Salvataggio completato con avviso', message: `Turni salvati in ${result.backend}, ma con un avviso: ${result.warning}` });
+
+      if (lastDate) {
+        const date = parseKey(lastDate);
+        state.shownYear = date.getFullYear();
+        state.shownMonth = date.getMonth();
+        state.selectedKey = lastDate;
+      }
+
+      hideSections();
+      document.getElementById('manualFinish').style.display = 'block';
+      return { recoverConflict: false, completed: true };
+      });
 
       if (!isCurrent()) return;
-      const selectionUnavailable = reloaded && manualSelected
-        && !activeShiftTypes().some(type => type.id === manualSelected);
-      if (reloaded) {
-        if (selectionUnavailable) manualSelected = null;
-        showChoices(manualSelected);
+      if (operation.result?.completed) {
+        stepMotion.play(motionTicket);
+        const target = document.getElementById('returnCalendarBtn');
+        if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
+          && document.getElementById('manualPanel').classList.contains('active')
+          && target.getClientRects().length) target.focus();
+      }
+      if (operation.result?.focusTarget) focusEntryControl(operation.result.focusTarget);
+
+      if (operation.result?.calendarMissing && recoverConflict) {
+        await recoverConflict({ calendarMissing: true, isCurrent });
+        return;
       }
 
-      if (manualStart) {
-        const currentDate = new Date(
-          manualStart.getFullYear(),
-          manualStart.getMonth(),
-          manualStart.getDate() + manualIndex
-        );
-        renderDayEntries(keyOf(currentDate));
-        if (reloaded) renderSavedEntries(keyOf(currentDate));
+      if (operation.result?.recoverConflict) {
+        let reloaded = false;
+        if (typeof recoverConflict === 'function') {
+          reloaded = await recoverConflict({ isCurrent });
+        } else {
+          await dialog.error({
+            title: 'Il calendario è stato aggiornato',
+            message: 'I turni inseriti non sono stati salvati. La bozza è ancora disponibile, ma il calendario deve essere ricaricato prima di poter salvare.'
+          });
+        }
+
+        if (!isCurrent()) return;
+        const selectionUnavailable = reloaded && manualSelected
+          && !activeShiftTypes().some(type => type.id === manualSelected);
+        if (reloaded) {
+          if (selectionUnavailable) manualSelected = null;
+          showChoices(manualSelected);
+        }
+
+        if (manualStart) {
+          const currentDate = new Date(
+            manualStart.getFullYear(),
+            manualStart.getMonth(),
+            manualStart.getDate() + manualIndex
+          );
+          renderDayEntries(keyOf(currentDate));
+          if (reloaded) renderSavedEntries(keyOf(currentDate));
+        }
+        if (selectionUnavailable) {
+          await dialog.warning({
+            title: 'Tipologia non disponibile',
+            message: 'La tipologia selezionata non è più disponibile. Scegline un’altra per questo turno. I campi compilati sono ancora disponibili.'
+          });
+        }
       }
-      if (selectionUnavailable) {
-        await dialog.warning({
-          title: 'Tipologia non disponibile',
-          message: 'La tipologia selezionata non è più disponibile. Scegline un’altra per questo turno. I campi compilati sono ancora disponibili.'
-        });
-      }
-    }
+    } finally { stepMotion.discard(motionTicket); }
   }
 
   function open() {
@@ -668,52 +683,61 @@ export function createManualController(state, saveState, operationCoordinator, r
     const setup = document.getElementById('manualSetup');
     if (setup.style.display === 'none') return;
 
-    let isCurrent = captureCalendarOrigin();
-    const operation = await operationCoordinator.run(async () => {
-      if (!isCurrent()) return;
-      const dateField = document.getElementById('startDate');
-      const value = dateField.value;
+    const motionTicket = stepMotion.prepare(1);
+    let entered = false;
+    try {
+      let isCurrent = captureCalendarOrigin();
+      const operation = await operationCoordinator.run(async () => {
+        if (!isCurrent()) return;
+        const dateField = document.getElementById('startDate');
+        const value = dateField.value;
 
-      if (!value) {
-        await dialog.warning({ title: 'Data mancante', message: 'Seleziona una data di inizio.' });
-        return dateField;
+        if (!value) {
+          await dialog.warning({ title: 'Data mancante', message: 'Seleziona una data di inizio.' });
+          return dateField;
+        }
+
+        if (activeShiftTypes().length === 0) {
+          await dialog.warning({ title: 'Tipologie attive mancanti', message: 'Non ci sono tipologie attive da assegnare. Riattiva una tipologia archiviata o configurane una nuova.' });
+          return document.getElementById('startManual');
+        }
+
+        const nextStart = parseKey(value);
+        const endKey = keyOf(new Date(nextStart.getFullYear(), nextStart.getMonth() + 1, 0));
+        const includesDay = key => key >= value && key <= endKey;
+        const previousDay = manualStart && keyOf(manualStart);
+        const canResumeDay = previousDay !== null && includesDay(previousDay);
+        const discardRequired = Object.keys(manualEntries).some(key => !includesDay(key))
+          || (hasPendingEntryFields() && !canResumeDay);
+
+        if (discardRequired) {
+          const confirmed = await dialog.confirm({
+            title: 'Cambiare la data di inizio?',
+            message: 'Il nuovo periodo non comprende tutte le modifiche della bozza. Proseguendo, scarterai la bozza e gli orari non ancora aggiunti.',
+            secondaryText: 'Resta qui',
+            primaryText: 'Scarta e continua'
+          });
+          if (!isCurrent() || setup.style.display === 'none' || dateField.value !== value) return;
+          if (!confirmed) return document.getElementById('startManual');
+          manualEntries = {};
+          calendarActivation++;
+          isCurrent = captureCalendarOrigin();
+        }
+
+        const preserveFields = !discardRequired && canResumeDay && (previousDay === value || hasPendingChanges());
+        manualIndex = preserveFields ? manualStart.getDate() - nextStart.getDate() : 0;
+        manualStart = nextStart;
+        dayMotion.cancel();
+        showDay({ preserveFields });
+        entered = true;
+        return document.getElementById('manualChoices').children[0];
+      });
+
+      if (isCurrent()) {
+        if (entered) stepMotion.play(motionTicket);
+        operation.result?.focus();
       }
-
-      if (activeShiftTypes().length === 0) {
-        await dialog.warning({ title: 'Tipologie attive mancanti', message: 'Non ci sono tipologie attive da assegnare. Riattiva una tipologia archiviata o configurane una nuova.' });
-        return document.getElementById('startManual');
-      }
-
-      const nextStart = parseKey(value);
-      const endKey = keyOf(new Date(nextStart.getFullYear(), nextStart.getMonth() + 1, 0));
-      const includesDay = key => key >= value && key <= endKey;
-      const previousDay = manualStart && keyOf(manualStart);
-      const canResumeDay = previousDay !== null && includesDay(previousDay);
-      const discardRequired = Object.keys(manualEntries).some(key => !includesDay(key))
-        || (hasPendingEntryFields() && !canResumeDay);
-
-      if (discardRequired) {
-        const confirmed = await dialog.confirm({
-          title: 'Cambiare la data di inizio?',
-          message: 'Il nuovo periodo non comprende tutte le modifiche della bozza. Proseguendo, scarterai la bozza e gli orari non ancora aggiunti.',
-          secondaryText: 'Resta qui',
-          primaryText: 'Scarta e continua'
-        });
-        if (!isCurrent() || setup.style.display === 'none' || dateField.value !== value) return;
-        if (!confirmed) return document.getElementById('startManual');
-        manualEntries = {};
-        calendarActivation++;
-        isCurrent = captureCalendarOrigin();
-      }
-
-      const preserveFields = !discardRequired && canResumeDay && (previousDay === value || hasPendingChanges());
-      manualIndex = preserveFields ? manualStart.getDate() - nextStart.getDate() : 0;
-      manualStart = nextStart;
-      showDay({ preserveFields });
-      return document.getElementById('manualChoices').children[0];
-    });
-
-    if (isCurrent()) operation.result?.focus();
+    } finally { stepMotion.discard(motionTicket); }
   });
 
   document.getElementById('manualNext').addEventListener('click', async () => {
@@ -743,17 +767,22 @@ export function createManualController(state, saveState, operationCoordinator, r
   });
 
   document.getElementById('manualBack').addEventListener('click', async () => {
-    const isCurrent = captureCalendarOrigin();
-    if (!await saveCurrentDay() || !isCurrent()) return;
+    if (manualIndex === 0) dayMotion.cancel();
+    const motionTicket = manualIndex === 0 ? stepMotion.prepare(-1) : null;
+    try {
+      const isCurrent = captureCalendarOrigin();
+      if (!await saveCurrentDay() || !isCurrent()) return;
 
-    if (manualIndex > 0) {
-      await moveDay(-1, isCurrent, 'manualBack');
-      return;
-    }
+      if (manualIndex > 0) {
+        await moveDay(-1, isCurrent, 'manualBack');
+        return;
+      }
 
-    hideSections();
-    document.getElementById('manualSetup').style.display = 'block';
-    document.getElementById('startDate').focus();
+      hideSections();
+      document.getElementById('manualSetup').style.display = 'block';
+      stepMotion.play(motionTicket);
+      document.getElementById('startDate').focus();
+    } finally { stepMotion.discard(motionTicket); }
   });
 
   document.getElementById('finishManual').addEventListener('click', () => {

@@ -47,13 +47,13 @@ La base locale comprende:
 - esportazione ICS, backup e ripristino nei componenti dedicati;
 - coordinamento delle operazioni in `src/services/operation-coordinator.js`.
 
-**Fase 9.9.4 approvata dall'utente dopo verifiche manuali positive:** i due effetti esistenti sono migrati in `styles/motion.css`. La barra mantiene 200 ms e usa Standard; l'ingresso dei dialoghi `.app-dialog` mantiene 160 ms, 8 px e scala 0,98 e usa Emphasized Decelerate. Entrambi sono limitati a `prefers-reduced-motion: no-preference`. Dettagli, fonti e contratto nella sezione 6.
+**Fase 9.9.4 approvata dall'utente dopo verifiche manuali positive.** La barra mantiene 200 ms Standard. Il precedente ingresso dialoghi 160 ms/8 px/0,98 è sostituito nell'incarico Dialoghi e menu dai profili W-D/W-M. Contratto corrente e verifiche al §8.11 della specifica motion.
 
 Esiste una fondazione CSS centralizzata del Motion System. La transizione 9.9.5 non approvata è stata corretta nella **9.9.5a, ora chiusa**: l'utente ha approvato la resa visiva e la validazione tecnica conclusiva ha superato 447 test. Fonte, parametri, stacking, adattamenti e limiti delle prove sono in [motion-specification.md, §8](motion-specification.md#8-correzione-della-fase-995). Draggable Bottom Sheet, Semantic Zoom, Container Transform e reflow animato non sono funzionalità implementate. Non è presente un FAB. I pannelli inferiori esistono come superfici dialogo, senza un sistema di trascinamento. Le verifiche manuali residue della Fase 9.9.3 restano aperte.
 
 Il layout dell'editor mobile della Fase 9.8.2c è approvato dopo verifica dell'utente su smartphone. **Obbligatorio:** preservarne data visibile, comandi raggiungibili, contenuto centrale scorrevole e protezione della bozza.
 
-**Fase 9.9.6** approvata visivamente, con controlli reali residui e chiusura complessiva sospesa (§8.5). Transizioni fra viste, capsula, tipografia (§8.6) e Shared Axis X temporale (§8.7) hanno esito visivo positivo confermato dall'utente. Restano aperte le prove reali specifiche non confermate, comprese accessibilità e PWA installata. L'incarico successivo autorizza le sole fasi A–C, documentazione, apertura/chiusura della sheet mobile del giorno e blur modale condiviso iniziale 2 px (§8.8). Cache corrente v36, 30 risorse. Questo nuovo intervento attende verifica visiva.
+**Fase 9.9.6** approvata visivamente, con controlli reali residui e chiusura complessiva sospesa (§8.5). Transizioni fra viste, capsula, tipografia (§8.6), Shared Axis X temporale (§8.7), fasi A–C (§8.8) e revisione visiva v39 (§8.9) hanno approvazione visiva dell'utente. La v39 è chiusa dopo esito positivo dei due test CSS predisposti. Accessibilità, prestazioni e prove reali specifiche non confermate restano aperte. L'uso normale dopo l'intervento PWA ha esito positivo. Il gesto nella sola griglia Mese (§8.10) ha approvazione manuale v40 per direzione, sensibilità e passaggio al mese precedente/successivo. Restano aperte le prove specifiche non confermate. Cache corrente v46, 33 risorse.
 
 ## 4. Visual System
 
@@ -106,7 +106,9 @@ Valori implementati alla formalizzazione:
 
 Riferimento dimensionale: token M3 W `v0_192`, `_md-sys-typescale.scss`, allo stesso commit del registro motion. Ruoli, font di sistema e pesi locali costituiscono l'adattamento del prodotto, non un'importazione completa della tipografia Roboto Material. Il periodo conserva il `clamp()` 18–20 px comune alle tre viste; il dettaglio condiviso non cambia. Le precedenti differenze di dimensione della legenda su Mese mobile sono eliminate; 11/13 px nella griglia e 12/14 px nelle righe restano differenze motivate dalla densità.
 
-**Selettori Tema/Vista:** rimosse esclusivamente le spunte decorative. Conservati radio nativi, `checked`, legende e tastiera; peso 700 e contorno selezionato immediati sono distinti dall'anello di focus. Il riempimento è statico nel ripiego e affidato alla capsula quando disponibile. In contrasto forzato il contorno usa `CanvasText`, il focus tratteggiato usa `Highlight` e la capsula decorativa è esclusa. Le spunte di successo e i controlli nativi degli altri flussi restano invariati. La resa reale richiede verifica dell'utente.
+**Selettori Tema/Vista.** Radio nativi, `checked`, legende e tastiera conservano il proprio contratto. La selezione è rappresentata dal riempimento della capsula e dal peso 700 immediato. Il ripiego senza capsula mantiene il riempimento statico. I contorni decorativi e i separatori visibili sono rimossi, con bordi trasparenti dove necessari a conservare la geometria. Hover 8%, pressione/focus 12% usano livelli statici. Il focus visibile ha un anello di 3 px distinto dalla selezione. In contrasto forzato, capsula decorativa esclusa, contorno selezionato `CanvasText` e focus esterno tratteggiato `Highlight`. Questi ultimi restano distinguibili anche con il riempimento di interazione `Highlight`. Fonti e revisione visuale al §8.9 della specifica motion.
+
+**Pulsante azioni calendario.** Adattamento visivo dello Standard Icon Button Material, superficie trasparente, testo/icona `--muted`, raggio pill e area preesistente 48 px. Hover 8% e pressione/focus 12% sono statici. Il focus ordinario mantiene l'anello globale da 3 px. In contrasto forzato usa contorno e colori di sistema ButtonText/ButtonFace e focus tratteggiato Highlight. Il glyph e la semantica del menu conservano il proprio contratto.
 
 **Direzione approvata:** ruoli espliciti per titolo applicazione, titolo sezione/dialogo, titolo del contenuto corrente, corpo, etichetta di controllo e annotazione. **Obbligatorio:** conservare la gerarchia semantica dei titoli, consentire ingrandimento e ritorno a capo, evitare che informazioni essenziali dipendano da testo minuscolo o troncato.
 
@@ -181,19 +183,35 @@ Le descrizioni seguenti sono contratti per lo sviluppo incrementale. Le funziona
 
 ### 6.1 Architettura e responsabilità
 
-**Implementato dalla Fase 9.9.4.** `styles/motion.css` centralizza token e ricette utilizzate. `src/services/motion.js` contiene Shared Axis X, Fade Through e capsule Tema/Vista, approvati visivamente. La navigazione temporale usa un'istanza indipendente della Shared Axis X con coordinamento locale in `calendar.js`. Il successivo `src/services/sheet-motion.js` porta il profilo AndroidX Standard della sola sheet mobile del giorno e coordina i backdrop delle modali individuate. Cache corrente **v36**, 30 risorse. Stato applicativo e chiusure tecniche restano sincroni. La sheet mobile attende verifica visiva, insieme al blur iniziale 2 px. Le prove reali residue delle fasi precedenti restano aperte.
+**Implementato dalla Fase 9.9.4.** `styles/motion.css` centralizza token e ricette utilizzate. `src/services/motion.js` contiene Shared Axis X, Fade Through e capsule Tema/Vista, approvati visivamente. La navigazione temporale usa un'istanza indipendente della Shared Axis X con coordinamento locale in `calendar.js`. Il successivo `src/services/sheet-motion.js` porta il profilo AndroidX Standard delle sheet mobili del giorno e delle azioni calendario e coordina i backdrop delle modali individuate. `src/services/calendar-swipe.js` aggiunge il comando tramite gesto soltanto alla griglia Mese, usando lo stesso percorso delle frecce. Cache corrente **v46**, 33 risorse, comprendenti i servizi e lo script autonomo `src/services/app-update.js`. Stato applicativo e chiusure tecniche restano sincroni. Sheet e blur hanno approvazione visiva dell'utente, comprese tinta/intensità nei due temi. Restano aperte accessibilità, prestazioni e prove reali specifiche non confermate.
 
-**Decisione tecnica della Fase 9.9.4:** barra e ingresso dei dialoghi continuano a usare CSS Transitions e CSS Animations. Non richiedono coordinamento JavaScript. **Implementato nelle Fasi 9.9.5a e 9.9.6:** il servizio WAAPI coordina Shared Axis X e, con un gestore indipendente, Fade Through; non interviene sui due effetti CSS.
+**Evoluzione della fondazione.** La barra conserva CSS Transitions. Shared Axis X e Fade Through usano WAAPI dalle Fasi 9.9.5a–9.9.6. Nell'incarico Dialoghi e menu il nuovo servizio `surface-motion.js` sostituisce l'ingresso CSS dei dialoghi e coordina le tracce W-D/W-M. Le azioni calendario mobile riusano il solver AndroidX già fissato. Cache corrente v46 con 33 risorse.
 
 **Direzione approvata.** Estendere il movimento per casi concreti autorizzati, con proprietà degli effetti per regione, annullamento, pulizia, protezione delle callback e preferenza ridotta aggiornata durante l'uso. Il porting spring del §8.8 comprende soltanto i regimi e i binding della sheet scelta. La scelta globale Standard/Expressive resta aperta.
 
 **Obbligatorio:** il coordinatore delle operazioni resta responsabile delle operazioni applicative; il servizio dialoghi resta responsabile della modalità e dei risultati. Il movimento presenta lo stato accettato, senza duplicare queste responsabilità o cambiare persistenza e regole dei turni.
 
-**Contratto delle superfici A–C.** La sheet del giorno mobile entra dal basso ed esce verso il basso, con profilo AndroidX Standard versionato al §8.8 della specifica motion. Le chiusure tecniche e il passaggio all'editor sono immediati. I backdrop delle due sheet mobili e dei dialoghi `.app-dialog`, inclusa l'esportazione ICS, usano il blur iniziale 2 px richiesto dall'utente, ancora da verificare visivamente. Scrim e superfici opache conservano i colori esistenti. Fallback senza filtro, contrasto forzato e trasparenza ridotta mantengono leggibilità e riconoscibilità. Le modali sovrapposte condividono un solo backdrop visibile. I menu desktop e il dettaglio inline conservano il loro contratto.
+**Contratto delle superfici A–C.** La sheet del giorno mobile entra dal basso ed esce verso il basso, con profilo AndroidX Standard versionato al §8.8 della specifica motion. Le chiusure tecniche e il passaggio all'editor sono immediati. I backdrop delle due sheet mobili e dei dialoghi `.app-dialog`, inclusa l'esportazione ICS, usano il blur 2 px approvato visivamente dall'utente. Scrim e superfici opache conservano i colori esistenti. Fallback senza filtro, contrasto forzato e trasparenza ridotta sono previsti nel codice. La verifica reale di accessibilità rimane aperta. Le modali sovrapposte condividono un solo backdrop visibile. I menu desktop e il dettaglio inline conservano il loro contratto.
+
+**Tinta leggera del rinnovo A–C.** Il token `--modal-blur-scrim` riprende gli RGB dello scrim del tema con alpha 0.24 nel chiaro e 0.32 nello scuro. Tinta e intensità nei due temi hanno approvazione visiva esplicita dell'utente. Si applicano nel blocco `@supports` del blur. Il ripiego senza filtro mantiene `--scrim` con alpha 0.6/0.68. Trasparenza ridotta e contrasto forzato usano lo sfondo opaco già previsto. Il raggio resta fisso a 2 px. Il nuovo profilo W-D normalizza l'inviluppo dello scrim su questa tinta approvata (§8.11).
 
 **Risultati A–C.** 552 test automatici superati, inclusi 31 nuovi casi, 49 controlli sintattici e controllo del diff positivi. Cache v36 con 30 risorse. Le prove numeriche e DOM controllate sono distinte dalle verifiche visive, di accessibilità, browser/PWA e prestazioni su smartphone, elencate al §8.8 e ancora aperte.
 
+**Risultati del rinnovo A–C.** Riutilizzati sheet, solver e coordinamento esistenti. Riconfermati i binding al pin AndroidX e il confronto numerico. Aggiunti 3 casi per tinta/ripiego e passaggio immediato ad Aggiungi/Modifica durante l'uscita. Superati 49 casi mirati complessivi, la suite completa con **570 test** e i **51 controlli sintattici**. Diff positivo con gestione CRLF. Cache **v38**, stesse 31 risorse. I test CSS sono statici e quelli di focus/ciclo usano DOM controllato. Restano aperte resa e prestazioni reali di sheet/blur, screen reader e PWA, oltre agli aggiornamenti con bozze aperte e più istanze. Procedura e limiti al §8.8 della specifica motion.
+
+**Approvazioni visive successive.** L'utente approva movimento della sheet e blur attuale, comprese tinta e intensità nei temi chiaro e scuro. Approva successivamente la revisione dei controlli senza bordi v39. Su nuova autorizzazione esplicita sono eseguiti i due test CSS predisposti, entrambi superati, e il controllo del diff, positivo. L'intervento v39 è chiuso. I due casi sono inclusi anche nella successiva suite completa del gesto Mese. Restano aperte accessibilità, contrasto forzato e prestazioni non effettivamente provate e le altre prove specifiche non confermate.
+
 ### 6.2 Parametri e scelta del movimento
+
+**Passaggi interni di Modifica, intervento 1.** Implementata Shared Axis X tra Preparazione ed Editor nelle due direzioni, con il profilo Flutter già approvato. L'utente approva manualmente la v42, giudicando il passaggio fluido e funzionante. Restano aperte focus nativo approfondito, tastiera, rotazione, screen reader e PWA installata. Il servizio mantiene l'API della navigazione tra giornate. Focus, proposta e cambio applicativo conservano il contratto del §8.12 della specifica motion.
+
+**Passaggi interni di Inserimento, intervento 2.** Implementata Shared Axis X Preparazione ↔ Giornata, approvata visivamente dall'utente nella v43. Restano aperte le prove specifiche non confermate, comprese tastiera aperta, rotazione, screen reader e PWA installata. Frame mobile, scroll, bozza, ripresa, scarto, data e focus conservano il contratto del §8.13. Cambiamenti di geometria durante l'effetto portano alla presentazione finale statica.
+
+**Completamento degli editor, intervento 3.** Inserimento e Modifica presentano il riepilogo con Shared Axis X avanti dopo salvataggio riuscito. Le card di completamento sono incluse nel corpo delle fasi esistente. Risultato, data selezionata e focus sul ritorno vengono aggiornati dal flusso applicativo e restano indipendenti dalla durata. Su errore, annullamento o conflitto l'editor conserva lo stato utile a riprovare. Guardie, dialoghi e persistenza seguono il comportamento precedente. L'utente approva visivamente la v44, confermando che le transizioni funzionano bene. Restano aperte le prove specifiche non confermate, comprese focus nativo, tastiera, rotazione, screen reader, PWA installata e prestazioni misurate. Cache v44 con 33 risorse. Dettagli al §8.14 della specifica motion.
+
+**Dettagli del turno in Modifica.** Fade Through locale di orari e tipologie dopo il cambio accettato fra turni diversi della stessa giornata. Data, descrizione del turno attuale, selettore e comandi restano esterni. Stato selezionato e campi si aggiornano subito. Conferma annullata, contesto obsoleto e riselezione dello stesso turno conservano il percorso statico. Focus interno, scroll e geometria incoerenti applicano il risultato finale. Il movimento dei dettagli viene annullato prima delle catture Shared Axis. Profilo e verifiche al §8.15 della specifica motion. Esito visivo positivo della v45 su smartphone comunicato per apertura e transizione dei dettagli. Restano aperte le prove specifiche non confermate, comprese focus nativo approfondito, tastiera, rotazione, screen reader, PWA installata e prestazioni misurate. Cache v45 con 33 risorse.
+
+**Ripristino, transizioni e robustezza.** La comparsa dell'anteprima e il suo annullamento usano il profilo Flutter Material Fade. Il passaggio anteprima → risultato usa Shared Axis X dopo commit e aggiornamento catalogo. Il risultato è immediatamente statico se la cornice o lo scroll differiscono dalla cattura. Focus, annunci e comandi restano indipendenti dalla durata. Selettore nativo, importazione additiva e rinomine mantengono il proprio contratto. Corretti lo stato di lettura rimasto dopo uno scarto per coordinatore occupato, il blocco al rientro durante una vecchia lettura e il risultato/focus obsoleto dopo invalidazione del contesto durante importazione o refresh. Prove funzionali e motion sono separate al §8.16 della specifica. Prova visiva aperta, cache v46 con 33 risorse.
 
 | Aspetto | Regola |
 | --- | --- |
@@ -208,27 +226,23 @@ Le descrizioni seguenti sono contratti per lo sviluppo incrementale. Le funziona
 
 ### 6.2.1 Token effettivi e durate
 
-I seguenti token descrivono gli effetti attuali. I parametri approvati sono invariati: la navigazione temporale riutilizza integralmente F-SA X, Fade Through segue F-FT e la capsula segue W Tabs. L'utente ha approvato viste, capsule e tipografia; solo la nuova navigazione temporale attende approvazione visiva. Il debito di allineamento delle altre animazioni rimane fuori dal perimetro.
+I seguenti token descrivono gli effetti attuali. Navigazione temporale, Fade Through e capsule conservano i parametri approvati. Dialoghi e menu usano le tracce W-D/W-M definite nel servizio `surface-motion.js`. L'utente ha approvato visivamente la v41 nel browser e su smartphone, confermando apertura e chiusura di dialoghi, menu e azioni calendario fluide e funzionanti. Restano aperte le prove specifiche non confermate, comprese screen reader, focus nativo approfondito, prestazioni misurate e PWA installata (§8.11).
 
 | Token | Valore | Uso effettivo |
 | --- | --- | --- |
-| `--motion-duration-short` | `160ms` | Ingresso della superficie dialogo |
 | `--motion-duration-medium` | `200ms` | Variazione dell'avanzamento |
 | `--motion-duration-shared-axis` | `300ms` | Shared Axis X dell'editor e dei periodi del calendario, default F |
 | `--motion-duration-fade-through` | `300ms` | Fade Through fra destinazioni principali e fra viste del calendario |
 | `--motion-duration-selection-indicator` | `250ms` | Movimento delle capsule Tema/Vista, da W Tabs |
-| `--motion-easing-emphasized-web` | `cubic-bezier(0.3, 0, 0, 1)` | Approssimazione Emphasized dichiarata da W, solo capsule |
+| `--motion-easing-emphasized-web` | `cubic-bezier(0.3, 0, 0, 1)` | Approssimazione Emphasized dichiarata da W, capsule; stesso valore nel servizio superfici |
 | `--motion-fade-through-threshold` | `0.3` | Uscita 90 ms, ingresso 210 ms dopo i primi 90 ms |
 | `--motion-fade-through-scale-enter` | `0.92` | Scala iniziale solo dell'entrante F-FT |
 | `--motion-easing-standard` | `cubic-bezier(0.2, 0, 0, 1)` | Avanzamento |
 | `--motion-easing-legacy` | `cubic-bezier(0.4, 0, 0.2, 1)` | Traslazioni Shared Axis X |
 | `--motion-easing-legacy-accelerate` | `cubic-bezier(0.4, 0, 1, 1)` | Fade uscente Shared Axis X e Fade Through |
 | `--motion-easing-legacy-decelerate` | `cubic-bezier(0, 0, 0.2, 1)` | Fade entrante Shared Axis X; fade e scala entranti Fade Through |
-| `--motion-easing-emphasized-decelerate` | `cubic-bezier(0.05, 0.7, 0.1, 1)` | Ingresso della superficie dialogo |
-| `--motion-distance-small` | `8px` | Traslazione verticale iniziale della superficie |
 | `--motion-distance-shared-axis` | `30px` | Escursione Shared Axis X nell'editor e nel calendario, unità logiche F adattate a CSS px |
 | `--motion-shared-axis-fade-threshold` | `0.3` | Confine temporale fra i due fade |
-| `--motion-scale-enter` | `0.98` | Scala iniziale della superficie |
 | `--motion-opacity-hidden` | `0` | Opacità iniziale |
 | `--motion-opacity-visible` | `1` | Opacità finale |
 
@@ -243,7 +257,7 @@ I seguenti token descrivono gli effetti attuali. I parametri approvati sono inva
 | Standard Decelerate | `cubic-bezier(0, 0, 0, 1)` | Entrata discreta | Catalogo documentato; nessun token inutilizzato |
 | Emphasized | Percorso a due segmenti riportato sotto | Spostamento/trasformazione con enfasi | Percorso esatto non implementato; capsule con approssimazione W dichiarata |
 | Emphasized Accelerate | `cubic-bezier(0.3, 0, 0.8, 0.15)` | Uscita enfatizzata | Catalogo documentato; nessun token inutilizzato |
-| Emphasized Decelerate | `cubic-bezier(0.05, 0.7, 0.1, 1)` | Ingresso enfatizzato | Token CSS usato |
+| Emphasized Decelerate | `cubic-bezier(0.05, 0.7, 0.1, 1)` | Ingresso enfatizzato | Riferimento di catalogo |
 | Linear | `linear`, equivalente a `cubic-bezier(0, 0, 1, 1)` | Relazione uniforme con valore/tempo, quando necessaria | Catalogo documentato; nessun token inutilizzato |
 
 Fonti: [Material Components Android — Motion, curve e durate](https://github.com/material-components/material-components-android/blob/master/docs/theming/Motion.md), [Material Web — easing](https://github.com/material-components/material-web/blob/main/internal/motion/animation.ts). Sono riferimenti del sistema a curve, applicabili senza introdurre simulazioni fisiche M3 Expressive.
@@ -254,27 +268,21 @@ Emphasized ufficiale è il percorso `M 0,0 C 0.05, 0, 0.133333, 0.06, 0.166666, 
 
 ### 6.2.3 Primitive disponibili e riutilizzo
 
-**Implementato:** keyframe `motion-surface-enter`, composizione di fade, traslazione verticale e scala; ricetta di ingresso applicata solo a `.app-dialog[open]`; transizione di valore applicata solo a `width` di `.progress-bar`; servizio WAAPI per Shared Axis X nell'inserimento e nei periodi del calendario, Fade Through fra le tre sezioni e fra le viste, e capsule nei soli gruppi Tema/Vista. Le classi di supporto gestiscono contenimento, copie visive e decorazioni senza animazioni globali. Non esistono ancora primitive CSS separate di fade/scale/translate o Container Transform. Le composizioni future saranno aggiunte quando effettivamente utilizzate.
+**Implementato.** Transizione di valore per `width` di `.progress-bar`, servizi WAAPI per Shared Axis X, Fade Through e capsule Tema/Vista. `surface-motion.js` coordina dialoghi W-D e menu W-M, con CSS per il contenitore della superficie e copie uscenti inerti. La sheet mobile delle azioni calendario riusa il servizio AndroidX della sheet del giorno. Il precedente keyframe `motion-surface-enter` e i relativi token 160 ms/8 px/0,98 sono rimossi. Le classi restano circoscritte alle superfici interessate.
 
 L'avanzamento conserva `width` perché il componente aggiorna già quella proprietà. Passare a `scaleX` richiederebbe una modifica del rendering e non è parte della migrazione. Il costo di layout locale resta da valutare manualmente; non è dichiarato risolto o misurato. L'ingresso usa `transform` e `opacity` come prima. Nessuna trasformazione è applicata a contenitori generali, editor, navigazione, elementi fixed o sticky.
 
 Esempi di riuso per un futuro intervento autorizzato, non attivati da questi esempi:
 
 ```css
-/* Solo per una superficie già visibile nel suo stato finale. */
 @media (prefers-reduced-motion: no-preference) {
-  .future-surface[data-entering] {
-    animation: motion-surface-enter var(--motion-duration-short)
-      var(--motion-easing-emphasized-decelerate);
-  }
-
   .future-control {
     transition: opacity var(--motion-duration-medium) var(--motion-easing-standard);
   }
 }
 ```
 
-La superficie del primo esempio deve avere già un ciclo di apertura e rimozione di `data-entering`; la seconda deve possedere uno stato finale leggibile e semanticamente corretto. Non usare il keyframe per implementare chiusure, spostamenti di pagina o componenti nascosti senza progettare prima il loro contratto.
+Il controllo dell'esempio deve possedere uno stato finale leggibile e semanticamente corretto. Ogni superficie richiede il profilo completo del proprio componente ufficiale.
 
 ### 6.3 Interruzioni, inversioni e concorrenza
 
@@ -289,9 +297,9 @@ La superficie del primo esempio deve avere già un ciclo di apertura e rimozione
 7. Gestire cambio breakpoint, chiusura superficie, rimozione componente, perdita del puntatore e sospensione/ripresa della pagina portando a uno stato stabile.
 8. Aggiornare stato e semantica senza aspettare l'animazione. Le durate non devono governare salvataggi, transazioni o risoluzione delle conferme.
 
-**Applicazione CSS implementata:** ogni barra possiede la propria transizione; un nuovo valore di `width` aggiorna l'obiettivo dal valore interpolato, senza coda o blocco dell'interazione. Il browser gestisce anche il ritorno verso un valore precedente, senza un'API di inversione applicativa. Ogni dialogo possiede la propria animazione d'ingresso; quando cessa di essere aperto o visualizzato, il normale ciclo CSS interrompe/rimuove l'effetto. La chiusura resta immediata e una nuova apertura normalmente avvia un nuovo ingresso. Un toggle chiuso/aperto nello stesso aggiornamento di stile può essere accorpato dal browser: non viene forzato un reflow per riavviarlo.
+**Applicazione corrente.** Ogni barra conserva la transizione CSS del valore `width`. Dialoghi e menu possiedono effetti WAAPI interrompibili. L'apertura mantiene semantica e focus nativi. La chiusura funzionale è immediata e l'uscita visiva usa una copia DIV inerte, nascosta alle tecnologie assistive e priva di input. Una nuova superficie annulla le copie precedenti. Una chiusura durante l'ingresso usa il fallback immediato. Contratto completo al §8.11 della specifica motion.
 
-`animation-fill-mode: none` impedisce di trattenere trasformazioni al termine. Non vengono creati stili inline, timer, listener o callback motion: non esistono callback di effetti da invalidare. Superfici diverse possono animarsi indipendentemente; il servizio dialoghi mantiene la propria coda funzionale. I controlli e il focus restano utilizzabili dall'apertura. Non si attende `animationend` o `transitionend` per alcuna operazione applicativa. Queste garanzie derivano dalla struttura implementata e richiedono ancora verifica manuale nei browser obiettivo.
+Gli effetti WAAPI e i listener temporanei sono rimossi alla conclusione o interruzione. Il servizio dialoghi mantiene la coda funzionale e i risultati esistenti. I controlli restano disponibili dall'apertura. La corrispondenza visiva e il comportamento nativo richiedono ancora prova nei browser obiettivo.
 
 ### 6.4 Movimento ridotto e fallback
 
@@ -301,7 +309,7 @@ La manipolazione diretta può mantenere una risposta essenziale al gesto, con es
 
 Il fallback è sempre una UI funzionale nello stato finale. Rilevare le API prima dell'uso; non vincolare azioni essenziali a WAAPI, View Transition o gesture. L'installazione PWA non garantisce da sola la disponibilità delle API. Preferire CSS per stati semplici, WAAPI per coordinamento esplicito, View Transition come miglioramento progressivo circoscritto e FLIP solo per reflow utile.
 
-**Implementato nella fondazione CSS:** gli effetti sono dichiarati esclusivamente dentro `prefers-reduced-motion: no-preference`. Attivando la riduzione durante un effetto, le dichiarazioni escono dalla cascata: la barra espone la larghezza finale e il dialogo il proprio aspetto statico, senza attendere la durata. Disattivandola con un dialogo già aperto può partire l'ingresso CSS; focus e apertura rimangono invariati. Nessun listener JavaScript è necessario per aggiornare una media query CSS. Con query non supportata o foglio motion non disponibile, resta l'interfaccia statica; l'applicazione non dipende da tale foglio per visibilità, dati o comandi. Il servizio Shared Axis X osserva la medesima preferenza soltanto durante l'effetto e annulla entrambi gli effetti WAAPI quando la riduzione viene attivata.
+**Implementato.** La barra segue la media query CSS. I servizi WAAPI verificano e osservano le preferenze durante l'effetto. Dialoghi e menu adottano la presentazione statica anche con contrasto forzato, trasparenza ridotta, API incomplete o CSS motion mancante. L'attivazione di una preferenza interrompe gli effetti e rimuove le copie. Focus e stato applicativo conservano il loro contratto.
 
 ### 6.5 Catalogo dei pattern futuri
 
@@ -392,6 +400,16 @@ transition.cancel();
 
 **Obbligatorio per l'editor mobile:** mantenere tre zone riconoscibili, data corrente e comandi raggiungibili, contenuto centrale scorrevole, compatibilità con tastiera/altezza ridotta, riepiloghi accessibili e guardie d'uscita. Nessun Collapsible Header che comprometta questi risultati senza nuova progettazione e verifica esplicitamente approvate.
 
+### Navigazione della griglia Mese tramite gesto
+
+**Implementato nell'incarico successivo alla v39.** Solo il `#calendar` vivo in vista Mese riconosce un trascinamento orizzontale touch/penna o con pulsante principale del mouse. Soglie e fonti sono al §8.10 della specifica motion. Il riconoscimento usa 18 CSS px touch/penna e 1 px mouse, come il riferimento FE. Il comando è confermato al rilascio dopo almeno metà larghezza iniziale della griglia. Un gesto produce al massimo un mese. Un gesto breve, invertito o annullato conserva il periodo.
+
+Il feedback durante il riconoscimento è statico, con cursore grabbing sul desktop. Dopo il rilascio accettato si riusa la Shared Axis X delle frecce e il medesimo aggiornamento della data. Il focus rimane nel flusso esistente, incluso il fallback statico per focus interno alla griglia. Scroll verticale e pinch restano al browser con `pan-y pinch-zoom`. Tap e attivazioni da tastiera aprono il dettaglio secondo il contratto esistente. Il click della sequenza di drag è soppresso. Sheet, altre modali, Settimana, Elenco e operazioni occupate escludono il gesto. Le frecce restano disponibili come alternativa.
+
+**Verifiche automatiche correnti.** 23 test del riconoscitore e 3 integrazioni applicative mirate superati. La suite completa conclusiva e i controlli sintattici/diff sono registrati al §8.10. Cache v40 con 32 risorse e nuovo `calendar-swipe.js` nel precache. Le modifiche locali precedenti sono preservate.
+
+**Approvazione manuale v40.** L'utente ha provato lo swipe in Mese e approva direzione, sensibilità e passaggio al mese successivo o precedente. L'esito riguarda questi aspetti osservati. Restano aperte le prove specifiche non confermate, inclusi gesti di sistema ai bordi e altri dispositivi, arbitraggio con lo scroll, focus nativo e prestazioni. Le altre verifiche già aperte conservano il proprio stato.
+
 ## 8. Roadmap incrementale
 
 La sequenza seguente è una proposta di pianificazione. Ogni tappa richiede un incarico approvato, una specifica circoscritta, verifica e approvazione prima di estendere il lavoro. La classificazione di alcuni pattern nell'audit 9.9.1 non li esclude dalla direzione futura qui approvata.
@@ -401,9 +419,9 @@ La sequenza seguente è una proposta di pianificazione. Ogni tappa richiede un i
 | 1. Accessibilità e coerenza visiva | Nomi accessibili del calendario, tipologie mancanti, anteprima/esito ripristino, azioni ripetute e colori PWA | Informazioni equivalenti fra viste, annunci/focus verificati, palette invariata e metadati coerenti |
 | 2. Consolidamento componenti | Token tipografici, pulsanti, campi, superfici e messaggi; approvazione dei valori mancanti | Confronto delle varianti nei due temi e alle larghezze previste; nessuna modifica alle regole applicative |
 | 3. Fondazione Motion System | Token, ricette, proprietà degli effetti, annullamento, preferenze e fallback | Prova di interruzione/inversione, pulizia e movimento ridotto; stato finale corretto senza API |
-| 4. Transizioni editor | Shared Axis e feedback contestuali del giorno | Comandi rapidi, focus e bozza conservati; verifica smartphone con tastiera e zone stabili |
+| 4. Transizioni editor | Shared Axis tra giornate approvata; Modifica approvata manualmente v42 (§8.12); Inserimento approvato visivamente v43 (§8.13); Completamento approvato visivamente v44 (§8.14); Fade Through dettagli con esito visivo positivo su smartphone v45 (§8.15); Ripristino implementato, prova visiva aperta (§8.16) | Comandi rapidi, focus e bozza conservati; verifica smartphone con tastiera e zone stabili |
 | 5. Transizioni navigazione | Fade Through fra sezioni e stato dell'indicatore | Nessun doppio comando, focus coerente, protezioni della bozza conservate e fallback immediato |
-| 6. Menu, dialoghi e superfici | Entrata/uscita condivise, Scale & Fade e azioni contestuali | Escape, backdrop, riapertura rapida, coda dei dialoghi e ripristino focus invariati |
+| 6. Menu, dialoghi e superfici | W-D/W-M implementati, sheet azioni mobile con AndroidX, approvazione visiva v41 registrata, prove specifiche aperte (§8.11) | Escape, backdrop, riapertura rapida, coda dei dialoghi e ripristino focus invariati |
 | 7. Motion Design calendario | Continuità temporale e reflow utile; conservazione della data selezionata | Mese/settimana/elenco, tastiera, periodi rapidi e molti turni; profilazione mobile |
 | 8. Bottom Sheet e gesture | Trascinamento, assestamento e livelli approvati | Scroll annidato, pointercancel, tastiera, rotazione, safe area e alternative ai gesti |
 | 9. Container Transform e Semantic Zoom | Relazione giorno/dettaglio e livelli temporali | Ancora riconoscibile, assenza di duplicati accessibili, fallback e interruzioni verificati |
@@ -445,7 +463,7 @@ Per interventi UI verificare quanto pertinente:
 6. Ripetere in chiaro/scuro e su telefono: data, comandi, tastiera, scorrimento e riepiloghi dell'editor devono mantenere l'ergonomia approvata. Il cambio giorno, la navigazione e le viste del calendario devono conservare il comportamento precedente, senza nuovi effetti.
 7. Con v30 già attiva e caricata, provare la riapertura offline. Attesi CSS motion e app disponibili dalla cache. Su telefono di capacità contenuta osservare risposta ai comandi e fluidità; eventuali rallentamenti vanno annotati senza presumere una frequenza di rendering.
 
-I parametri possono essere osservati nel pannello stili/animazioni: barra 200 ms Standard; dialogo 160 ms Emphasized Decelerate, 8 px, scala 0,98 → 1 e opacità 0 → 1. Non usare la sola percezione per identificare la cache attiva. Le verifiche 9.9.3 rimaste aperte non sono sostituite da questa procedura.
+I parametri possono essere osservati nel pannello stili/animazioni. La barra usa 200 ms Standard. Dialoghi e menu usano le tracce 500/150 ms del §8.11 della specifica motion. La versione della cache va controllata negli strumenti del browser. Le verifiche 9.9.3 rimaste aperte conservano il proprio stato.
 
 Aggiornare questo documento quando cambia un contratto approvato. Mantenere `AGENTS.md` sintetico e collegato a questa fonte, evitando specifiche duplicate.
 
@@ -463,6 +481,35 @@ Aggiornare questo documento quando cambia un contratto approvato. Mantenere `AGE
 8. Ripetere nei due temi e su smartphone piccolo con tastiera virtuale aperta: attesi data, avanzamento, completamento, chiusura e Indietro/Avanti stabili, nessuno scroll orizzontale e campi raggiungibili. Con tastiera e screen reader verificare una sola nuova data e nessun elemento della copia nel percorso di focus/lettura.
 9. Con v31 attiva provare offline. Attesi editor e servizio disponibili dalla cache, con gli stessi fallback. Annotare eventuali ritardi su dispositivi di capacità contenuta; nessuna verifica automatica o simulazione è stata eseguita dall'agente.
 
+### Registrazione autonoma e ripresa della PWA
+
+**Incarico autorizzato.** Implementati soltanto i candidati 1–2 del confronto con Iron Legacy. Il riferimento locale è il commit `103250b4f16e651ebbae029dc4a73f068432b46b`, `src/services/app-update.js`, consultato dal ramo `origin/sviluppo-iron-legacy`. TURNI conserva la propria politica di aggiornamento e cache.
+
+**Architettura implementata.** `index.html` carica `src/services/app-update.js` come script classico autonomo prima dei moduli principali. Lo script è privo di import applicativi. La registrazione è stata rimossa da `src/app.js`. All'evento `load`, oppure subito se il documento è già completo, registra `./sw.js` con `updateViaCache: 'none'`. La registrazione iniziale effettua già il controllo nativo. Il successivo `registration.update()` viene richiesto quando il documento torna visibile. Un marcatore per documento e una guardia di avvio impediscono duplicazioni anche se lo script viene valutato nuovamente o l'evento di caricamento viene ripetuto.
+
+**Limitazione delle richieste.** Scelta tecnica locale di un intervallo minimo di **60 secondi dalla conclusione dell'ultimo tentativo**, applicato anche agli errori. Una richiesta pendente esclude richieste concorrenti. I documenti nascosti e le registrazioni con un worker `installing` o `waiting` sospendono il controllo alla ripresa. Dopo una registrazione fallita, una successiva ripresa oltre l'intervallo consente di ritentare. I controlli sono per documento, avviati dagli eventi del ciclo pagina, senza timer periodici o stato persistente aggiunto.
+
+Il conteggio usa `Date.now()` per includere la sospensione del dispositivo. Un arretramento dell'orologio consente un nuovo tentativo e riallinea l'intervallo alla sua conclusione. Questa scelta considera le differenze documentate dei clock durante lo sleep. [MDN sul comportamento di performance.now durante la sospensione](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now#ticking_during_sleep).
+
+**Contratto conservato.** Il worker mantiene cache-first per le risorse versionate, precache completo e attivazione gestita dal browser. Il bootstrap gestisce soltanto registrazione e richiesta di verifica. I risultati della verifica vengono lasciati al normale ciclo di installazione e attesa, senza messaggi di attivazione, `skipWaiting`, `clients.claim` o ricaricamenti automatici. Bozze, dati IndexedDB e comandi applicativi restano di competenza dei rispettivi componenti. Il nuovo script è incluso nel precache **`turni-gloria-v37`**, **31 risorse**. Le icone, il documento canonico e le viste mantengono il proprio contratto.
+
+**Verifiche automatiche.** I 15 nuovi casi di `tests/app-update.test.mjs` coprono ordine/caricamento autonomo dello script, errore simulato del modulo principale, riprese ravvicinate e nascoste, registrazione e verifica pendenti, worker in installazione o attesa, assenza di messaggi/reload, errori offline e ritentativi, duplicazioni, sospensione e orologio arretrato, caricamento tardivo e browser senza SW. Il caso esistente di registrazione in `tests/service-worker.test.mjs` è adattato al nuovo punto d'ingresso. Precache e ciclo del worker sono verificati dagli stessi test di coerenza, offline e assenza di attivazione forzata. Esito mirato di **29 test superati**, seguito dalla suite completa con **567 superati, 0 falliti, 0 cancellati e 0 saltati**, uscita 0. **51 file JS/MJS** superano i controlli sintattici. Il controllo del diff considera correttamente i terminatori CRLF e include i nuovi file.
+
+I test usano VM, eventi, clock e cache controllati. L'errore del modulo principale è indotto in una VM separatamente dallo script di aggiornamento. Il caricamento dei moduli del browser e la sospensione Android effettiva restano prove manuali. Nessun server o browser dell'app è stato avviato dall'agente. Restano aperte anche le prove reali precedenti dei §8.5–8.8 della specifica motion.
+
+**Verifica manuale dell'utente.** Dopo l'intervento sul Service Worker, l'utente ha provato TURNI e riferisce esito positivo nell'uso normale. Gli aggiornamenti con bozze aperte e con più istanze **non sono ancora stati provati**. Le altre prove specifiche della procedura seguente restano aperte finché confermate esplicitamente. La registrazione di questo esito aggiorna soltanto la documentazione.
+
+**Procedura manuale rimanente.** Utilizzare dati di prova e preservare i dati dell'app.
+
+1. Completare il normale aggiornamento a v37, chiudendo tutte le istanze controllate quando necessario. Attesi 31 asset precacheati, incluso `app-update.js`, e una sola registrazione per lo scope.
+2. Su una copia di prova con browser DevTools, impedire il caricamento di un modulo principale mantenendo disponibili HTML e `app-update.js`. Attesa la registrazione/verifica SW anche con app non avviata. Ripristinare il modulo al termine.
+3. Lasciare aperta la PWA Android, passare a un'altra app e tornare più volte entro 60 secondi dal tentativo concluso. Attesa nessuna richiesta aggiuntiva esplicita di update. Tornare dopo almeno 60 secondi. Attesa una richiesta di verifica. I controlli autonomi del browser possono produrre traffico ulteriore.
+4. Ripetere dopo sospensione dello schermo prolungata, offline e ritorno online. Attesi errori gestiti, interfaccia utilizzabile e nuovo tentativo alla successiva ripresa utile.
+5. In un ambiente di prova distribuire una nuova versione mentre sono aperte una bozza e più istanze. Attesa versione in attesa secondo il ciclo nativo, bozza conservata, nessun cambio forzato del controller o reload. Chiudere le istanze e riaprire per verificare l'attivazione naturale.
+6. Con la versione aggiornata attiva, verificare offline calendario, inserimento/modifica, backup e ripristino. Attese risorse coerenti della stessa versione e normali protezioni delle bozze.
+
+La validazione automatica è positiva e la verifica manuale dell'utente nell'uso normale è registrata. Rimangono aperti gli aggiornamenti con bozze aperte e più istanze, insieme alle altre prove specifiche non confermate. La soglia 60 secondi e il trattamento dei worker in attesa sono decisioni tecniche di questo intervento.
+
 ## 10. Decisioni ancora da approvare
 
 - Valori definitivi dei ruoli tipografici e dei livelli di elevazione aggiuntivi.
@@ -473,4 +520,4 @@ Aggiornare questo documento quando cambia un contratto approvato. Mantenere `AGE
 - Eventuale sostituzione dei successi modali con feedback non bloccanti, con testi e annunci.
 - Eventuale introduzione di un FAB o sostituzione sistematica delle icone.
 
-La Fase 9.9.4a adotta Material Motion come norma vincolante. La 9.9.5a è chiusa. Viste, capsule, tipografia e navigazione temporale hanno approvazione visiva positiva. Restano i controlli reali specifici non confermati, compresi quelli della 9.9.6 (§8.5). L'incarico attuale A–C autorizza documentazione, sheet mobile del giorno e blur modale condiviso (§8.8), anticipando una parte circoscritta delle superfici della tappa 6. Coreografia dei dialoghi generali e successive fasi richiedono un nuovo incarico. Classificazione e limiti di reflow e Semantic Zoom restano nella specifica normativa.
+La Fase 9.9.4a adotta Material Motion come norma vincolante. La 9.9.5a è chiusa. Viste, capsule, tipografia e navigazione temporale hanno approvazione visiva positiva. Restano i controlli reali specifici non confermati, compresi quelli della 9.9.6 (§8.5). L'incarico A–C ha autorizzato documentazione, sheet mobile del giorno e blur modale condiviso (§8.8), anticipando una parte circoscritta delle superfici della tappa 6. L'incarico PWA seguente riguarda i soli candidati 1–2 documentati nella sezione 9. Coreografia dei dialoghi generali e successive fasi richiedono un nuovo incarico. Classificazione e limiti di reflow e Semantic Zoom restano nella specifica normativa.

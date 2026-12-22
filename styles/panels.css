@@ -267,12 +267,12 @@
   line-height: var(--type-line-medium);
   grid-template-columns: repeat(3, minmax(0, 1fr));
   max-inline-size: 26rem;
-  border: 1px solid var(--outline);
+  border: 1px solid transparent;
   border-radius: 2rem;
 }
 
 .theme-options label { position: relative; z-index: 1; min-width: 0; margin: 0; cursor: pointer; }
-.theme-options label + label { border-inline-start: 1px solid var(--outline); }
+.theme-options label + label { border-inline-start: 1px solid transparent; }
 .theme-options label:first-of-type { border-radius: 2rem 0 0 2rem; }
 .theme-options label:last-of-type { border-radius: 0 2rem 2rem 0; }
 .theme-options input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: inherit; }
@@ -284,18 +284,34 @@
   min-block-size: var(--control-size);
   gap: var(--space-1);
   padding-inline: var(--space-1);
-  border-radius: inherit;
+  border-radius: var(--radius-pill);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .theme-options input:checked + span { background: var(--accent-container); color: var(--on-accent-container); font-weight: 700; border-radius: var(--radius-pill); }
 .theme-options label > span::after { content: ''; position: absolute; inset: 0; border: 2px solid transparent; border-radius: var(--radius-pill); pointer-events: none; }
-.theme-options input:checked + span::after { border-color: var(--accent); }
-.theme-options input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: -5px; }
+@media (hover: hover) {
+  .theme-options label:hover input:enabled + span {
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 8%, transparent);
+  }
+}
+.theme-options label:active input:enabled + span {
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 12%, transparent);
+}
+.theme-options label input:enabled:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: -5px;
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 12%, transparent);
+}
 .theme-options input:disabled + span { opacity: .6; cursor: default; }
 @media (forced-colors: active) {
+  .theme-options { border-color: CanvasText; }
   .theme-options input:checked + span::after { border-color: CanvasText; }
-  .theme-options input:focus-visible + span { outline: 3px dashed Highlight; }
+  .theme-options label input:enabled:focus-visible + span { outline: 3px dashed Highlight; outline-offset: 2px; }
+  @media (hover: hover) {
+    .theme-options label:hover input:enabled + span { background: Highlight; color: HighlightText; }
+  }
+  .theme-options label:active input:enabled + span { background: Highlight; color: HighlightText; }
 }
 #restoreCalendars,
 #restoreResultNames,
@@ -338,6 +354,16 @@
     border-radius: 0;
     overflow: hidden;
   }
+  #manualPanel.editing-day #manualStepViewport {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--surface);
+  }
+  #manualPanel.editing-day #manualStepBody { height: 100%; }
+  #manualPanel.editing-day #manualStepBody > #manualEntry { position: static; }
   .manual-editor-layout {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;

@@ -1,10 +1,12 @@
 import { listCalendars, loadCalendarState } from '../services/storage.js';
 import { generateIcs } from '../services/ics.js';
 import { keyOf } from '../services/date-utils.js';
+import { createMaterialDialogMotion } from '../services/surface-motion.js';
 
 export function initializeShare(state, controllers, coordinator) {
   const element = id => document.getElementById(id);
   const modal = element('shareDialog');
+  const motion = createMaterialDialogMotion(modal);
   const calendar = element('shareCalendar');
   const period = element('sharePeriod');
   const start = element('shareStart');
@@ -61,6 +63,7 @@ export function initializeShare(state, controllers, coordinator) {
       element('shareDraftNotice').hidden = !controllers.some(controller => controller.hasPendingChanges());
       modal.showModal();
       calendar.focus();
+      motion.open();
     } catch (error) {
       if (request !== generation) return;
       await import('./dialog.js').then(({ dialog }) => dialog.error({
@@ -73,11 +76,14 @@ export function initializeShare(state, controllers, coordinator) {
   for (const control of [start, end]) control.addEventListener('input', invalidate);
   period.addEventListener('change', updatePeriod);
   modal.addEventListener('close', () => {
+    if (modal.open) return;
     invalidate();
     const opener = element('calendarActionsToggle');
     if (opener.isConnected && !opener.disabled && opener.getClientRects().length) opener.focus();
   });
-  element('shareClose').addEventListener('click', () => modal.close());
+  const close = () => { motion.close(); modal.close(); };
+  element('shareClose').addEventListener('click', close);
+  modal.addEventListener('cancel', event => { event.preventDefault(); close(); });
 
   prepare.addEventListener('click', async () => {
     if (preparing || coordinator.busy || !modal.open) return;
