@@ -12,11 +12,17 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
 
   async function request(path, { body, token, signal, empty = false } = {}) {
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    let settleAbort;
+    const aborted = new Promise(resolve => { settleAbort = resolve; });
+    const abort = () => {
+      controller.abort();
+      settleAbort(failure(signal?.aborted ? 'aborted' : 'network-error', !signal?.aborted));
+    };
     if (signal?.aborted) return failure('aborted');
     signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(abort, timeoutMs);
-    try {
+    const perform = async () => {
+      try {
       const response = await fetchRequest(endpoint.origin + '/auth/v1/' + path, {
         method: body === undefined && !empty ? 'GET' : 'POST',
         headers: {
@@ -40,6 +46,10 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
       if (signal?.aborted) return failure('aborted');
       if (error instanceof SyntaxError && !controller.signal.aborted) return failure('invalid-response');
       return failure('network-error', true);
+      }
+    };
+    try {
+      return await Promise.race([perform(), aborted]);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
