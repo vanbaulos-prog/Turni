@@ -12,7 +12,7 @@ const normal = async (url, init) => {
     const body = JSON.parse(init.body);
     return json(tokens(body.email?.startsWith('b@') || body.refresh_token?.endsWith(B) ? B : A));
   }
-  if (url.includes('/user')) return json({ id: init.headers.Authorization.endsWith(B) ? B : A, role: 'authenticated' });
+  if (url.includes('/user')) return json({ id: init.headers.Authorization.endsWith(B) ? B : A, role: 'authenticated', email_confirmed_at: '2026-01-01T00:00:00Z' });
   if (url.includes('/logout')) return new Response(null, { status: 204 });
   if (url.includes('read_calendar_catalog')) return json([]);
   if (url.includes('read_calendar_snapshot')) return json(null);
