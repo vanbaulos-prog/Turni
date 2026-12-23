@@ -28,11 +28,11 @@ import { createPersistenceRouter } from './persistence-router.js';
  * IDs, names and origins chosen at commit; it rejects if the transaction fails.
  * Catalog/snapshot reads reject storage failures, preserving each API's behavior.
  *
- * The default remains local until an explicit application lifecycle integration.
+ * The shared router starts in local mode; cloud activation is not exposed yet.
  * Existing legacy
  * APIs and pure data helpers remain exported by storage.js for compatibility.
  */
-export const persistence = localPersistence;
+
 
 /**
  * Creates an isolated persistence boundary for an application lifecycle.
@@ -50,3 +50,7 @@ export function createApplicationPersistence({ cloudProvider, local = localPersi
     get busy() { return router.busy; }
   });
 }
+
+// One stable boundary for all existing consumers. No cloud session is configured.
+const applicationPersistence = createApplicationPersistence();
+export const persistence = applicationPersistence.persistence;
