@@ -1,5 +1,17 @@
-import { persistence } from './persistence.js';
+import { persistence, capturePersistenceContext, isPersistenceContextCurrent } from './persistence.js';
 import { getShiftInterval, normalizeShifts } from './shift-utils.js';
+
+const defaultContextGuard = { capture: capturePersistenceContext, isCurrent: isPersistenceContextCurrent };
+function staleContextError() {
+  return Object.assign(new Error('Il contesto del calendario non è più attuale.'), { code: 'stale-request' });
+}
+function capturePublication(state, guard) {
+  const context = guard.capture();
+  const id = state.activeCalendarId;
+  const revision = state.calendarRevision;
+  return () => !!context && guard.isCurrent(context) &&
+    state.activeCalendarId === id && state.calendarRevision === revision;
+}
 
 function validateLoadedCalendar(result, expectedCalendarId = result?.calendar?.id) {
   if (!result?.ok) {
@@ -76,13 +88,15 @@ export async function loadActiveCalendarIntoState(state, initializeCalendar = pe
 }
 
 /** Reloads the latest persisted active-calendar snapshot without saving or merging. */
-export async function reloadActiveCalendarState(state) {
+export async function reloadActiveCalendarState(state, { guard = defaultContextGuard, load = persistence.loadCalendarState } = {}) {
+  const isCurrent = capturePublication(state, guard);
   const activeCalendarId = state.activeCalendarId;
   if (typeof activeCalendarId !== 'string' || !activeCalendarId.trim()) {
     throw new Error('L’identificativo del calendario attivo non è valido.');
   }
 
-  const result = await persistence.loadCalendarState(activeCalendarId);
+  const result = await load(activeCalendarId);
+  if (!isCurrent()) throw staleContextError();
   if (!result) throw Object.assign(new Error('Il calendario attivo non è più disponibile.'), { code: 'calendar-not-found' });
   const snapshot = validateLoadedCalendar({ ok: true, ...result }, activeCalendarId);
   validateSnapshotShifts(snapshot.shifts);
@@ -97,8 +111,8 @@ export async function reloadActiveCalendarState(state) {
 }
 
 /** Reads and validates a calendar without changing the active state. */
-export async function loadValidatedCalendarSnapshot(calendarId) {
-  const result = await persistence.loadCalendarState(calendarId);
+export async function loadValidatedCalendarSnapshot(calendarId, load = persistence.loadCalendarState) {
+  const result = await load(calendarId);
   if (!result) throw new Error('Il calendario richiesto non è disponibile.');
 
   const snapshot = validateLoadedCalendar({ ok: true, ...result }, calendarId);
@@ -123,14 +137,16 @@ export function installCalendarSnapshot(state, snapshot) {
 }
 
 /** Loads and activates an existing calendar. Callers coordinate with pending operations. */
-export async function switchActiveCalendar(state, calendarId) {
-  const result = await loadValidatedCalendarSnapshot(calendarId);
+export async function switchActiveCalendar(state, calendarId, { guard = defaultContextGuard, load = persistence.loadCalendarState } = {}) {
+  const isCurrent = capturePublication(state, guard);
+  const result = await loadValidatedCalendarSnapshot(calendarId, load);
+  if (!isCurrent()) throw staleContextError();
   installCalendarSnapshot(state, result);
   return result;
 }
 
 /** Saves the current calendar snapshot and advances its revision only after success. */
-export function createActiveCalendarSaver(state, persistCalendar = persistence.saveCalendarState) {
+export function createActiveCalendarSaver(state, persistCalendar = persistence.saveCalendarState, guard = defaultContextGuard) {
   return async currentState => {
     if (typeof state.activeCalendarId !== 'string' || !state.activeCalendarId.trim()
       || !Number.isSafeInteger(state.calendarRevision) || state.calendarRevision < 0) {
@@ -155,13 +171,20 @@ export function createActiveCalendarSaver(state, persistCalendar = persistence.s
       };
     }
 
+    const isCurrent = capturePublication(state, guard);
     let result;
     try {
+      if (!isCurrent()) throw staleContextError();
       result = await persistCalendar(state.activeCalendarId, currentState, state.calendarRevision);
     } catch (error) {
       return { ok: false, conflict: false, pending: false, status: 'error', backend: null, error };
     }
 
+    if (!isCurrent()) {
+      return { ok: false, conflict: false, pending: false, status: 'error',
+        backend: result?.backend ?? null, error: staleContextError(),
+        committed: result?.ok === true };
+    }
     if (!result?.ok) {
       if (result?.error?.code === 'calendar-not-found') {
         return { ...result, conflict: false, pending: false, status: 'calendar-not-found' };
