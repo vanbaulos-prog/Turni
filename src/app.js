@@ -1,5 +1,5 @@
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
-import { persistence } from './services/persistence.js';
+import { persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
 import {
   createActiveCalendarSaver,
   installCalendarSnapshot,
@@ -25,6 +25,24 @@ import { createDaySheetMotion } from './services/sheet-motion.js';
 const state = { ...createInitialState(), calendarView: 'month' };
 const THEME_KEY = 'gloriaCalendarTheme';
 let calendarInterfaceBlocked = false;
+let calendarInterfaceSuspended = false;
+
+function suspendCalendarInterface() {
+  if (calendarInterfaceBlocked) return false;
+  calendarInterfaceSuspended = true;
+  document.querySelector('.app').inert = true;
+  document.querySelector('.app').setAttribute('aria-busy', 'true');
+  return true;
+}
+
+function resumeCalendarInterface() {
+  if (calendarInterfaceBlocked || coordinator.busy) return false;
+  calendarInterfaceSuspended = false;
+  document.querySelector('.app').inert = false;
+  document.querySelector('.app').setAttribute('aria-busy', 'false');
+  backupUi?.sync();
+  return true;
+}
 let requestShiftEditor;
 let editingOrigin;
 let calendarActions;
@@ -68,7 +86,7 @@ function setStateOperationBusy(busy) {
 const coordinator = createOperationCoordinator(setStateOperationBusy);
 const stateOperationCoordinator = {
   async run(operation) {
-    if (calendarInterfaceBlocked) return { started: false };
+    if (calendarInterfaceBlocked || calendarInterfaceSuspended) return { started: false };
     return coordinator.run(() => {
       closeDayDetail();
       return operation();
@@ -77,7 +95,7 @@ const stateOperationCoordinator = {
 };
 
 function guardCalendarInterface(event) {
-  if (!calendarInterfaceBlocked) return;
+  if (!calendarInterfaceBlocked && !calendarInterfaceSuspended) return;
   event.preventDefault();
   event.stopImmediatePropagation();
 }
@@ -534,8 +552,9 @@ async function finishCalendarActivation(calendars, controllers) {
     controllers.forEach(controller => controller.resetTransientState());
     editingOrigin = undefined;
     const active = calendars.find(calendar => calendar.id === state.activeCalendarId);
-    active.name = state.activeCalendarName;
-    document.getElementById('activeCalendarName').textContent = state.activeCalendarName;
+    if (active) active.name = state.activeCalendarName;
+    else if (calendars.length !== 0 || state.activeCalendarId) throw new Error('Calendario attivo assente dal catalogo.');
+    document.getElementById('activeCalendarName').textContent = state.activeCalendarName || 'Nessun calendario';
     renderCalendarManagement(calendars);
     showCalendar();
   } catch (error) {
@@ -548,9 +567,13 @@ async function finishCalendarActivation(calendars, controllers) {
 }
 
 async function rememberActiveCalendar() {
+  const captured = capturePersistenceContext();
+  const calendarId = state.activeCalendarId;
+  if (captured?.backend !== 'local' || !calendarId) return;
   try {
     const { saveLastActiveCalendarId } = await loadCalendarPreferences();
-    const result = saveLastActiveCalendarId(state.activeCalendarId);
+    if (!isPersistenceContextCurrent(captured) || state.activeCalendarId !== calendarId) return;
+    const result = saveLastActiveCalendarId(calendarId);
     if (!result.ok) throw result.error;
   } catch (error) {
     console.warn('Ultimo calendario attivo non memorizzato:', error);
@@ -836,6 +859,12 @@ async function loadCalendarCatalog() {
   try {
     const calendars = await persistence.listCalendars();
     const selected = calendars.find(calendar => calendar.id === state.activeCalendarId);
+    if (!selected && calendars.length === 0 && capturePersistenceContext()?.backend === 'supabase' && !state.activeCalendarId) {
+      state.activeCalendarName = '';
+      document.getElementById('activeCalendarName').textContent = 'Nessun calendario';
+      renderCalendarManagement(calendars);
+      return calendars;
+    }
     if (!selected) {
       await dialog.warning({ title: 'Calendario non disponibile', message: 'Il calendario attivo non compare più nel catalogo. Il cambio è sospeso.' });
       return;
