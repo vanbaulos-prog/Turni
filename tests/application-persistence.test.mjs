@@ -21,8 +21,10 @@ function fixture() {
     localCalls: () => localCalls, setSession: value => { session = value; } };
 }
 
-test('legacy singleton remains the original local persistence', () => {
-  assert.equal(persistence, localPersistence);
+test('shared singleton is a stable router with the complete local contract', () => {
+  assert.notEqual(persistence, localPersistence);
+  assert.ok(Object.isFrozen(persistence));
+  assert.deepEqual(Object.keys(persistence).sort(), Object.keys(localPersistence).sort());
 });
 
 test('composed boundary exposes the complete legacy method set', () => {
@@ -66,7 +68,8 @@ test('independent boundaries do not mutate each other or the legacy singleton', 
   first.transition('supabase');
   assert.equal(second.applicationContext.getContext().backend, 'local');
   assert.deepEqual(await second.persistence.listCalendars(), [{ id: 'local' }]);
-  assert.equal(persistence, localPersistence);
+  assert.notEqual(persistence, localPersistence);
+  assert.deepEqual(Object.keys(persistence).sort(), Object.keys(localPersistence).sort());
 });
 
 test('late response after account change is rejected by the composed boundary', async () => {
