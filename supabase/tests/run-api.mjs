@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { createCloudSessionProvider } from '../../src/services/cloud-session-provider.js';
 import { createCloudReadAdapter } from '../../src/services/cloud-read-adapter.js';
 
 const executeFile = promisify(execFile);
@@ -144,7 +145,7 @@ async function createUsersAndFixtures() {
       body: { email, password, email_confirm: true, app_metadata: { turni_step2_run: runId } }
     });
     verify([200, 201].includes(created.status) && typeof created.data?.id === 'string', `Synthetic ${role} account created`);
-    const user = { id: created.data.id, role };
+    const user = { id: created.data.id, role, email, password };
     users.push(user);
     const login = await request('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
     verify(login.status === 200 && login.data?.user?.id === user.id && typeof login.data?.access_token === 'string',
@@ -426,6 +427,52 @@ async function testConsistencyAndRevocation() {
   verify(rows.status === 200 && rows.data?.length === 0, 'Revoked editor loses direct shift reads');
 }
 
+
+async function testCloudSessionProvider() {
+  phase = 'real cloud Auth provider';
+  verify(publicKey.startsWith('sb_publishable_'), 'Provider uses publishable key');
+  let refreshToken;
+  const provider = createCloudSessionProvider({
+    url: baseUrl, publishableKey: publicKey,
+    fetch: async (url, init) => {
+      const response = await fetch(url, init);
+      if (url.includes('/auth/v1/token?') && response.ok) {
+        const data = await response.clone().json();
+        refreshToken = data.refresh_token;
+      }
+      return response;
+    }
+  });
+  const owner = users[0], stranger = users[3];
+  try {
+    const login = await provider.signIn(owner.email, owner.password);
+    verify(login.ok && login.context.userId === owner.id, 'Provider verified owner login');
+    const catalog = await provider.listCalendars();
+    verify(catalog.ok && catalog.data.some(row => row.id === calendars[0]), 'Provider owner catalog');
+    const state = await provider.loadCalendarState(calendars[0]);
+    verify(state.ok && coherent(state.data), 'Provider owner snapshot');
+    const refreshed = await provider.refresh();
+    verify(refreshed.ok && refreshed.context.userId === owner.id && !provider.isCurrent(catalog), 'Real refresh invalidates old context');
+    verify(provider.isCurrent(await provider.listCalendars()), 'Refreshed session reads catalog');
+    const ownerLogout = await provider.signOut();
+    verify(ownerLogout.ok && ownerLogout.remoteRevoked, 'Provider owner logout');
+    const switched = await provider.signIn(stranger.email, stranger.password);
+    verify(switched.ok && switched.context.userId === stranger.id, 'Provider switches to stranger');
+    const deniedSnapshot = await provider.loadCalendarState(calendars[0]);
+    verify(deniedSnapshot.ok && deniedSnapshot.data === null, 'Stranger cannot read owner snapshot');
+    const revokedToken = refreshToken;
+    verify(typeof revokedToken === 'string' && revokedToken.length > 0, 'Refresh credential captured in test memory');
+    const logout = await provider.signOut();
+    verify(logout.ok && logout.remoteRevoked && provider.getContext() === null, 'Provider logout clears local context');
+    verify((await provider.listCalendars()).code === 'session-required', 'Provider reads blocked after logout');
+    const revoked = await request('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: revokedToken } });
+    verify([400,401,403].includes(revoked.status), 'Provider logged-out refresh credential rejected');
+  } finally {
+    provider.invalidate();
+    refreshToken = undefined;
+  }
+}
+
 async function cleanup() {
   phase = 'synthetic fixture cleanup';
   if (seeded) {
@@ -468,6 +515,7 @@ try {
   await testCloudReadAdapter();
   await testProfileColumnsAndRelationships();
   await testAnonymousAndSessions();
+  await testCloudSessionProvider();
   await testConsistencyAndRevocation();
   completed = true;
 } catch (error) {
