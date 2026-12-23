@@ -212,3 +212,9 @@ Sono approvate le decisioni su nomi univoci per proprietario, profili condivisi 
 - Un invito ancora pendente occupa la chiave email anche dopo scadenza. La futura API dovrà revocarlo prima di crearne un altro. L'indice evita un controllo dipendente dall'orologio. L'accettazione deve verificare identità/email Auth e scadenza lato server.
 
 I vincoli di riga e le chiavi esterne sono già presenti. Incremento atomico delle revisioni, controllo delle sovrapposizioni, immutabilità delle tipologie usate, creazione di nuove versioni, gestione del proprietario nei membri e scrittura idempotente delle ricevute restano nel passo 4. In questa fase i client possono soltanto leggere secondo RLS.
+
+## Auth REST / Session Provider: checkpoint 23/12/2026
+
+I moduli Auth REST e Session Provider sono isolati dall'applicazione; nessuna nuova migrazione o modifica ai grant. L'utente ha eseguito la regressione JavaScript completa: 779/779 superati, 0 fallimenti, 52329.0368 ms. Il dettaglio del contratto è in docs/cloud-plan.md, sezione 17. I precedenti 307 controlli Data API reali riguardano il lettore, non certificano il nuovo ciclo Auth.
+
+Gate di collaudo ancora da eseguire: usare esclusivamente turni-dev e utenti sintetici, chiave pubblicabile per i moduli client e credenziale amministrativa solo per fixture/pulizia. Verificare conferma email, login, refresh, cambio account, catalogo/snapshot, logout e rifiuto del refresh token revocato. Non richiedere invalidazione immediata di JWT già emessi. Registrare esiti senza token, password o chiavi; eliminare utenti e verificare assenza di residui nelle tabelle interessate. Non modificare configurazione Auth o durata JWT del progetto per simulare la scadenza senza una decisione separata. Il runner dedicato e la sua esecuzione sono ancora da completare.
