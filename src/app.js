@@ -1,4 +1,5 @@
-import { createCalendar, createDefaultShiftTypes, createInitialState, deleteCalendar, listCalendars, renameCalendar } from './services/storage.js';
+import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
+import { persistence } from './services/persistence.js';
 import {
   createActiveCalendarSaver,
   installCalendarSnapshot,
@@ -581,11 +582,11 @@ async function recoverDeletedCalendar({ operation = 'manual', isCurrent }, calen
     let snapshot;
     let catalog;
     try {
-      const available = await listCalendars();
+      const available = await persistence.listCalendars();
       const candidate = available.find(calendar => calendar.id !== deletedId);
       if (!candidate) throw new Error('Nessun altro calendario disponibile.');
       snapshot = await loadValidatedCalendarSnapshot(candidate.id);
-      catalog = await listCalendars();
+      catalog = await persistence.listCalendars();
       const latest = catalog.find(calendar => calendar.id === candidate.id);
       if (!latest || latest.revision !== snapshot.revision) {
         throw new Error('Il calendario da aprire è cambiato o non è più disponibile.');
@@ -617,7 +618,7 @@ async function recoverDeletedCalendar({ operation = 'manual', isCurrent }, calen
 async function deleteCalendarFromSettings(calendarId, calendars, controllers, list) {
   const isActive = state.activeCalendarId === calendarId;
   const operation = await stateOperationCoordinator.run(async () => {
-    const catalog = await listCalendars();
+    const catalog = await persistence.listCalendars();
     const target = catalog.find(calendar => calendar.id === calendarId);
     if (!target) return { error: new Error('Il calendario non è più disponibile.') };
     const next = catalog.find(calendar => calendar.id !== calendarId);
@@ -641,7 +642,7 @@ async function deleteCalendarFromSettings(calendarId, calendars, controllers, li
       }
     }
     const options = snapshot ? { replacement: { id: snapshot.calendar.id, expectedRevision: snapshot.revision } } : {};
-    const result = await deleteCalendar(calendarId, revision, options);
+    const result = await persistence.deleteCalendar(calendarId, revision, options);
     if (!result.ok) return result;
 
     try {
@@ -736,7 +737,7 @@ function updateRenamedCalendar(calendar, calendars) {
 async function renameCalendarFromSettings(calendarId, calendars, list) {
   const isActive = state.activeCalendarId === calendarId;
   const transaction = await stateOperationCoordinator.run(async () => {
-    const catalogEntry = (await listCalendars()).find(calendar => calendar.id === calendarId);
+    const catalogEntry = (await persistence.listCalendars()).find(calendar => calendar.id === calendarId);
     if (!catalogEntry) return { error: new Error('Il calendario non è più disponibile.') };
     const revision = isActive ? state.calendarRevision : catalogEntry.revision;
     const options = { title: 'Rinomina calendario', primaryText: 'Salva nome', initialValue: catalogEntry.name };
@@ -745,7 +746,7 @@ async function renameCalendarFromSettings(calendarId, calendars, list) {
       const name = await promptCalendarName(feedback, options);
       if (name === null) return;
       if (isActive && state.calendarConflict?.calendarId === calendarId) return { conflict: true };
-      const result = await renameCalendar(calendarId, name, revision);
+      const result = await persistence.renameCalendar(calendarId, name, revision);
       const code = result.error?.code;
       if (code === 'duplicate-calendar-name' || code === 'invalid-calendar-name') {
         feedback = { name, message: result.error.message };
@@ -790,7 +791,7 @@ async function createAndActivateCalendar(calendars, controllers) {
     }
 
     // The prompt is closed before writing. Esc cannot cancel a transaction already in progress.
-    const result = await createCalendar({ name, shifts: {}, shiftTypes: createDefaultShiftTypes() });
+    const result = await persistence.createCalendar({ name, shifts: {}, shiftTypes: createDefaultShiftTypes() });
     if (result.ok) {
       const { calendar } = result;
       calendars.push(calendar);
@@ -833,7 +834,7 @@ async function createNewCalendar(button, calendars, controllers) {
 
 async function loadCalendarCatalog() {
   try {
-    const calendars = await listCalendars();
+    const calendars = await persistence.listCalendars();
     const selected = calendars.find(calendar => calendar.id === state.activeCalendarId);
     if (!selected) {
       await dialog.warning({ title: 'Calendario non disponibile', message: 'Il calendario attivo non compare più nel catalogo. Il cambio è sospeso.' });
@@ -958,7 +959,7 @@ function loadCalendarPreferences() {
 }
 
 async function loadStartupCalendar() {
-  const calendars = await listCalendars();
+  const calendars = await persistence.listCalendars();
   let preferredId;
   try {
     const { readLastActiveCalendarId } = await loadCalendarPreferences();
@@ -1093,7 +1094,7 @@ async function initializeApp() {
   restoreUi = initializeRestoreBackup({
     coordinator, dialog, blocked: () => calendarInterfaceBlocked,
     refreshCatalog: async () => {
-      const entries = await listCalendars();
+      const entries = await persistence.listCalendars();
       calendars.splice(0, calendars.length, ...entries);
       renderCalendarManagement(calendars);
     }

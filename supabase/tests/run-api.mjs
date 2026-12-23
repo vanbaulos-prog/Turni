@@ -1,0 +1,488 @@
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { createCloudReadAdapter } from '../../src/services/cloud-read-adapter.js';
+
+const executeFile = promisify(execFile);
+const projectRef = 'duksuhxqrdbzqojnbjku';
+const baseUrl = `https://${projectRef}.supabase.co`;
+const cliPath = process.argv[2];
+const root = new URL('../../', import.meta.url);
+const runId = randomUUID();
+const roles = ['owner', 'editor', 'viewer', 'stranger'];
+const users = [];
+const calendars = Array.from({ length: 4 }, () => randomUUID());
+const origins = Array.from({ length: 4 }, () => randomUUID());
+const operationId = randomUUID();
+const checks = [];
+const observations = [];
+let phase = 'preflight';
+let publicKey;
+let adminKey;
+let seeded = false;
+let cleanupComplete = false;
+let completed = false;
+
+function verify(condition, label) {
+  if (!condition) throw new Error(label);
+  checks.push(label);
+}
+
+async function cli(args) {
+  try {
+    const result = await executeFile(cliPath, args, {
+      cwd: root.pathname.replace(/^\/(\w:)/, '$1'),
+      encoding: 'utf8', windowsHide: true, timeout: 90000, maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, SUPABASE_TELEMETRY_DISABLED: '1' }
+    });
+    return JSON.parse(result.stdout);
+  } catch {
+    // CLI stdout may contain API keys. Never include the original error or buffers.
+    throw new Error('CLI operation failed; raw output withheld');
+  }
+}
+
+async function sql(statement, readOnly = false) {
+  const args = ['db', 'query', `--remote=${projectRef}`, '--output', 'json', '--agent', 'yes'];
+  args.push(readOnly ? '--read-only' : '--yes', statement);
+  const result = await cli(args);
+  if (!Array.isArray(result.rows)) throw new Error('Unexpected SQL result format');
+  return result.rows;
+}
+
+async function request(path, { method = 'GET', token, admin = false, body, headers = {} } = {}) {
+  const key = admin ? adminKey : publicKey;
+  const auth = token ?? (admin && !adminKey.startsWith('sb_secret_') ? adminKey : undefined);
+  try {
+    const response = await fetch(baseUrl + path, {
+      method,
+      headers: { apikey: key, ...(auth ? { Authorization: `Bearer ${auth}` } : {}),
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(25000), redirect: 'error'
+    });
+    const data = await response.json().catch(() => null);
+    return { status: response.status, data };
+  } catch {
+    throw new Error('HTTP request failed; credentials and raw response withheld');
+  }
+}
+
+const denied = response => [401, 403].includes(response.status) && response.data?.code === '42501';
+const calendarScope = `in.(${calendars.join(',')})`;
+const tables = [
+  { name: 'profiles', columns: 'user_id,display_name', key: 'user_id', counts: [3, 3, 3, 1] },
+  { name: 'calendars', columns: 'id,name,revision', key: 'id', counts: [2, 1, 1, 1] },
+  { name: 'calendar_members', columns: 'calendar_id,user_id,role', key: 'calendar_id', counts: [2, 2, 2, 0] },
+  { name: 'shift_types', columns: 'calendar_id,id,code,archived', key: 'calendar_id', counts: [4, 3, 3, 1] },
+  { name: 'shifts', columns: 'calendar_id,id,kind', key: 'calendar_id', counts: [4, 3, 3, 1] },
+  { name: 'calendar_invitations', columns: 'id,calendar_id,email', key: 'calendar_id', counts: [2, 0, 0, 1] },
+  { name: 'operation_receipts', columns: 'actor_id,operation_id,result', key: 'actor_id', counts: [1, 1, 1, 1] }
+];
+
+function scope(table) {
+  return table.key === 'user_id' || table.key === 'actor_id'
+    ? `in.(${users.map(user => user.id).join(',')})` : calendarScope;
+}
+
+async function snapshot(user, calendar = calendars[0]) {
+  return request('/rest/v1/rpc/read_calendar_snapshot', {
+    method: 'POST', token: user?.token, body: { calendar }
+  });
+}
+
+function coherent(data) {
+  const revision = data?.revision;
+  const description = data?.shiftTypes?.find(type => type.id === 'N')?.description;
+  return data?.calendar?.revision === revision
+    && ((revision === 7 && description === 'Notte') || description === `Notte ${revision}`);
+}
+
+async function prepare() {
+  verify(Boolean(cliPath), 'CLI path supplied');
+  verify((await readFile(new URL('supabase/.temp/project-ref', root), 'utf8')).trim() === projectRef,
+    'Linked project matches authorized development project');
+  const metadata = await sql(`select current_setting('server_version') as version,
+    current_setting('server_encoding') as encoding,
+    (select count(*)::int from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='public' and c.relname in ('profiles','calendars','calendar_members',
+        'shift_types','shifts','calendar_invitations','operation_receipts') and c.relrowsecurity) as protected_tables,
+    (select count(*)::int from supabase_migrations.schema_migrations
+      where version in ('20261222000100','20261222000200','20261222000300','20261222000400','20261222000500')) as migrations,
+    has_table_privilege('authenticated','public.profiles','SELECT') as profile_table_select,
+    has_column_privilege('authenticated','public.profiles','user_id','SELECT') as profile_id_select,
+    has_column_privilege('authenticated','public.profiles','display_name','SELECT') as profile_name_select,
+    has_column_privilege('authenticated','public.profiles','created_at','SELECT') as profile_created_select,
+    has_column_privilege('authenticated','public.profiles','updated_at','SELECT') as profile_updated_select`, true);
+  verify(metadata[0]?.protected_tables === 7, 'RLS enabled on all seven tables');
+  verify(metadata[0]?.migrations === 5, 'Five expected migrations recorded');
+  verify(metadata[0].profile_table_select === false && metadata[0].profile_id_select === true
+    && metadata[0].profile_name_select === true && metadata[0].profile_created_select === false
+    && metadata[0].profile_updated_select === false, 'Effective profile privileges restricted to ID and name');
+  observations.push({ databaseVersion: metadata[0].version, encoding: metadata[0].encoding });
+  const keys = await cli(['projects', 'api-keys', `--remote=${projectRef}`, '--reveal', '--output', 'json', '--agent', 'yes']);
+  publicKey = keys.find(key => key.type === 'publishable')?.api_key ?? keys.find(key => key.name === 'anon')?.api_key;
+  adminKey = keys.find(key => key.type === 'secret')?.api_key ?? keys.find(key => key.name === 'service_role')?.api_key;
+  verify(Boolean(publicKey && adminKey), 'API credentials available in memory');
+  const settings = await request('/auth/v1/settings');
+  verify(settings.status === 200 && settings.data?.external?.email === true, 'Email Auth provider available');
+  const privateSchema = await request('/rest/v1/calendars?select=id&limit=0', { headers: { 'Accept-Profile': 'turni_private' } });
+  verify(privateSchema.status === 406 && privateSchema.data?.code === 'PGRST106', 'Private schema excluded from Data API');
+  const authSchema = await request('/rest/v1/users?select=id&limit=0', { headers: { 'Accept-Profile': 'auth' } });
+  verify(authSchema.status === 406 && authSchema.data?.code === 'PGRST106', 'Auth schema excluded from Data API');
+}
+
+async function createUsersAndFixtures() {
+  phase = 'synthetic account creation';
+  console.log(JSON.stringify({ phase }));
+  for (const role of roles) {
+    const email = `turni-step2-${runId}-${role}@example.com`;
+    const password = randomBytes(24).toString('base64url') + '-aA1!';
+    const created = await request('/auth/v1/admin/users', {
+      method: 'POST', admin: true,
+      body: { email, password, email_confirm: true, app_metadata: { turni_step2_run: runId } }
+    });
+    verify([200, 201].includes(created.status) && typeof created.data?.id === 'string', `Synthetic ${role} account created`);
+    const user = { id: created.data.id, role };
+    users.push(user);
+    const login = await request('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
+    verify(login.status === 200 && login.data?.user?.id === user.id && typeof login.data?.access_token === 'string',
+      `${role} authenticated using password grant`);
+    user.token = login.data.access_token;
+    user.refresh = login.data.refresh_token;
+    const identity = await request('/auth/v1/user', { token: user.token });
+    verify(identity.status === 200 && identity.data?.id === user.id, `${role} JWT accepted by Auth`);
+    verify(identity.data?.role === 'authenticated', `${role} uses ordinary authenticated Auth role`);
+  }
+  phase = 'synthetic calendar fixtures';
+  let fixture = await readFile(new URL('supabase/tests/support/fixtures.sql', root), 'utf8');
+  fixture = fixture.slice(fixture.indexOf('insert into public.profiles'));
+  for (let index = 0; index < 4; index++) {
+    const suffix = String(index + 1).padStart(12, '0');
+    fixture = fixture.replaceAll(`00000000-0000-4000-8000-${suffix}`, users[index].id);
+    fixture = fixture.replaceAll(`10000000-0000-4000-8000-${suffix}`, calendars[index]);
+    fixture = fixture.replaceAll(`20000000-0000-4000-8000-${suffix}`, origins[index]);
+  }
+  fixture = fixture.replaceAll('30000000-0000-4000-8000-000000000001', operationId);
+  fixture = fixture.replace("where email like '%@test.invalid'", `where id in (${users.map(user => `'${user.id}'`).join(',')})`);
+  // All interpolated identifiers are server-generated or random UUIDs, never credentials.
+  verify([...users.map(user => user.id), ...calendars, ...origins].every(id => /^[0-9a-f-]{36}$/i.test(id)), 'Fixture IDs validated');
+  seeded = true;
+  await sql(`begin; ${fixture} commit; select true as seeded;`);
+}
+
+async function testUserPermissions() {
+  phase = 'user JWT permission matrix';
+  console.log(JSON.stringify({ phase }));
+  for (const [index, user] of users.entries()) {
+    for (const table of tables) {
+      const path = `/rest/v1/${table.name}?select=${table.columns}&${table.key}=${scope(table)}`;
+      const response = await request(path, { token: user.token });
+      verify(response.status === 200 && Array.isArray(response.data) && response.data.length === table.counts[index],
+        `${user.role} reads expected ${table.name} scope`);
+      const changes = {
+        profiles: { display_name: 'Unexpected write' }, calendars: { name: 'Unexpected write' },
+        calendar_members: { role: 'editor' }, shift_types: { description: 'Unexpected write' },
+        shifts: { position: 99 }, calendar_invitations: { role: 'editor' }, operation_receipts: { result: {} }
+      };
+      for (const method of ['POST', 'PATCH', 'DELETE']) {
+        const result = await request(`/rest/v1/${table.name}?${table.key}=${scope(table)}`, {
+          method, token: user.token, body: method === 'DELETE' ? undefined : changes[table.name]
+        });
+        verify(denied(result), `${user.role} ${method} ${table.name} denied`);
+      }
+    }
+    for (const [table, column] of [['calendar_invitations', 'token_hash'], ['operation_receipts', 'payload_hash']]) {
+      const response = await request(`/rest/v1/${table}?select=${column}`, { token: user.token });
+      verify(denied(response), `${user.role} cannot select ${column}`);
+    }
+    const result = await snapshot(user);
+    verify(result.status === 200 && (user.role === 'stranger' ? result.data === null : coherent(result.data)),
+      `${user.role} snapshot access`);
+    const privateCalendar = await snapshot(user, calendars[1]);
+    verify(privateCalendar.status === 200 && (index === 0 ? privateCalendar.data?.calendar?.id === calendars[1] : privateCalendar.data === null),
+      `${user.role} private calendar isolation`);
+    const deleted = await snapshot(user, calendars[3]);
+    verify(deleted.status === 200 && deleted.data === null, `${user.role} tombstone hidden`);
+  }
+  const shared = (await snapshot(users[0])).data;
+  verify(shared?.calendar?.originId === origins[0] && shared.shiftTypes[0].id === 'N-old'
+    && shared.shifts['2026-12-31'][0].id === 'morning'
+    && shared.shifts['2026-12-31'][1].endDate === '2027-01-01', 'Snapshot preserves origin, order, archived type and night');
+  verify(!('endDate' in shared.shifts['2026-12-31'][0])
+    && !('startTime' in shared.shifts['2026-12-30'][0]), 'Snapshot canonical field omissions');
+  const helper = await request('/rest/v1/rpc/calendar_role', {
+    method: 'POST', token: users[0].token, body: { calendar: calendars[0] }
+  });
+  verify(helper.status === 404 && helper.data?.code === 'PGRST202', 'Private policy helper is not a public RPC');
+}
+
+async function testCloudReadAdapter() {
+  phase = 'isolated cloud adapter with ordinary user JWTs';
+  console.log(JSON.stringify({ phase }));
+  const adapters = users.map(() => createCloudReadAdapter({ url: baseUrl, publishableKey: publicKey }));
+  for (const [index, adapter] of adapters.entries()) {
+    const user = users[index];
+    verify((await adapter.listCalendars()).code === 'session-required', `${user.role} adapter requires session`);
+    const identity = await adapter.setSession({ accessToken: user.token, userId: user.id });
+    verify(identity.ok && identity.data.userId === user.id, `${user.role} adapter verifies ordinary Auth identity`);
+    const catalog = await adapter.listCalendars();
+    verify(catalog.ok && adapter.isCurrent(catalog) && catalog.data.length === [2, 1, 1, 1][index],
+      `${user.role} adapter catalog scope`);
+    const entry = catalog.data.find(item => item.id === (index === 3 ? calendars[2] : calendars[0]));
+    verify(entry?.ownerId === users[index === 3 ? 3 : 0].id
+      && typeof entry.ownerDisplayName === 'string'
+      && entry.role === ['owner', 'editor', 'viewer', 'owner'][index]
+      && entry.revision === (index === 3 ? 0 : 7), `${user.role} catalog owner, name, role and revision`);
+    const state = await adapter.loadCalendarState(calendars[0]);
+    verify(state.ok && (index === 3 ? state.data === null : coherent(state.data)), `${user.role} adapter snapshot scope`);
+    const absent = await adapter.loadCalendarState(randomUUID());
+    verify(absent.ok && absent.data === null, `${user.role} nonexistent calendar indistinguishable from inaccessible`);
+  }
+  const anonymousCatalog = await request('/rest/v1/rpc/read_calendar_catalog', { method: 'POST', body: {} });
+  verify(denied(anonymousCatalog), 'Anonymous catalog RPC denied');
+
+  const originalName = await sql(`select name from public.calendars where id='${calendars[2]}'`);
+  // Administrative SQL only prepares synthetic fixtures; every permission assertion uses user JWTs.
+  await sql(`update public.calendars set name=(select name from public.calendars where id='${calendars[0]}')
+    where id='${calendars[2]}'; insert into public.calendar_members(calendar_id,user_id,role)
+    values ('${calendars[2]}','${users[2].id}','viewer'); select true as homonyms_ready;`);
+  const homonyms = await adapters[2].listCalendars();
+  verify(homonyms.ok && homonyms.data.length === 2
+    && homonyms.data[0].name === homonyms.data[1].name
+    && new Set(homonyms.data.map(item => item.id)).size === 2
+    && new Set(homonyms.data.map(item => item.ownerId)).size === 2,
+  'Viewer adapter preserves two equal names belonging to different owners');
+  await sql(`delete from public.calendar_members where calendar_id='${calendars[2]}' and user_id='${users[2].id}';
+    update public.calendars set name='${originalName[0].name.replaceAll("'", "''")}' where id='${calendars[2]}';
+    select true as homonyms_restored;`);
+
+  const previous = await adapters[1].listCalendars();
+  await sql(`delete from public.calendar_members where calendar_id='${calendars[0]}' and user_id='${users[1].id}';
+    select true as adapter_revocation;`);
+  adapters[1].invalidate();
+  verify(!adapters[1].isCurrent(previous), 'Known revocation invalidates previously delivered result context');
+  const revokedCatalog = await adapters[1].listCalendars();
+  const revokedState = await adapters[1].loadCalendarState(calendars[0]);
+  verify(revokedCatalog.ok && revokedCatalog.data.length === 0 && revokedState.ok && revokedState.data === null,
+    'Same ordinary JWT loses catalog and snapshot after membership revocation');
+  await sql(`insert into public.calendar_members(calendar_id,user_id,role)
+    values ('${calendars[0]}','${users[1].id}','editor'); select true as adapter_membership_restored;`);
+
+  let release;
+  let buffered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { buffered = resolve; });
+  let delayCatalog = true;
+  const switching = createCloudReadAdapter({ url: baseUrl, publishableKey: publicKey,
+    fetch: async (url, options) => {
+      const response = await fetch(url, options);
+      if (delayCatalog && url.endsWith('/rpc/read_calendar_catalog')) {
+        delayCatalog = false;
+        const data = await response.json();
+        buffered();
+        await gate; // Deliberately ignore cancellation after the real Data API reply.
+        return new Response(JSON.stringify(data), { status: response.status });
+      }
+      return response;
+    } });
+  await switching.setSession({ accessToken: users[0].token });
+  const oldRequest = switching.listCalendars();
+  try {
+    await ready;
+    verify((await switching.setSession({ accessToken: users[3].token })).ok, 'Account switch verifies second real Auth session');
+  } finally { release(); }
+  const oldResult = await oldRequest;
+  verify(!oldResult.ok && oldResult.code === 'stale-request' && !('data' in oldResult),
+    'Buffered real previous-account catalog cannot publish after account switch');
+  const next = await switching.listCalendars();
+  verify(next.ok && next.context.userId === users[3].id && next.data.length === 1
+    && next.data[0].ownerId === users[3].id, 'Next catalog belongs only to new real session');
+  await switching.setSession(null);
+  verify(!switching.isCurrent(next) && (await switching.loadCalendarState(calendars[2])).code === 'session-required',
+    'Logout clears adapter context without persistent results');
+  for (const adapter of adapters) await adapter.setSession(null);
+}
+
+async function testUnicodeCompatibility() {
+  phase = 'hosted ICU compatibility';
+  const pairs = JSON.parse(await readFile(new URL('supabase/tests/support/name-pairs.json', root), 'utf8'));
+  const literal = value => "'" + value.replaceAll("'", "''") + "'";
+  const values = pairs.map(([left, right], index) => `(${index},${literal(left)},${literal(right)})`).join(',');
+  const results = await sql(`with pairs(idx, left_text, right_text) as (values ${values})
+    select idx, normalize(turni_private.trim_js(left_text), NFC) collate turni_private.calendar_names
+      = normalize(turni_private.trim_js(right_text), NFC) as names_equal,
+      lower(turni_private.trim_js(left_text) collate turni_private.unicode_case)
+      = lower(turni_private.trim_js(right_text) collate turni_private.unicode_case) as codes_equal
+    from pairs order by idx`);
+  const collator = new Intl.Collator('en', { usage: 'search', sensitivity: 'accent', ignorePunctuation: false });
+  verify(results.length === pairs.length, 'All hosted Unicode fixtures evaluated');
+  for (const [index, [left, right]] of pairs.entries()) {
+    verify(results[index].names_equal === (collator.compare(left.trim().normalize('NFC'), right.trim().normalize('NFC')) === 0),
+      `Hosted calendar-name comparison ${index + 1}`);
+    verify(results[index].codes_equal === (left.trim().toLowerCase() === right.trim().toLowerCase()),
+      `Hosted type-code comparison ${index + 1}`);
+  }
+  observations.push({ hostedUnicodeComparisons: pairs.length * 2 });
+}
+
+async function testProfileColumnsAndRelationships() {
+  phase = 'profile columns and shared relationships';
+  console.log(JSON.stringify({ phase }));
+  const profile = (user, target) => request(`/rest/v1/profiles?select=user_id,display_name&user_id=eq.${target}`, { token: user.token });
+  for (const user of users) {
+    const own = await profile(user, user.id);
+    verify(own.status === 200 && own.data?.length === 1 && own.data[0].user_id === user.id
+      && typeof own.data[0].display_name === 'string'
+      && Object.keys(own.data[0]).sort().join(',') === 'display_name,user_id', `${user.role} own minimal profile works`);
+    for (const columns of ['created_at', 'updated_at', '*']) {
+      const result = await request(`/rest/v1/profiles?select=${columns}&user_id=eq.${user.id}`, { token: user.token });
+      verify(denied(result), `${user.role} cannot select own ${columns}`);
+    }
+    const ownerProfile = await profile(user, users[0].id);
+    verify(ownerProfile.status === 200 && ownerProfile.data?.length === (user.role === 'stranger' ? 0 : 1),
+      `${user.role} owner-profile row scope unchanged`);
+    const timestamp = await request(`/rest/v1/profiles?select=created_at,updated_at&user_id=eq.${users[0].id}`, { token: user.token });
+    verify(denied(timestamp), `${user.role} cannot select shared timestamps`);
+  }
+  const anonymous = await request(`/rest/v1/profiles?select=user_id,display_name&user_id=eq.${users[0].id}`);
+  verify(denied(anonymous), 'Anonymous cannot read minimal profile');
+
+  await sql(`insert into public.calendar_members(calendar_id,user_id,role)
+    values ('${calendars[1]}','${users[1].id}','viewer'); select true as second_relation;`);
+  await sql(`delete from public.calendar_members where calendar_id='${calendars[0]}' and user_id='${users[1].id}';
+    select true as first_relation_removed;`);
+  const throughSecond = await profile(users[1], users[0].id);
+  verify(throughSecond.status === 200 && throughSecond.data?.length === 1, 'Same editor JWT keeps owner profile through second active relationship');
+  const formerCollaborator = await profile(users[1], users[2].id);
+  verify(formerCollaborator.status === 200 && formerCollaborator.data?.length === 0, 'Removed first relationship hides former collaborator');
+  await sql(`delete from public.calendar_members where calendar_id='${calendars[1]}' and user_id='${users[1].id}';
+    select true as final_relation_removed;`);
+  const revoked = await profile(users[1], users[0].id);
+  verify(revoked.status === 200 && revoked.data?.length === 0, 'Same editor JWT loses owner profile after final relationship revocation');
+  const ownAfter = await profile(users[1], users[1].id);
+  verify(ownAfter.status === 200 && ownAfter.data?.length === 1, 'Own minimal profile survives final relationship revocation');
+  await sql(`insert into public.calendar_members(calendar_id,user_id,role)
+    values ('${calendars[0]}','${users[1].id}','editor'); select true as original_relation_restored;`);
+  const restored = await profile(users[1], users[0].id);
+  verify(restored.status === 200 && restored.data?.length === 1, 'Profile becomes readable again after explicit membership restoration');
+}
+
+async function testAnonymousAndSessions() {
+  phase = 'anonymous requests and sessions';
+  for (const table of tables) {
+    const response = await request(`/rest/v1/${table.name}?select=${table.columns}&${table.key}=${scope(table)}`);
+    verify(denied(response), `anonymous ${table.name} read denied`);
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      const result = await request(`/rest/v1/${table.name}?${table.key}=${scope(table)}`, {
+        method, body: method === 'DELETE' ? undefined : {}
+      });
+      verify(denied(result), `anonymous ${method} ${table.name} denied`);
+    }
+  }
+  verify(denied(await snapshot()), 'Anonymous snapshot denied');
+  const invalid = await request('/rest/v1/calendars?select=id', { token: 'invalid-test-token' });
+  verify(invalid.status === 401, 'Invalid bearer token rejected');
+  const logout = await request('/auth/v1/logout?scope=local', { method: 'POST', token: users[3].token });
+  verify(logout.status === 204, 'Synthetic stranger session logged out');
+  const refresh = await request('/auth/v1/token?grant_type=refresh_token', {
+    method: 'POST', body: { refresh_token: users[3].refresh }
+  });
+  verify([400, 401, 403].includes(refresh.status), 'Logged-out refresh token rejected');
+  const stillValid = await request(`/rest/v1/calendars?select=id&id=${calendarScope}`, { token: users[3].token });
+  observations.push({ accessTokenAfterLogoutStatus: stillValid.status });
+}
+
+async function testConsistencyAndRevocation() {
+  phase = 'snapshot consistency with fixture-only writer';
+  console.log(JSON.stringify({ phase }));
+  let readingCount = 0;
+  for (const revision of [8, 9]) {
+    let writing = true;
+    const writer = sql(`begin; update public.calendars set revision=${revision} where id='${calendars[0]}';
+      select pg_sleep(0.5); update public.shift_types set description='Notte ${revision}'
+      where calendar_id='${calendars[0]}' and id='N'; commit; select true as updated;`)
+      .finally(() => { writing = false; });
+    const reads = (async () => {
+      for (let attempt = 0; attempt < 30 && writing; attempt++) {
+        const result = await snapshot(users[2]);
+        verify(result.status === 200 && coherent(result.data), 'Viewer snapshot coherent during fixture update');
+        readingCount++;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    })();
+    await Promise.all([writer, reads]);
+    const after = await snapshot(users[2]);
+    verify(after.status === 200 && after.data?.revision === revision && coherent(after.data), 'Viewer sees committed fixture revision');
+  }
+  observations.push({ snapshotReadsWhileWriterPending: readingCount });
+  phase = 'membership revocation';
+  await sql(`delete from public.calendar_members where calendar_id='${calendars[0]}' and user_id='${users[1].id}';
+    select true as revoked;`);
+  const revoked = await snapshot(users[1]);
+  verify(revoked.status === 200 && revoked.data === null, 'Same editor JWT loses access after membership revocation');
+  const rows = await request(`/rest/v1/shifts?select=id&calendar_id=${calendarScope}`, { token: users[1].token });
+  verify(rows.status === 200 && rows.data?.length === 0, 'Revoked editor loses direct shift reads');
+}
+
+async function cleanup() {
+  phase = 'synthetic fixture cleanup';
+  if (seeded) {
+    const actorList = users.map(user => `'${user.id}'`).join(',');
+    const calendarList = calendars.map(id => `'${id}'`).join(',');
+    await sql(`begin; delete from public.operation_receipts where actor_id in (${actorList});
+      delete from public.shifts where calendar_id in (${calendarList});
+      delete from public.shift_types where calendar_id in (${calendarList});
+      delete from public.calendar_members where calendar_id in (${calendarList});
+      delete from public.calendar_invitations where calendar_id in (${calendarList});
+      delete from public.calendars where id in (${calendarList}); commit; select true as cleaned;`);
+  }
+  for (const user of users) {
+    const removed = await request(`/auth/v1/admin/users/${user.id}`, { method: 'DELETE', admin: true });
+    if (![200, 204, 404].includes(removed.status)) throw new Error('Synthetic account cleanup failed');
+    const absent = await request(`/auth/v1/admin/users/${user.id}`, { admin: true });
+    verify(absent.status === 404, 'Synthetic Auth account absent after cleanup');
+  }
+  if (seeded) {
+    const actorList = users.map(user => `'${user.id}'`).join(',');
+    const calendarList = calendars.map(id => `'${id}'`).join(',');
+    const remaining = await sql(`select (
+      (select count(*) from public.profiles where user_id in (${actorList})) +
+      (select count(*) from public.calendars where id in (${calendarList})) +
+      (select count(*) from public.calendar_members where calendar_id in (${calendarList})) +
+      (select count(*) from public.shifts where calendar_id in (${calendarList})) +
+      (select count(*) from public.shift_types where calendar_id in (${calendarList})) +
+      (select count(*) from public.calendar_invitations where calendar_id in (${calendarList})) +
+      (select count(*) from public.operation_receipts where actor_id in (${actorList})))::int as remaining`);
+    verify(remaining[0]?.remaining === 0, 'All seven tables cleared of this run fixtures');
+  }
+  cleanupComplete = true;
+}
+
+try {
+  await prepare();
+  await testUnicodeCompatibility();
+  await createUsersAndFixtures();
+  await testUserPermissions();
+  await testCloudReadAdapter();
+  await testProfileColumnsAndRelationships();
+  await testAnonymousAndSessions();
+  await testConsistencyAndRevocation();
+  completed = true;
+} catch (error) {
+  console.error(JSON.stringify({ result: 'failed', phase, check: error.message, passedChecks: checks.length }));
+  process.exitCode = 1;
+} finally {
+  try {
+    await cleanup();
+    console.log(JSON.stringify({ cleanupComplete, syntheticAccounts: users.length }));
+  } catch {
+    console.error(JSON.stringify({ cleanupComplete: false, testRunId: runId,
+      note: 'Inspect only this test run before retrying cleanup' }));
+    process.exitCode = 1;
+  }
+}
+if (completed && cleanupComplete) {
+  console.log(JSON.stringify({ result: 'passed', projectRef, checks: checks.length, observations }));
+}

@@ -1,4 +1,4 @@
-import { ensureCalendarOriginId, listCalendars, readAllCalendarSnapshots } from './storage.js';
+import { persistence } from './persistence.js';
 
 // Reject values JSON.stringify would silently omit, alter, or serialize incompletely.
 function assertJsonValue(value, ancestors = new Set()) {
@@ -26,14 +26,14 @@ export async function exportBackup({ exportedAt = new Date() } = {}) {
   if (!(exportedAt instanceof Date) || !Number.isFinite(exportedAt.getTime())) {
     throw new Error('Data di esportazione non valida.');
   }
-  const catalog = await listCalendars();
+  const catalog = await persistence.listCalendars();
   for (const calendar of catalog) {
     if (!calendar || typeof calendar.id !== 'string' || !calendar.id.trim()) {
       throw new Error('Metadati calendario non validi.');
     }
-    if (!Object.hasOwn(calendar, 'originId')) await ensureCalendarOriginId(calendar.id);
+    if (!Object.hasOwn(calendar, 'originId')) await persistence.ensureCalendarOriginId(calendar.id);
   }
-  const snapshots = await readAllCalendarSnapshots();
+  const snapshots = await persistence.readAllCalendarSnapshots();
   snapshots.sort((a, b) => a.calendar.id < b.calendar.id ? -1 : a.calendar.id > b.calendar.id ? 1 : 0);
   const calendars = snapshots.map(({ calendar, shiftTypes, shifts }) => {
     const entry = { id: calendar.id, originId: calendar.originId, name: calendar.name };

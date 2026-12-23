@@ -321,6 +321,35 @@ async function withDatabase(callback) {
   }
 }
 
+/** Reads the preview catalog without creating or upgrading a database. */
+export function readExistingCalendarCatalog() {
+  // Opening a nonexistent database normally creates it; abort that upgrade instead.
+  return new Promise((resolve, reject) => {
+    if (!globalThis.indexedDB) { reject(new Error('Catalogo calendari non disponibile.')); return; }
+    let absent = false;
+    const request = indexedDB.open(DATABASE_NAME);
+    request.onupgradeneeded = () => { absent = true; request.transaction.abort(); };
+    request.onblocked = () => reject(new Error('Catalogo calendari non disponibile.'));
+    request.onerror = () => absent ? resolve([]) : reject(new Error('Lettura del catalogo non riuscita.'));
+    request.onsuccess = () => {
+      const database = request.result;
+      let transaction;
+      try {
+        transaction = database.transaction(['calendars'], 'readonly');
+        const get = transaction.objectStore('calendars').getAll();
+        let entries;
+        get.onsuccess = () => { entries = get.result; };
+        get.onerror = () => { /* The failed request aborts the transaction. */ };
+        transaction.oncomplete = () => { database.close(); resolve(entries); };
+        transaction.onabort = () => { database.close(); reject(new Error('Lettura del catalogo non riuscita.')); };
+      } catch {
+        database.close();
+        reject(new Error('Catalogo calendari non disponibile.'));
+      }
+    };
+  });
+}
+
 /** Lists local calendars without loading or migrating legacy snapshots. */
 export async function listCalendars() {
   return withDatabase(database => runCalendarTransaction(

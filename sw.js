@@ -1,4 +1,4 @@
-const CACHE_NAME = 'turni-gloria-v46';
+const CACHE_NAME = 'turni-gloria-v47';
 const APP_SCOPE = new URL(self.registration.scope);
 const APP_DOCUMENT = new URL('./index.html', APP_SCOPE);
 
@@ -34,6 +34,8 @@ const APP_SHELL = [
   './src/services/surface-motion.js',
   './src/services/shift-utils.js',
   './src/services/storage.js',
+  './src/services/persistence.js',
+  './src/services/local-persistence.js',
   './src/services/type-diagnostics.js',
   './src/services/type-utils.js'
 ].map(path => new URL(path, APP_SCOPE));

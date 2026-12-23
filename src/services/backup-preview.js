@@ -1,4 +1,5 @@
-import { DATABASE_NAME, suggestImportedCalendarName } from './storage.js';
+import { suggestImportedCalendarName } from './storage.js';
+import { persistence } from './persistence.js';
 import { normalizeShifts } from './shift-utils.js';
 
 // UTF-8 bytes, before parsing; protects memory on personal mobile devices.
@@ -7,34 +8,6 @@ const originPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.getPrototypeOf(value) === Object.prototype;
 const idValid = value => typeof value === 'string' && value.trim().length > 0;
-
-// Opening a nonexistent database normally creates it; abort that upgrade instead.
-function readCatalog() {
-  return new Promise((resolve, reject) => {
-    if (!globalThis.indexedDB) { reject(new Error('Catalogo calendari non disponibile.')); return; }
-    let absent = false;
-    const request = indexedDB.open(DATABASE_NAME);
-    request.onupgradeneeded = () => { absent = true; request.transaction.abort(); };
-    request.onblocked = () => reject(new Error('Catalogo calendari non disponibile.'));
-    request.onerror = () => absent ? resolve([]) : reject(new Error('Lettura del catalogo non riuscita.'));
-    request.onsuccess = () => {
-      const database = request.result;
-      let transaction;
-      try {
-        transaction = database.transaction(['calendars'], 'readonly');
-        const get = transaction.objectStore('calendars').getAll();
-        let entries;
-        get.onsuccess = () => { entries = get.result; };
-        get.onerror = () => { /* The failed request aborts the transaction. */ };
-        transaction.oncomplete = () => { database.close(); resolve(entries); };
-        transaction.onabort = () => { database.close(); reject(new Error('Lettura del catalogo non riuscita.')); };
-      } catch {
-        database.close();
-        reject(new Error('Catalogo calendari non disponibile.'));
-      }
-    };
-  });
-}
 
 function safeStructure(root) {
   const pending = [root];
@@ -113,7 +86,7 @@ export function validateBackup(jsonText) {
 /** Validates a backup and reads the local catalog without writing it. */
 export async function previewBackupImport(jsonText) {
   const { backup, validated, shiftCount, typeCount } = validateBackup(jsonText);
-  const catalog = await readCatalog();
+  const catalog = await persistence.readExistingCalendarCatalog();
   const reserved = catalog.filter(item => typeof item?.name === 'string').map(item => item.name);
   const localIds = new Set(catalog.map(item => item.id));
   const localOrigins = new Set(catalog.map(item => typeof item.originId === 'string' ? item.originId.toLowerCase() : null));

@@ -43,6 +43,10 @@ Le regole sono retroattive: le approvazioni precedenti non certificano la confor
 
 ## Approvazioni
 
+Passo 2 di `docs/cloud-plan.md` autorizzato per migrazioni SQL versionate, schema/vincoli/ruoli/policy RLS e relativi test SQL locali. Registrare l'esito manuale positivo della v47 nell'uso normale, mantenendo aperte le prove specifiche non confermate. Applicazione, adattatore IndexedDB e cache v47 conservati. Nessun collegamento, Auth o UI cloud autorizzati. Esiti e limiti nel piano §13 e in `supabase/README.md`. Fermarsi con migrazioni e test pronti, senza branch, commit o push.
+
+Passo 1 di `docs/cloud-plan.md` autorizzato per confine di persistenza e adattatore locale, con IndexedDB e API legacy esistenti, test di contratto e suite completa. Tutti i percorsi applicativi dei calendari passano da `src/services/persistence.js`. Le eccezioni pure, le preferenze locali e l'accesso tecnico allo storage sono documentati al §12 del piano. Nessun servizio cloud o UI cloud autorizzati. Fermarsi con diff e risultati pronti, senza branch, commit o push.
+
 Ripristino autorizzato per Material Fade di ingresso/annullamento anteprima e Shared Axis X anteprima → risultato ai pin Flutter esistenti. Autorizzati riproduzione e fix dei problemi di lettura e verifica del contesto dopo le attese, con separazione dagli interventi motion nei test/resoconti. Preservare importazione additiva, commit, rinomine, conferme, focus, annunci e selettore nativo. Risultato statico se il catalogo sposta la cornice. Autorizzati test mirati, controlli, documentazione e cache. Contratto ed esiti al §8.16. Fermarsi per la prova visiva, senza altri flussi, browser/server locali, branch, commit o push.
 
 Intervento sui dettagli del turno implementato. Nella prova della v45 su smartphone l'utente giudica buone apertura e transizione dei dettagli del turno. Esito visivo positivo registrato al §8.15, con verifiche specifiche non confermate ancora aperte, comprese focus nativo approfondito, tastiera, rotazione, screen reader, PWA installata e prestazioni misurate. Ogni ulteriore implementazione richiede un nuovo incarico. Nessun branch, commit o push autorizzato.

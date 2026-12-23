@@ -1,4 +1,4 @@
-import { initializeLocalCalendar, loadCalendarState, saveCalendarState } from './storage.js';
+import { persistence } from './persistence.js';
 import { getShiftInterval, normalizeShifts } from './shift-utils.js';
 
 function validateLoadedCalendar(result, expectedCalendarId = result?.calendar?.id) {
@@ -64,7 +64,7 @@ function validateSnapshotShifts(shifts) {
 }
 
 /** Loads the bootstrapped local calendar into the shared application state. */
-export async function loadActiveCalendarIntoState(state, initializeCalendar = initializeLocalCalendar) {
+export async function loadActiveCalendarIntoState(state, initializeCalendar = persistence.initializeCalendar) {
   const result = await initializeCalendar();
   const snapshot = validateLoadedCalendar(result);
 
@@ -82,7 +82,7 @@ export async function reloadActiveCalendarState(state) {
     throw new Error('L’identificativo del calendario attivo non è valido.');
   }
 
-  const result = await loadCalendarState(activeCalendarId);
+  const result = await persistence.loadCalendarState(activeCalendarId);
   if (!result) throw Object.assign(new Error('Il calendario attivo non è più disponibile.'), { code: 'calendar-not-found' });
   const snapshot = validateLoadedCalendar({ ok: true, ...result }, activeCalendarId);
   validateSnapshotShifts(snapshot.shifts);
@@ -98,7 +98,7 @@ export async function reloadActiveCalendarState(state) {
 
 /** Reads and validates a calendar without changing the active state. */
 export async function loadValidatedCalendarSnapshot(calendarId) {
-  const result = await loadCalendarState(calendarId);
+  const result = await persistence.loadCalendarState(calendarId);
   if (!result) throw new Error('Il calendario richiesto non è disponibile.');
 
   const snapshot = validateLoadedCalendar({ ok: true, ...result }, calendarId);
@@ -130,7 +130,7 @@ export async function switchActiveCalendar(state, calendarId) {
 }
 
 /** Saves the current calendar snapshot and advances its revision only after success. */
-export function createActiveCalendarSaver(state, persistCalendar = saveCalendarState) {
+export function createActiveCalendarSaver(state, persistCalendar = persistence.saveCalendarState) {
   return async currentState => {
     if (typeof state.activeCalendarId !== 'string' || !state.activeCalendarId.trim()
       || !Number.isSafeInteger(state.calendarRevision) || state.calendarRevision < 0) {

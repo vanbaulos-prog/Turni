@@ -1,4 +1,4 @@
-import { listCalendars, loadCalendarState } from '../services/storage.js';
+import { persistence } from '../services/persistence.js';
 import { generateIcs } from '../services/ics.js';
 import { keyOf } from '../services/date-utils.js';
 import { createMaterialDialogMotion } from '../services/surface-motion.js';
@@ -45,7 +45,7 @@ export function initializeShare(state, controllers, coordinator) {
     if (coordinator.busy || modal.open) return;
     const request = ++generation;
     try {
-      const entries = await listCalendars();
+      const entries = await persistence.listCalendars();
       if (request !== generation || coordinator.busy) return;
       catalog = entries;
       calendar.replaceChildren();
@@ -96,10 +96,10 @@ export function initializeShare(state, controllers, coordinator) {
     try {
       const metadata = catalog.find(item => item.id === calendarId);
       if (!metadata) throw new Error('Il calendario selezionato non è disponibile.');
-      const snapshot = await loadCalendarState(calendarId);
+      const snapshot = await persistence.loadCalendarState(calendarId);
       if (!snapshot) throw new Error('Il calendario selezionato non è più disponibile.');
       const result = await generateIcs(snapshot, from, to);
-      const latest = await loadCalendarState(calendarId);
+      const latest = await persistence.loadCalendarState(calendarId);
       if (!latest || latest.revision !== snapshot.revision || latest.calendar.originId !== snapshot.calendar.originId) {
         throw new Error('Il calendario è cambiato durante la preparazione. Prepara nuovamente il file.');
       }

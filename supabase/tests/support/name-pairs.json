@@ -1,0 +1,18 @@
+[
+  ["Caffè", "CAFFÈ"],
+  ["cafe", "café"],
+  ["Lavoro", " lavoro "],
+  ["\u00a0Lavoro\ufeff", "LAVORO"],
+  ["Straße", "STRASSE"],
+  ["I", "i"],
+  ["İ", "i"],
+  ["ı", "i"],
+  ["Σ", "σ"],
+  ["σ", "ς"],
+  ["①", "1"],
+  ["A-B", "AB"],
+  ["A B", "AB"],
+  ["Ａ", "A"],
+  ["Turno 2", "Turno 02"],
+  ["\u202fNotte\u3000", "NOTTE"]
+]
