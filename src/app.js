@@ -1,5 +1,5 @@
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
-import { persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
+import { applicationPersistence, persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
 import {
   createActiveCalendarSaver,
   installCalendarSnapshot,
@@ -9,6 +9,9 @@ import {
   reloadActiveCalendarState,
   switchActiveCalendar
 } from './services/active-calendar.js';
+import { createContextTransition } from './services/context-transition.js';
+import { loadContextData } from './services/context-data.js';
+import { clearContextData, publishContextData } from './services/context-publication.js';
 import { createOperationCoordinator } from './services/operation-coordinator.js';
 import { createFadeThroughTransition, createSelectionIndicator } from './services/motion.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
@@ -26,6 +29,15 @@ const state = { ...createInitialState(), calendarView: 'month' };
 const THEME_KEY = 'gloriaCalendarTheme';
 let calendarInterfaceBlocked = false;
 let calendarInterfaceSuspended = false;
+let contextTransition;
+
+// Cloud activation remains disabled until authentication and read-only UI are wired.
+export async function reloadLocalContext() {
+  if (!contextTransition || calendarInterfaceBlocked || document.querySelector('dialog[open]')) {
+    return { ok: false, code: 'operation-pending' };
+  }
+  return contextTransition.change('local');
+}
 
 function suspendCalendarInterface() {
   if (calendarInterfaceBlocked) return false;
@@ -1228,6 +1240,46 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
       }
     });
   }
+
+  contextTransition = createContextTransition({
+    boundary: applicationPersistence,
+    coordinator,
+    suspend() {
+      if (!suspendCalendarInterface()) throw new Error('Interfaccia non disponibile.');
+      closeDayDetail();
+      closeCalendarActions();
+      calendarViewMotion?.cancel();
+      panelMotion?.cancel();
+      backupUi?.leave();
+      restoreUi?.leave();
+    },
+    clear() {
+      clearContextData(state, calendars);
+      editingOrigin = undefined;
+      controllers.forEach(controller => controller.resetTransientState());
+      document.getElementById('activeCalendarName').textContent = 'Nessun calendario';
+      renderCalendarManagement(calendars);
+      showCalendar();
+    },
+    async load(context, boundaryPersistence) {
+      let preferredId;
+      if (context.backend === 'local') {
+        const { readLastActiveCalendarId } = await loadCalendarPreferences();
+        preferredId = readLastActiveCalendarId();
+      }
+      return loadContextData(context, boundaryPersistence, { preferredId });
+    },
+    publish(data, context) {
+      publishContextData({ state, catalog: calendars, data, context, isCurrent: isPersistenceContextCurrent });
+      document.getElementById('activeCalendarName').textContent = state.activeCalendarName || 'Nessun calendario';
+      renderCalendarManagement(calendars);
+      document.getElementById('createCalendarFromSettings').disabled = calendars.length === 0;
+      showCalendar();
+    },
+    resume() {
+      if (!resumeCalendarInterface()) throw new Error('Interfaccia non riattivata.');
+    }
+  });
 
   renderCalendarView(state);
 }
