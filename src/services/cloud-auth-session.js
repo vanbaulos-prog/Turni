@@ -11,16 +11,18 @@ export function createCloudAuthSession(options) {
   let generation = 0;
   let session = null;
   let pending = null;
+  let refreshCandidate = null;
 
   function invalidate() {
     generation++;
     pending?.controller.abort();
     pending = null;
     session = null;
+    refreshCandidate = null;
   }
 
   function getContext() {
-    return session ? Object.freeze({ userId: session.userId, generation, expiresAt: session.expiresAt }) : null;
+    return session && session.expiresAt > Date.now() ? Object.freeze({ userId: session.userId, generation, expiresAt: session.expiresAt }) : null;
   }
 
   function isCurrent(context) {
@@ -75,20 +77,25 @@ export function createCloudAuthSession(options) {
   function refresh() {
     if (pending?.kind === 'refresh') return pending.promise;
     if (pending) return Promise.resolve(failure('session-pending'));
-    if (!session) return Promise.resolve(failure('session-required'));
-    const previous = session;
+    const previous = session ?? refreshCandidate;
+    if (!previous) return Promise.resolve(failure('session-required'));
     generation++;
     session = null;
+    refreshCandidate = previous;
     return start('refresh', async (signal, current) => {
       const result = await transport.refresh(previous.refreshToken, signal);
       if (!current()) return failure('stale-request');
-      // A failed rotation may have consumed the old token. Never retry automatically.
-      return verify(result, signal, current, previous.userId);
+      // Only a retryable transport failure retains the old credential for explicit retry.
+      // A successful rotation followed by failed verification must not reuse it.
+      if (!result.ok && result.retryable) return result;
+      const verified = await verify(result, signal, current, previous.userId);
+      if (current()) refreshCandidate = null;
+      return verified;
     });
   }
 
   async function signOut() {
-    const token = session?.accessToken;
+    const token = session?.accessToken ?? refreshCandidate?.accessToken;
     invalidate();
     if (!token) return { ok: true, remoteRevoked: false };
     const result = await transport.signOut(token);
