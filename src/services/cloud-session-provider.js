@@ -10,18 +10,20 @@ export function createCloudSessionProvider(options) {
   let generation = 0;
   let ready = null;
   let refreshing = null;
+  let loginEpoch = null;
 
   function clearReader() {
     generation++;
     ready = null;
     refreshing = null;
+    loginEpoch = null;
     reader.setSession(null);
     return generation;
   }
 
   async function connect(result, epoch) {
     if (epoch !== generation) return failure('stale-request');
-    if (!result.ok) return result;
+    if (!result.ok) return failure(result.code, result.retryable);
     const access = auth.getVerifiedAccess();
     if (!access || !auth.isCurrent(access.context)) return failure('session-invalid');
     const linked = await reader.setSession({ accessToken: access.accessToken, userId: access.userId });
@@ -50,11 +52,17 @@ export function createCloudSessionProvider(options) {
 
   async function signIn(email, password) {
     const epoch = clearReader();
-    return connect(await auth.signIn(email, password), epoch);
+    loginEpoch = epoch;
+    try {
+      return await connect(await auth.signIn(email, password), epoch);
+    } finally {
+      if (loginEpoch === epoch) loginEpoch = null;
+    }
   }
 
   function refresh() {
     if (refreshing) return refreshing;
+    if (loginEpoch !== null) return Promise.resolve(failure('session-pending'));
     const epoch = clearReader();
     const task = (async () => connect(await auth.refresh(), epoch))();
     refreshing = task;
@@ -65,7 +73,8 @@ export function createCloudSessionProvider(options) {
 
   async function signOut() {
     clearReader();
-    return auth.signOut();
+    const result = await auth.signOut();
+    return { ...result, backend: 'supabase' };
   }
 
   function invalidate() {
