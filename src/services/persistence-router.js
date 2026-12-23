@@ -16,12 +16,12 @@ export function createPersistenceRouter({ applicationContext, local, cloud }) {
     if (!captured) throw error('session-required');
     const target = captured.backend === 'local' ? local :
       captured.backend === 'supabase' ? cloud : null;
-    if (!target || typeof target[method] !== 'function') throw error('unsupported-operation');
     if (captured.backend === 'supabase' && mutations.includes(method)) {
       if (['ensureCalendarOriginId', 'importCalendarSnapshots'].includes(method)) throw error('read-only');
       return { ok: false, backend: 'supabase', conflict: false,
         error: error(method === 'initializeCalendar' ? 'calendar-selection-required' : 'read-only') };
     }
+    if (!target || typeof target[method] !== 'function') throw error('unsupported-operation');
     pending++;
     try {
       const result = await target[method](...args);
