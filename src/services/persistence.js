@@ -1,4 +1,7 @@
 import { localPersistence } from './local-persistence.js';
+import { createApplicationContext } from './application-context.js';
+import { createCloudPersistence } from './cloud-persistence.js';
+import { createPersistenceRouter } from './persistence-router.js';
 
 /**
  * Calendar persistence boundary shared by startup, editors, catalog and exports.
@@ -25,7 +28,25 @@ import { localPersistence } from './local-persistence.js';
  * IDs, names and origins chosen at commit; it rejects if the transaction fails.
  * Catalog/snapshot reads reject storage failures, preserving each API's behavior.
  *
- * The implementation is selected once for the whole application. Existing legacy
+ * The default remains local until an explicit application lifecycle integration.
+ * Existing legacy
  * APIs and pure data helpers remain exported by storage.js for compatibility.
  */
 export const persistence = localPersistence;
+
+/**
+ * Creates an isolated persistence boundary for an application lifecycle.
+ * No global backend mutation, authentication, storage access or UI side effects.
+ * The caller owns session transitions and must coordinate UI publication.
+ */
+export function createApplicationPersistence({ cloudProvider, local = localPersistence } = {}) {
+  const applicationContext = createApplicationContext({ cloudProvider });
+  const cloud = createCloudPersistence({ provider: cloudProvider, applicationContext });
+  const router = createPersistenceRouter({ applicationContext, local, cloud });
+  return Object.freeze({
+    persistence: router.persistence,
+    applicationContext,
+    transition: router.transition,
+    get busy() { return router.busy; }
+  });
+}
