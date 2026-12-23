@@ -62,6 +62,9 @@ export function createCloudAuthSession(options) {
     if (typeof user?.id !== 'string' || !uuid.test(user.id) || user.role !== 'authenticated'
       || (expectedUserId !== undefined && expectedUserId !== user.id)
       || (data.user?.id !== undefined && data.user.id !== user.id)) return failure('session-invalid');
+    if (typeof user.email_confirmed_at !== 'string' || !Number.isFinite(Date.parse(user.email_confirmed_at))) {
+      return failure('email-unconfirmed');
+    }
     const expiresAt = data.expires_at * 1000;
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return failure('session-invalid');
     session = { userId: user.id, accessToken: data.access_token, refreshToken: data.refresh_token, expiresAt };
