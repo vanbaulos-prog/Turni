@@ -1002,8 +1002,7 @@ async function normalizeLoadedShifts(saveActiveCalendarState) {
   return true;
 }
 
-async function initializeApp() {
-  initializeTheme();
+async function loadInitialApplicationData() {
   let saveActiveCalendarState;
   let activeCalendar;
   try {
@@ -1054,6 +1053,10 @@ async function initializeApp() {
     console.warn('Diagnostica delle tipologie non completata:', error);
   }
 
+  return { saveActiveCalendarState };
+}
+
+async function initializeApplicationInterface({ saveActiveCalendarState }) {
   const recoverCalendar = context => {
     const onMissing = async () => {
       await recoverDeletedCalendar(context, calendars, controllers);
@@ -1198,6 +1201,19 @@ async function initializeApp() {
   }
 
   renderCalendarView(state);
+}
+
+let initializationPromise;
+function initializeApp() {
+  if (!initializationPromise) {
+    initializationPromise = (async () => {
+      initializeTheme();
+      const initialData = await loadInitialApplicationData();
+      if (!initialData) return;
+      await initializeApplicationInterface(initialData);
+    })();
+  }
+  return initializationPromise;
 }
 
 initializeApp();
