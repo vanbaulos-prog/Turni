@@ -54,3 +54,7 @@ export function createApplicationPersistence({ cloudProvider, local = localPersi
 // One stable boundary for all existing consumers. No cloud session is configured.
 const applicationPersistence = createApplicationPersistence();
 export const persistence = applicationPersistence.persistence;
+
+// Read-only context access for publication guards in existing consumers.
+export const capturePersistenceContext = applicationPersistence.applicationContext.getContext;
+export const isPersistenceContextCurrent = applicationPersistence.applicationContext.isCurrent;
