@@ -9,7 +9,7 @@ const tokens = (id = A) => ({ access_token: 'access-' + id, refresh_token: 'refr
 const create = fetch => createCloudAuthSession({ url: 'https://example.invalid', publishableKey: 'sb_publishable_test', fetch });
 const normal = async (url, init) => {
   if (url.includes('/token?')) return json(tokens());
-  if (url.includes('/user')) return json({ id: A, role: 'authenticated' });
+  if (url.includes('/user')) return json({ id: A, role: 'authenticated', email_confirmed_at: '2026-01-01T00:00:00Z' });
   if (url.includes('/logout')) return new Response(null, { status: 204 });
   assert.fail('Unexpected request: ' + url);
 };
@@ -24,7 +24,7 @@ test('login verifies identity and exposes current context without tokens', async
   assert.equal(auth.getVerifiedAccess().accessToken, 'access-' + A);
 });
 test('rejects mismatched identity and unauthenticated role', async () => {
-  for (const user of [{ id: B, role: 'authenticated' }, { id: A, role: 'anon' }]) {
+  for (const user of [{ id: B, role: 'authenticated', email_confirmed_at: '2026-01-01T00:00:00Z' }, { id: A, role: 'anon' }]) {
     const auth = create(async url => url.includes('/token?') ? json(tokens()) : json(user));
     assert.equal((await auth.signIn('a@example.invalid','password')).code, 'session-invalid');
     assert.equal(auth.getVerifiedAccess(), null);
@@ -61,7 +61,7 @@ test('refresh cannot change verified user', async () => {
   let refreshing = false;
   const auth = create(async (url, init) => {
     if (url.includes('grant_type=refresh_token')) { refreshing = true; return json(tokens(B)); }
-    if (refreshing && url.includes('/user')) return json({ id: B, role: 'authenticated' });
+    if (refreshing && url.includes('/user')) return json({ id: B, role: 'authenticated', email_confirmed_at: '2026-01-01T00:00:00Z' });
     return normal(url, init);
   });
   assert.equal((await auth.signIn('a@example.invalid','password')).ok, true);
@@ -97,7 +97,7 @@ test('late account A login cannot replace account B', async () => {
       if (email.startsWith('a@')) { await gate; return json(tokens(A)); }
       return json(tokens(B));
     }
-    return json({ id: init.headers.Authorization.endsWith(B) ? B : A, role: 'authenticated' });
+    return json({ id: init.headers.Authorization.endsWith(B) ? B : A, role: 'authenticated', email_confirmed_at: '2026-01-01T00:00:00Z' });
   });
   const first = auth.signIn('a@example.invalid','password');
   const second = await auth.signIn('b@example.invalid','password');
@@ -109,5 +109,25 @@ test('late account A login cannot replace account B', async () => {
 });
 test('refresh without session is rejected', async () => {
   const auth = create(async () => assert.fail('Unexpected network request'));
+  assert.equal((await auth.refresh()).code, 'session-required');
+});
+
+test('login rejects missing, null or invalid email confirmation from verified user', async () => {
+  for (const confirmation of [undefined, null, '', 'invalid']) {
+    const auth = create(async url => url.includes('/token?') ? json({...tokens(), user: {id:A, email_confirmed_at:'2026-01-01T00:00:00Z'}}) : json({id:A, role:'authenticated', email_confirmed_at:confirmation}));
+    assert.equal((await auth.signIn('a@example.invalid','password')).code, 'email-unconfirmed');
+    assert.equal(auth.getVerifiedAccess(), null);
+  }
+});
+test('refresh rejects loss of email confirmation', async () => {
+  let refreshed = false;
+  const auth = create(async (url, init) => {
+    if (url.includes('grant_type=refresh_token')) { refreshed = true; return json(tokens()); }
+    if (refreshed && url.includes('/user')) return json({id:A, role:'authenticated', email_confirmed_at:null});
+    return normal(url, init);
+  });
+  assert.equal((await auth.signIn('a@example.invalid','password')).ok, true);
+  assert.equal((await auth.refresh()).code, 'email-unconfirmed');
+  assert.equal(auth.getContext(), null);
   assert.equal((await auth.refresh()).code, 'session-required');
 });
