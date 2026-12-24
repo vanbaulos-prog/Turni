@@ -406,3 +406,37 @@ Riferimenti commit: 2b335b5, e306a6e, 7b3fe7d, a79ae8e, 31487ce, 6aee632, 1ae574
 Esecuzione riferita dall'utente con CLI 3.8.0 sul progetto turni-dev (duksuhxqrdbzqojnbjku): cinque migrazioni allineate, regressione locale 779/779 (53057.3456 ms), runner run-api.mjs concluso con result passed, 320 controlli, cleanupComplete true e quattro account sintetici. PostgreSQL 17.12 UTF8, 32 confronti Unicode, 10 letture durante aggiornamenti concorrenti. Access token dopo logout: HTTP 200, coerente con validità residua del JWT; il controllo di revoca refresh è passato. Runner esteso al provider nel commit c2d9828.
 
 Collaudo manuale separato con account sintetico non confermato: loginOk false, loginCode request-failed, contextAbsent true, catalogOk false, catalogCode session-required. Il risultato dimostra il rifiuto dell'accesso, non identifica autonomamente la causa HTTP precisa. L'utente ha confermato l'eliminazione dell'account dal pannello Auth; non è stata eseguita una verifica SQL indipendente dei residui di questo quinto account. Variabili d'ambiente temporanee rimosse. Nessuna nuova migrazione o modifica alle impostazioni Auth. Restano scadenza naturale JWT, comportamento browser/PWA, rete intermittente e prestazioni. Il collaudo non certifica ancora l'integrazione UI, le scritture o la cache cloud.
+
+## 18. Integrazione applicativa in sola lettura e hardening (24/12/2026)
+
+Questo checkpoint aggiorna lo stato storico delle sezioni 16–17: i moduli cloud sono ora collegati all'applicazione e inclusi nella precache statica. L'avvio resta locale; la UI di autenticazione non è ancora disponibile. Il progetto di sviluppo è turni-dev, configurato con URL HTTPS e chiave pubblicabile client. Nessuna nuova dipendenza, migrazione, modifica ai grant o persistenza dei token.
+
+### Architettura e contratto
+
+- application-cloud compone il provider; application-context identifica backend, utente, generazione e contesto del calendario. persistence-router mantiene un'interfaccia stabile e separa local-persistence da cloud-persistence. Nessun fallback implicito verso il locale.
+- Tutti i ruoli cloud (owner, editor, viewer) sono temporaneamente in sola lettura. Il router nega le mutazioni; la presentazione nasconde i relativi comandi. I permessi definitivi di scrittura saranno introdotti nel passo 4, con enforcement server.
+- context-transition, context-data e context-publication separano sospensione, pulizia, caricamento, validazione e pubblicazione. Le risposte obsolete vengono scartate mediante controlli di generazione e contesto. Un catalogo cloud vuoto è valido; non viene creato un calendario locale come fallback. Le preferenze locali non vengono aggiornate dal cloud.
+- authentication-lifecycle coordina login, refresh, logout e scadenza. session-scheduler tenta il rinnovo 60 s prima della scadenza, ricontrolla al ritorno in visibilità e ritenta gli errori esplicitamente retryable a intervalli di 1 s entro la scadenza originaria. Non garantisce recupero dopo rotazione remota dall'esito incerto.
+- Il logout durante refresh invalida il contesto, tenta la revoca e attende la conclusione del rinnovo prima di tornare al locale. Il risultato tardivo non deve essere pubblicato. La scadenza durante una lettura cloud invalida il contesto e pulisce la presentazione; una transazione locale pendente non viene interrotta. Il JWT già emesso può restare valido fino alla propria scadenza.
+- PWA: checkpoint v57, 49 risorse statiche; nessuna cache di snapshot cloud o credenziali.
+
+### Evidenza dei test
+
+Esecuzioni di node --test riferite dall'utente, non eseguite dall'assistente:
+
+| Checkpoint | Superati | Falliti |
+| --- | ---: | ---: |
+| Provider e collaudo remoto precedente | 779 | 0 |
+| Scheduler e recupero sessione | 859 | 0 |
+| Logout concorrente e scadenza durante operazioni | 862 | 0 |
+| Integrazione congiunta | 865 | 0 |
+
+Ultima durata: 52626.123 ms. I tre test in tests/cloud-lifecycle-integration.test.mjs (commit 0775ad5) compongono provider reale, router, contesto, coordinatore, lifecycle, scheduler, caricamento e pubblicazione; simulano rete, orologio, persistenza locale e hook di presentazione. Coprono login con catalogo cloud vuoto, rifiuto scritture, ritorno al locale, logout durante refresh schedulato e scadenza durante lettura catalogo. Non costituiscono prova di rendering DOM, snapshot cloud non vuoti o revoca remota reale durante refresh. Riferimenti hardening: 39edbcf, 52754fc, 62d692d, 4947cc6, c5230f6.
+
+I 320 controlli Auth/Data API reali della sezione 17 restano l'ultimo collaudo remoto registrato; non sono stati rieseguiti per questo checkpoint.
+
+### Gate residui e prossimo passo
+
+Hardening verificato nei percorsi automatici esercitati, non certificazione completa della concorrenza o dell'interfaccia. Prima dell'approvazione definitiva verificare logout ripetuto e durante pubblicazione, scadenza con dialog aperto, ripartenza dello scheduler dopo cancellazione, invalidazione durante letture di snapshot non vuoti, recupero da errori di rete e comportamento reale su PC/Android/PWA installata. Verificare che nessuna presentazione privata rimanga accessibile e che esista un percorso di recupero fuori dall'interfaccia sospesa.
+
+Prossimo intervento: UI di autenticazione mobile-first conforme a docs/design-system.md e docs/motion-specification.md, con stati di accesso, attesa, errore, scadenza e ritorno esplicito al locale. Nessuna scrittura cloud, registrazione, recupero password o cache offline è approvata da questo checkpoint. Le scritture future devono rispettare ruoli, revisioni, atomicità e ricevute idempotenti già specificati.
