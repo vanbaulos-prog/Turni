@@ -50,7 +50,8 @@ test('isolated adapter requires a verified session and exposes only reads and li
   assert.equal(adapter.importCalendarSnapshots, undefined);
   assert.doesNotMatch(readFileSync(new URL('../src/services/persistence.js', import.meta.url), 'utf8'), /cloud-read-adapter/);
   assert.doesNotMatch(readFileSync(new URL('../src/app.js', import.meta.url), 'utf8'), /cloud-read-adapter/);
-  assert.doesNotMatch(readFileSync(new URL('../sw.js', import.meta.url), 'utf8'), /cloud-read-adapter/);
+  // The integrated provider requires the static adapter module in the offline shell.
+  assert.match(readFileSync(new URL('../sw.js', import.meta.url), 'utf8'), /['"]\.\/src\/services\/cloud-read-adapter\.js['"]/);
 });
 
 test('catalog retains distinct calendar and owner IDs for matching names and display names', async () => {
