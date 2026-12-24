@@ -62,6 +62,13 @@
       <div class="field"><label for="accountEmail">Email</label><input id="accountEmail" type="email" autocomplete="username" required></div>
       <div class="field"><label for="accountPassword">Password</label><div class="account-password-row"><input id="accountPassword" type="password" autocomplete="current-password" required><button id="accountPasswordToggle" class="outline-btn" type="button" aria-controls="accountPassword" aria-pressed="false">Mostra</button></div></div>
       <button class="primary-btn" type="submit" id="accountSubmit">Accedi</button>
+      <button class="outline-btn" type="button" id="accountRegister">Crea account</button>
+      <button class="secondary-btn" type="button" disabled aria-describedby="accountRecoveryNote">Password dimenticata?</button>
+      <small id="accountRecoveryNote">Recupero password: prossimamente.</small>
+      <hr class="form-divider">
+      <button class="outline-btn" type="button" disabled>Continua con Google</button>
+      <button class="outline-btn" type="button" disabled>Continua con Apple</button>
+      <small>Accesso con Google e Apple: prossimamente.</small>
     </form>
     <p id="accountStatus" role="status" aria-live="polite" aria-atomic="true"></p>
     <button class="outline-btn" type="button" id="accountLocal">Continua in locale</button>
