@@ -11,6 +11,7 @@ import {
   switchActiveCalendar
 } from './services/active-calendar.js';
 import { applicationCloud } from './services/application-cloud.js';
+import { createSessionScheduler } from './services/session-scheduler.js';
 import { createAuthenticationLifecycle } from './services/authentication-lifecycle.js';
 import { createContextTransition } from './services/context-transition.js';
 import { loadContextData } from './services/context-data.js';
@@ -34,19 +35,26 @@ let calendarInterfaceBlocked = false;
 let calendarInterfaceSuspended = false;
 let contextTransition;
 let authenticationLifecycle;
+let sessionScheduler;
 
 function authenticationAvailable() {
   return authenticationLifecycle && !calendarInterfaceBlocked && !document.querySelectorAll('dialog[open]').length;
 }
 
 export async function authenticateCloud(email, password) {
-  return authenticationAvailable() ? authenticationLifecycle.signIn(email, password) : { ok: false, code: 'operation-pending' };
+  if (!authenticationAvailable() || authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy) return { ok: false, code: 'operation-pending' };
+  sessionScheduler.stop();
+  const result = await authenticationLifecycle.signIn(email, password);
+  if (result.ok) sessionScheduler.start();
+  return result;
 }
 export async function refreshCloudSession() {
   return authenticationAvailable() ? authenticationLifecycle.refresh() : { ok: false, code: 'operation-pending' };
 }
 export async function logoutCloud() {
-  return authenticationAvailable() ? authenticationLifecycle.signOut() : { ok: false, code: 'operation-pending' };
+  if (!authenticationAvailable() || authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy) return { ok: false, code: 'operation-pending' };
+  sessionScheduler.stop();
+  return authenticationLifecycle.signOut();
 }
 export async function expireCloudSession() {
   return authenticationAvailable() ? authenticationLifecycle.expire() : { ok: false, code: 'operation-pending' };
@@ -56,6 +64,7 @@ export async function reloadLocalContext() {
   if (!contextTransition || authenticationLifecycle?.busy || calendarInterfaceBlocked || document.querySelectorAll('dialog[open]').length) {
     return { ok: false, code: 'operation-pending' };
   }
+  if (applicationCloud.getContext() || !capturePersistenceContext()) return logoutCloud();
   return contextTransition.change('local');
 }
 
@@ -1331,6 +1340,15 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   authenticationLifecycle = createAuthenticationLifecycle({
     cloud: applicationCloud, boundary: applicationPersistence, coordinator,
     transition: contextTransition, suspend: contextHooks.suspend, clear: contextHooks.clear
+  });
+
+  sessionScheduler = createSessionScheduler({
+    getContext: applicationCloud.getContext,
+    refresh: refreshCloudSession,
+    expire: expireCloudSession
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void sessionScheduler.check();
   });
 
   renderCalendarView(state);
