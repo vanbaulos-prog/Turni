@@ -47,6 +47,7 @@ function initializeAccountInterface() {
     isSuspended: () => calendarInterfaceSuspended,
     canOpen: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy && !authenticationLifecycle.busy && !applicationPersistence.busy && !contextTransition.busy && !document.querySelectorAll('dialog[open]').length,
     signIn: authenticateCloud, signOut: logoutCloud,
+    register: applicationCloud.register,
     motion: viewport ? createFadeThroughTransition(viewport) : null,
     cancelCalendarMotion: () => { panelMotion?.cancel(); calendarViewMotion?.cancel(); }
   });
