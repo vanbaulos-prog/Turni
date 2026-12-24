@@ -64,3 +64,25 @@ test('timeout aborts cooperative transport', async () => {
   }) });
   assert.deepEqual(await auth.getUser('access'), { ok: false, code: 'network-error', retryable: true });
 });
+
+test('registration posts only email and password and discards returned credentials', async () => {
+  const auth = createCloudAuthTransport({ ...config, fetch: async (url, init) => {
+    assert.equal(url, config.url + '/auth/v1/signup');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.cache, 'no-store');
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.headers.Authorization, undefined);
+    assert.deepEqual(JSON.parse(init.body), { email: 'a@example.invalid', password: 'synthetic' });
+    return json({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh' });
+  } });
+  assert.deepEqual(await auth.register('a@example.invalid', 'synthetic'), { ok: true });
+});
+test('registration rejects empty input without network', async () => {
+  const auth = createCloudAuthTransport({ ...config, fetch: async () => assert.fail('unexpected request') });
+  assert.equal((await auth.register('', 'synthetic')).code, 'invalid-input');
+  assert.equal((await auth.register('a@example.invalid', '')).code, 'invalid-input');
+});
+test('registration errors do not expose response details', async () => {
+  const auth = createCloudAuthTransport({ ...config, fetch: async () => json({ message: 'private' }, 429) });
+  assert.deepEqual(await auth.register('a@example.invalid', 'synthetic'), { ok: false, code: 'rate-limited', retryable: true });
+});
