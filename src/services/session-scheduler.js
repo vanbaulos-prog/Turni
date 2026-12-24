@@ -8,6 +8,7 @@ export function createSessionScheduler({
   let deadline = null;
   let generation = 0;
   let running = false;
+  let recovering = false;
   function cancelTimer() {
     if (timer !== null) clearTimer(timer);
     timer = null;
@@ -16,10 +17,12 @@ export function createSessionScheduler({
     generation++;
     cancelTimer();
     deadline = null;
+    recovering = false;
   }
   function schedule(delay) {
     cancelTimer();
-    timer = setTimer(() => { timer = null; void check(); }, Math.max(0, Math.min(delay, 2147483647)));
+    const epoch = generation;
+    timer = setTimer(() => { if (epoch !== generation) return; timer = null; void check(); }, Math.max(0, Math.min(delay, 2147483647)));
   }
   function start() {
     stop();
@@ -37,14 +40,14 @@ export function createSessionScheduler({
     try {
       const remaining = deadline - now();
       const context = getContext();
-      if (remaining <= 0 || !context) {
+      if (remaining <= 0 || (!context && !recovering)) {
         const result = await expire();
         if (epoch !== generation) return;
         if (result?.code === 'operation-pending') schedule(retryMs);
         else stop();
         return;
       }
-      if (remaining > leadMs) {
+      if (!recovering && remaining > leadMs) {
         schedule(remaining - leadMs);
         return;
       }
@@ -52,7 +55,10 @@ export function createSessionScheduler({
       if (epoch !== generation) return;
       if (result?.ok && getContext()) start();
       else if (result?.code === 'operation-pending') schedule(Math.min(retryMs, Math.max(0, deadline - now())));
-      else {
+      else if (result?.retryable === true && now() < deadline) {
+        recovering = true;
+        schedule(Math.min(retryMs, deadline - now()));
+      } else {
         // A failed refresh may already have cleared the verified context.
         const expired = await expire();
         if (epoch !== generation) return;
