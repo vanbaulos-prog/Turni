@@ -225,7 +225,19 @@ function initializeNavigation() {
   }
 }
 
+function syncCalendarPermissions() {
+  const writable = capturePersistenceContext()?.canWrite === true;
+  state.canWrite = writable;
+  for (const id of ['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings']) {
+    const control = document.getElementById(id);
+    if (control) control.hidden = !writable;
+  }
+  const backup = document.getElementById('backupTitle')?.parentElement;
+  if (backup) backup.hidden = !writable;
+}
+
 function showCalendar() {
+  syncCalendarPermissions();
   showPanel('calendarPanel');
   renderCalendarView(state);
 }
@@ -547,7 +559,11 @@ function renderCalendarManagement(calendars) {
     row.append(name, action, actions);
     return row;
   });
-  list.replaceChildren(...rows);
+  if (!rows.length && capturePersistenceContext()?.backend === 'supabase') {
+    const empty = document.createElement('p');
+    empty.textContent = 'Nessun calendario disponibile per questo account.';
+    list.replaceChildren(empty);
+  } else list.replaceChildren(...rows);
 }
 
 function confirmDiscardChanges({ title, primaryText }) {
@@ -1258,6 +1274,7 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
     });
   }
 
+  syncCalendarPermissions();
   contextTransition = createContextTransition({
     boundary: applicationPersistence,
     coordinator,
