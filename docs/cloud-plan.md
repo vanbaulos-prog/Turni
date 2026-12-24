@@ -448,3 +448,7 @@ Controller `src/components/account.js`, separato dalla persistenza e collegato a
 ### Account v61 — provider differiti
 
 Google e Apple soltanto: pulsanti disabilitati, nessun OAuth attivo, nessuna configurazione Microsoft. Registrazione email/password tramite endpoint signup, senza installare eventuali token restituiti e senza cambiare contesto calendario. Conferma email e impostazioni Supabase da verificare sul progetto remoto. Recupero password non attivo: richiede callback sicuro e flusso di aggiornamento password; non inviare link non gestibili. OAuth e recupero non bloccano lo sviluppo delle scritture cloud. v60: 871/871 test superati dall'utente. v61: verifiche pendenti.
+
+### Verifica Account v61
+
+Regressione riferita dall'utente: 871/871, zero fallimenti. Aggiunti cinque casi mirati alla registrazione (trasporto, input, errori sanitizzati, doppio invio, validazione form). Esecuzione pendente. Prima di abilitare il recupero occorre definire callback PKCE o token hash monouso, URL consentiti, gestione sessione di recupero isolata e aggiornamento password; non usare token in cache o log. Google e Apple differiti. Collaudo reale: verificare conferma email, login, logout, tema, tastiera, focus, reduced motion e PWA installata. Non dichiarare completato il recupero o il collaudo senza esito.
