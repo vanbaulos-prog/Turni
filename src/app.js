@@ -50,20 +50,34 @@ function initializeAccountInterface() {
   const local = document.getElementById('accountLocal');
   const close = document.getElementById('accountClose');
   const submit = document.getElementById('accountSubmit');
+  const toggle = document.getElementById('accountPasswordToggle');
+  function resetPassword() {
+    password.value = '';
+    password.type = 'password';
+    toggle.textContent = 'Mostra';
+    toggle.setAttribute('aria-pressed', 'false');
+  }
+  toggle.addEventListener('click', () => {
+    const visible = password.type === 'password';
+    password.type = visible ? 'text' : 'password';
+    toggle.textContent = visible ? 'Nascondi' : 'Mostra';
+    toggle.setAttribute('aria-pressed', String(visible));
+  });
   let busy = false;
   function show(message = '') {
     app.hidden = true;
     panel.hidden = false;
     const signedIn = !!applicationCloud.getContext();
     form.hidden = signedIn;
+    document.getElementById('accountDescription').textContent = signedIn ? 'Sessione cloud attiva. I calendari sono attualmente in sola lettura.' : 'Accedi ai tuoi calendari cloud e condivisi.';
     local.textContent = signedIn ? 'Esci e torna in locale' : 'Continua in locale';
     close.hidden = calendarInterfaceSuspended;
     status.textContent = message;
     document.getElementById('accountTitle').focus();
   }
   function hide() {
-    if (calendarInterfaceSuspended) return;
-    password.value = '';
+    if (calendarInterfaceSuspended || busy) return;
+    resetPassword();
     panel.hidden = true;
     app.hidden = false;
     opener.focus();
@@ -72,18 +86,18 @@ function initializeAccountInterface() {
     if (busy) return;
     busy = true;
     panel.setAttribute('aria-busy', 'true');
-    [email,password,submit,local,close].forEach(control => { control.disabled = true; });
+    [email,password,submit,local,close,toggle].forEach(control => { control.disabled = true; });
     status.textContent = 'Operazione in corso…';
     try {
       const result = await action();
-      if (result.ok) hide();
+      if (result.ok) { busy = false; hide(); }
       else show(result.code === 'operation-pending' ? 'Operazione in corso. Riprova.' : 'Accesso non disponibile. Riprova o continua in locale.');
     } catch { show('Operazione non riuscita. Riprova.'); }
     finally {
-      password.value = '';
+      resetPassword();
       busy = false;
       panel.setAttribute('aria-busy', 'false');
-      [email,password,submit,local,close].forEach(control => { control.disabled = false; });
+      [email,password,submit,local,close,toggle].forEach(control => { control.disabled = false; });
     }
   }
   opener.addEventListener('click', () => {
