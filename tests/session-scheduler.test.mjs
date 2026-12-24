@@ -52,3 +52,47 @@ test('no verified session means no timer', () => {
   assert.equal(s.scheduler.start(), false);
   assert.equal(s.delay, undefined);
 });
+
+test('transient refresh failure retries without a verified context until recovery', async () => {
+  let time = 0, context = { expiresAt: 120000 }, attempts = 0, delay;
+  const scheduler = createSessionScheduler({
+    getContext: () => context, now: () => time,
+    setTimer: (_, ms) => { delay = ms; return 1; }, clearTimer: () => {},
+    refresh: async () => {
+      attempts++;
+      if (attempts === 1) { context = null; return { ok: false, retryable: true }; }
+      context = { expiresAt: time + 120000 }; return { ok: true };
+    },
+    expire: async () => assert.fail('must not expire before deadline')
+  });
+  scheduler.start(); time = 60000; await scheduler.check();
+  assert.equal(delay, 1000);
+  time += 1000; await scheduler.check();
+  assert.equal(attempts, 2);
+  assert.equal(delay, 60000);
+});
+test('recovery cannot extend the original session deadline', async () => {
+  let time = 0, context = { expiresAt: 120000 }, expired = 0;
+  const scheduler = createSessionScheduler({
+    getContext: () => context, now: () => time,
+    setTimer: () => 1, clearTimer: () => {},
+    refresh: async () => { context = null; return { ok: false, retryable: true }; },
+    expire: async () => { expired++; return { code: 'session-expired' }; }
+  });
+  scheduler.start(); time = 60000; await scheduler.check();
+  time = 120000; await scheduler.check();
+  assert.equal(expired, 1);
+});
+test('late refresh completion after stop cannot restart timer', async () => {
+  let time = 0, resolve, scheduled = 0;
+  const scheduler = createSessionScheduler({
+    getContext: () => ({ expiresAt: 120000 }), now: () => time,
+    setTimer: () => ++scheduled, clearTimer: () => {},
+    refresh: () => new Promise(done => { resolve = done; }),
+    expire: async () => assert.fail('unexpected expiry')
+  });
+  scheduler.start(); time = 60000;
+  const pending = scheduler.check();
+  scheduler.stop(); resolve({ ok: true }); await pending;
+  assert.equal(scheduled, 1);
+});
