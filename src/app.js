@@ -1,3 +1,4 @@
+import { applyCalendarPermissions } from './services/calendar-permissions.js';
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
 import { applicationPersistence, persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
 import {
@@ -226,14 +227,7 @@ function initializeNavigation() {
 }
 
 function syncCalendarPermissions() {
-  const writable = capturePersistenceContext()?.canWrite === true;
-  state.canWrite = writable;
-  for (const id of ['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings']) {
-    const control = document.getElementById(id);
-    if (control) control.hidden = !writable;
-  }
-  const backup = document.getElementById('backupCard');
-  if (backup) backup.hidden = !writable;
+  applyCalendarPermissions(state, capturePersistenceContext(), document);
 }
 
 function showCalendar() {
