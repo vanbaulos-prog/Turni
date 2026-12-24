@@ -10,6 +10,8 @@ import {
   reloadActiveCalendarState,
   switchActiveCalendar
 } from './services/active-calendar.js';
+import { applicationCloud } from './services/application-cloud.js';
+import { createAuthenticationLifecycle } from './services/authentication-lifecycle.js';
 import { createContextTransition } from './services/context-transition.js';
 import { loadContextData } from './services/context-data.js';
 import { clearContextData, publishContextData } from './services/context-publication.js';
@@ -31,10 +33,27 @@ const THEME_KEY = 'gloriaCalendarTheme';
 let calendarInterfaceBlocked = false;
 let calendarInterfaceSuspended = false;
 let contextTransition;
+let authenticationLifecycle;
 
-// Cloud activation remains disabled until authentication and read-only UI are wired.
+function authenticationAvailable() {
+  return authenticationLifecycle && !calendarInterfaceBlocked && !document.querySelectorAll('dialog[open]').length;
+}
+
+export async function authenticateCloud(email, password) {
+  return authenticationAvailable() ? authenticationLifecycle.signIn(email, password) : { ok: false, code: 'operation-pending' };
+}
+export async function refreshCloudSession() {
+  return authenticationAvailable() ? authenticationLifecycle.refresh() : { ok: false, code: 'operation-pending' };
+}
+export async function logoutCloud() {
+  return authenticationAvailable() ? authenticationLifecycle.signOut() : { ok: false, code: 'operation-pending' };
+}
+export async function expireCloudSession() {
+  return authenticationAvailable() ? authenticationLifecycle.expire() : { ok: false, code: 'operation-pending' };
+}
+
 export async function reloadLocalContext() {
-  if (!contextTransition || calendarInterfaceBlocked || document.querySelector('dialog[open]')) {
+  if (!contextTransition || authenticationLifecycle?.busy || calendarInterfaceBlocked || document.querySelectorAll('dialog[open]').length) {
     return { ok: false, code: 'operation-pending' };
   }
   return contextTransition.change('local');
@@ -1269,9 +1288,7 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   }
 
   syncCalendarPermissions();
-  contextTransition = createContextTransition({
-    boundary: applicationPersistence,
-    coordinator,
+  const contextHooks = {
     suspend() {
       if (!suspendCalendarInterface()) throw new Error('Interfaccia non disponibile.');
       closeDayDetail();
@@ -1307,6 +1324,13 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
     resume() {
       if (!resumeCalendarInterface()) throw new Error('Interfaccia non riattivata.');
     }
+  };
+  contextTransition = createContextTransition({
+    boundary: applicationPersistence, coordinator, ...contextHooks
+  });
+  authenticationLifecycle = createAuthenticationLifecycle({
+    cloud: applicationCloud, boundary: applicationPersistence, coordinator,
+    transition: contextTransition, suspend: contextHooks.suspend, clear: contextHooks.clear
   });
 
   renderCalendarView(state);
