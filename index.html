@@ -53,6 +53,18 @@
     </div>
   </dialog>
 
+  <section id="accountPanel" class="account-panel card" aria-labelledby="accountTitle" hidden>
+    <h1 id="accountTitle" tabindex="-1">Account Turni</h1>
+    <p id="accountDescription">Accedi ai tuoi calendari cloud e condivisi.</p>
+    <form id="accountForm">
+      <div class="field"><label for="accountEmail">Email</label><input id="accountEmail" type="email" autocomplete="username" required></div>
+      <div class="field"><label for="accountPassword">Password</label><input id="accountPassword" type="password" autocomplete="current-password" required></div>
+      <button class="primary-btn" type="submit" id="accountSubmit">Accedi</button>
+    </form>
+    <p id="accountStatus" role="status" aria-live="polite"></p>
+    <button class="outline-btn" type="button" id="accountLocal">Continua in locale</button>
+    <button class="secondary-btn" type="button" id="accountClose">Indietro</button>
+  </section>
   <main class="app">
     <nav id="mainNavigation" class="main-navigation" aria-label="Navigazione principale">
       <button id="toggleNavigation" class="outline-btn" type="button" aria-controls="mainNavigation" aria-expanded="false" aria-label="Espandi navigazione" disabled>
@@ -72,6 +84,7 @@
     <header class="app-header">
       <h1><img class="app-brand-icon" src="./icons/logoIcon.png" width="32" height="32" alt="">Turni</h1>
       <p id="activeCalendarName" tabindex="-1"></p>
+      <button class="outline-btn" id="openAccount" type="button" aria-controls="accountPanel">Account</button>
     </header>
 
     <p class="operation-status" id="stateOperationStatus" role="status" aria-live="polite" hidden>Operazione in corso. Le modifiche sono temporaneamente disattivate.</p>
