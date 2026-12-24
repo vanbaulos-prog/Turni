@@ -52,7 +52,8 @@ export async function refreshCloudSession() {
   return authenticationAvailable() ? authenticationLifecycle.refresh() : { ok: false, code: 'operation-pending' };
 }
 export async function logoutCloud() {
-  if (!authenticationAvailable() || authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy) return { ok: false, code: 'operation-pending' };
+  if (!authenticationAvailable()) return { ok: false, code: 'operation-pending' };
+  if (!authenticationLifecycle.refreshing && (authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy)) return { ok: false, code: 'operation-pending' };
   sessionScheduler.stop();
   return authenticationLifecycle.signOut();
 }
