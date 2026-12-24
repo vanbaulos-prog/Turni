@@ -444,3 +444,7 @@ Prossimo intervento: UI di autenticazione mobile-first conforme a docs/design-sy
 ### Interfaccia Account — checkpoint v60
 
 Controller `src/components/account.js`, separato dalla persistenza e collegato al lifecycle esistente. Superficie esterna alla regione calendario inert, accesso email/password, ritorno locale, sessione attiva, password azzerata e nascosta dopo ogni tentativo, focus e stato accessibile. Nessun provider OAuth ancora attivo. Cache v60, 50 risorse statiche; nessuna credenziale aggiunta al precache. Regressione v59: 865/865 riferiti dall'utente. Test dedicati v60 predisposti, esecuzione e collaudo reale pendenti. Ruoli cloud ancora in sola lettura. Registrazione, recupero password e OAuth restano successivi.
+
+### Account v61 — provider differiti
+
+Google e Apple soltanto: pulsanti disabilitati, nessun OAuth attivo, nessuna configurazione Microsoft. Registrazione email/password tramite endpoint signup, senza installare eventuali token restituiti e senza cambiare contesto calendario. Conferma email e impostazioni Supabase da verificare sul progetto remoto. Recupero password non attivo: richiede callback sicuro e flusso di aggiornamento password; non inviare link non gestibili. OAuth e recupero non bloccano lo sviluppo delle scritture cloud. v60: 871/871 test superati dall'utente. v61: verifiche pendenti.
