@@ -4140,3 +4140,47 @@ test('una nuova istanza ripristina la preferenza salvata dal cambio', { timeout:
     assert.deepEqual(await loadCalendarState('calendar-b'), before.preferred);
   });
 });
+
+
+// Read-only rendering uses the real calendar component, independently of login.
+test('Permessi: dettaglio vuoto nasconde inserimento e lo ripristina in locale', async t => {
+  const element = installBrowser(t, new FakeIndexedDB());
+  const { updateDayDetail } = await import('../src/components/calendar.js');
+  const state = { ...createInitialState(), selectedKey: '2026-12-24', shifts: {}, canWrite: false };
+  updateDayDetail(state);
+  assert.match(element('dayDetail').innerHTML, /Nessun turno/);
+  assert.equal(detailAdd(element), undefined);
+  state.canWrite = true;
+  updateDayDetail(state);
+  assert.ok(detailAdd(element));
+});
+
+test('Permessi: dettaglio con turno conserva informazioni e nasconde modifica', async t => {
+  const element = installBrowser(t, new FakeIndexedDB());
+  const { updateDayDetail } = await import('../src/components/calendar.js');
+  const shiftTypes = createDefaultShiftTypes();
+  const state = { ...createInitialState(), selectedKey: '2026-12-24', shiftTypes,
+    shifts: { '2026-12-24': [{ id: 'permission-test', kind: 'all-day', typeId: shiftTypes[0].id }] }, canWrite: false };
+  updateDayDetail(state);
+  assert.match(element('dayDetail').innerHTML, /Intera giornata/);
+  assert.equal(detailEdit(element), undefined);
+  assert.equal(detailAdd(element), undefined);
+  state.canWrite = true;
+  updateDayDetail(state);
+  assert.ok(detailEdit(element));
+  assert.ok(detailAdd(element));
+});
+
+test('Permessi: elenco vuoto non propone inserimento in sola lettura', async t => {
+  const element = installBrowser(t, new FakeIndexedDB());
+  const { renderWeek } = await import('../src/components/calendar.js');
+  const state = { ...createInitialState(), selectedKey: '2026-12-24', canWrite: false };
+  const container = element('calendar');
+  renderWeek(state, container, () => {}, [], true);
+  assert.equal(container.children.length, 1);
+  assert.match(container.children[0].textContent, /Nessun turno/);
+  state.canWrite = true;
+  renderWeek(state, container, () => {}, [], true);
+  assert.equal(container.children.length, 2);
+  assert.equal(container.children[1].dataset.emptyAdd, '');
+});
