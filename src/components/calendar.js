@@ -355,7 +355,7 @@ export function updateDayDetail(state) {
       <h2 id="dayDetailTitle"><time datetime="${escapeHtml(date)}">${formatDate(date)}</time></h2>
       <button type="button" class="outline-btn day-detail-close" data-close-day-detail aria-label="Chiudi dettaglio">×</button>
     </div>`;
-  const add = `<button type="button" class="primary-btn day-detail-add" data-day-action="add" data-date="${escapeHtml(date)}">Aggiungi turno</button>`;
+  const add = state.canWrite === false ? '' : `<button type="button" class="primary-btn day-detail-add" data-day-action="add" data-date="${escapeHtml(date)}">Aggiungi turno</button>`;
 
   if (entries.length === 0) {
     detail.innerHTML = `
@@ -363,7 +363,7 @@ export function updateDayDetail(state) {
       <div class="day-detail-content">
         <p class="day-detail-description">Nessun turno inserito per questa giornata.</p>
       </div>
-      <div class="day-detail-actions">${add}</div>
+      ${add ? `<div class="day-detail-actions">${add}</div>` : ''}
     `;
     return;
   }
@@ -388,7 +388,7 @@ export function updateDayDetail(state) {
         timeLabel += `, termina il ${formatDate(interval.endDate)}`;
       }
     }
-    const edit = id && interval.valid && isUsableTypeRecord(type)
+    const edit = state.canWrite === false ? '' : id && interval.valid && isUsableTypeRecord(type)
       ? `<button type="button" class="outline-btn" data-day-action="edit" data-date="${escapeHtml(date)}"${id} aria-label="${escapeHtml(`Modifica ${code}, ${timeLabel}`)}">Modifica</button>`
       : '<span class="day-detail-description">Modifica non disponibile</span>';
 
@@ -411,7 +411,7 @@ export function updateDayDetail(state) {
       <p class="day-detail-description">${entries.length === 1 ? '1 turno' : `${entries.length} turni`}</p>
       <ul class="day-detail-list" role="list">${details}</ul>
     </div>
-    <div class="day-detail-actions">${add}</div>
+    ${add ? `<div class="day-detail-actions">${add}</div>` : ''}
   `;
 }
 
@@ -471,7 +471,10 @@ export function renderWeek(state, container, selectDay, dates = weekDates(state.
     add.dataset.emptyAdd = '';
     add.dataset.calendarDate = state.selectedKey;
     add.textContent = 'Aggiungi turno';
-    container.append(message, add);
+    if (state.canWrite === false) {
+      message.textContent = 'Nessun turno nel periodo selezionato.';
+      container.append(message);
+    } else container.append(message, add);
     return '';
   }
   const first = parseKey(dates[0]);
