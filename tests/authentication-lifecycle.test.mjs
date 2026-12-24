@@ -62,3 +62,30 @@ test('concurrent authentication is rejected until the first settles', async () =
   assert.equal((await first).ok, true);
   assert.equal(lifecycle.busy, false);
 });
+
+test('logout during refresh rejects late authentication and returns to local', async () => {
+  const { lifecycle, cloud, calls } = setup();
+  let resolve;
+  cloud.refresh = () => new Promise(done => { resolve = done; });
+  const renewal = lifecycle.refresh();
+  const logout = lifecycle.signOut();
+  resolve({ ok: true });
+  assert.equal((await renewal).code, 'stale-request');
+  assert.equal((await logout).ok, true);
+  assert.equal(calls.includes('publish:supabase'), false);
+  assert.equal(calls.at(-1), 'publish:local');
+});
+test('expiry clears presentation while cloud read is pending', async () => {
+  const { lifecycle, boundary, calls } = setup();
+  boundary.busy = true;
+  boundary.applicationContext.getContext = () => null;
+  assert.equal((await lifecycle.expire()).code, 'session-expired');
+  assert.deepEqual(calls, ['expire','invalidate','suspend','clear']);
+});
+test('expiry cannot interrupt pending local operation', async () => {
+  const { lifecycle, boundary, calls } = setup();
+  boundary.busy = true;
+  boundary.applicationContext.getContext = () => ({ backend: 'local' });
+  assert.equal((await lifecycle.expire()).code, 'operation-pending');
+  assert.deepEqual(calls, []);
+});
