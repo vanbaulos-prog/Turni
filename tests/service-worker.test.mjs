@@ -187,7 +187,7 @@ test('il precache include tutte le risorse locali dichiarate e gli import transi
   const requests = worker.installRequests;
   const urls = new Set(requests.map(request => request.url));
   const expected = appResourceUrls();
-  assert.equal(cacheName, 'turni-gloria-v55');
+  assert.equal(cacheName, 'turni-gloria-v56');
   assert.equal(requests.length, 49);
   assert.equal(urls.size, requests.length, 'Ogni risorsa deve comparire una sola volta');
   assert.ok(expected.has(preferencesUrl.href), 'Il grafo degli import deve scoprire il modulo delle preferenze');
