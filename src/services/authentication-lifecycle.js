@@ -67,10 +67,20 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
         return local.ok ? { ...local, remoteLogoutOk: result?.ok === true } : local;
       });
     },
-    expire: () => run(async () => {
-      cloud.invalidate();
-      return failure('session-expired');
-    }),
+    expire() {
+      // A cloud read may be pending, but never interrupt a local write.
+      if (!pending && boundary.applicationContext.getContext?.()?.backend !== 'local' && (boundary.busy || coordinator.busy)) {
+        cloud.invalidate();
+        boundary.applicationContext.invalidate();
+        suspend();
+        clear();
+        return Promise.resolve(failure('session-expired'));
+      }
+      return run(async () => {
+        cloud.invalidate();
+        return failure('session-expired');
+      });
+    },
     get refreshing() { return refreshing; },
     get busy() { return pending; }
   });
