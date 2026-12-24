@@ -10,6 +10,7 @@ function fixture(overrides = {}) {
       attributes: {}, handlers: {}, disabled: false,
       setAttribute(k,v) { this.attributes[k] = v; },
       addEventListener(k,v) { this.handlers[k] = v; },
+      reportValidity() { return this.valid !== false; },
       focus() { this.focused = true; },
       fire(k) { this.handlers[k]({ preventDefault() {} }); }
     });
@@ -80,4 +81,30 @@ test('expired session cannot dismiss recovery into suspended calendar', () => {
   element('accountClose').fire('click');
   assert.equal(element('accountPanel').hidden, false);
   assert.equal(element('accountClose').hidden, true);
+});
+
+test('registration remains on account and clears password', async () => {
+  let calls = 0;
+  const { element } = fixture({ register: async (email, password) => {
+    calls++;
+    assert.equal(email, 'a@example.invalid');
+    assert.equal(password, 'synthetic');
+    return { ok: true };
+  } });
+  element('openAccount').fire('click');
+  element('accountEmail').value = 'a@example.invalid';
+  element('accountPassword').value = 'synthetic';
+  element('accountRegister').fire('click');
+  element('accountRegister').fire('click');
+  await settle();
+  assert.equal(calls, 1);
+  assert.equal(element('accountPanel').hidden, false);
+  assert.equal(element('accountPassword').value, '');
+  assert.match(element('accountStatus').textContent, /Richiesta ricevuta/);
+});
+test('invalid registration form does not submit', () => {
+  const { element } = fixture({ register: () => assert.fail('unexpected registration') });
+  element('openAccount').fire('click');
+  element('accountForm').valid = false;
+  element('accountRegister').fire('click');
 });
