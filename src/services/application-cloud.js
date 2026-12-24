@@ -22,3 +22,9 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
 }
 
 export const applicationCloud = createApplicationCloud();
+
+// Public frontend configuration for the development project. RLS enforces access.
+applicationCloud.configure({
+  url: 'https://duksuhxqrdbzqojnbjku.supabase.co',
+  publishableKey: 'sb_publishable_g2m2qBHhyjAe9Vvqn-Japg_nx4juBuB'
+});
