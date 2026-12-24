@@ -232,3 +232,7 @@ Il provider Auth REST è ora collegato al router applicativo in sola lettura, co
 Regressione JavaScript riferita dall'utente: 865/865 superati, zero fallimenti, 52626.123 ms. Tre nuovi test di integrazione (tests/cloud-lifecycle-integration.test.mjs, commit 0775ad5) usano i servizi effettivi con rete, orologio, persistenza locale e presentazione simulati. PWA v57. Nessuna nuova migrazione o modifica alle impostazioni Auth/RLS. I 320 controlli remoti e la pulizia delle quattro fixture del 23/12 restano l'ultima evidenza Supabase reale; non sono stati ripetuti in questa fase.
 
 Restano UI di autenticazione, collaudo browser/Android/PWA, scadenza naturale, rete intermittente, prestazioni e verifica delle condizioni concorrenti non ancora esercitate. Owner, editor e viewer restano tutti in sola lettura fino all'introduzione delle RPC di scrittura autorizzate.
+
+### Verifica Account v61
+
+Regressione riferita dall'utente: 871/871, zero fallimenti. Aggiunti cinque casi mirati alla registrazione (trasporto, input, errori sanitizzati, doppio invio, validazione form). Esecuzione pendente. Prima di abilitare il recupero occorre definire callback PKCE o token hash monouso, URL consentiti, gestione sessione di recupero isolata e aggiornamento password; non usare token in cache o log. Google e Apple differiti. Collaudo reale: verificare conferma email, login, logout, tema, tastiera, focus, reduced motion e PWA installata. Non dichiarare completato il recupero o il collaudo senza esito.
