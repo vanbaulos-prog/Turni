@@ -4,6 +4,7 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
   let pending = false;
   let refreshing = false;
   let cancellation = false;
+  let refreshTask = null;
   const failure = code => ({ ok: false, code });
   async function run(operation) {
     if (pending || boundary.busy || coordinator.busy || transition.busy) return failure('operation-pending');
@@ -31,11 +32,17 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
   }
   return Object.freeze({
     signIn: (email, password) => run(() => authenticate(() => cloud.signIn(email, password))),
-    refresh: () => run(async () => {
-      refreshing = true;
-      try { return await authenticate(() => cloud.refresh()); }
-      finally { refreshing = false; }
-    }),
+    refresh() {
+      if (refreshTask) return refreshTask;
+      const task = run(async () => {
+        refreshing = true;
+        try { return await authenticate(() => cloud.refresh()); }
+        finally { refreshing = false; }
+      });
+      refreshTask = task;
+      task.finally(() => { if (refreshTask === task) refreshTask = null; });
+      return task;
+    },
     cancelRefresh() {
       if (!refreshing) return false;
       cancellation = true;
@@ -43,15 +50,28 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
       boundary.applicationContext.invalidate();
       return true;
     },
-    signOut: () => run(async () => {
-      const result = await cloud.signOut();
-      const local = await transition.change('local');
-      return local.ok ? { ...local, remoteLogoutOk: result?.ok === true } : local;
-    }),
+    async signOut() {
+      if (refreshing) {
+        cancellation = true;
+        boundary.applicationContext.invalidate();
+        const revoked = await cloud.signOut();
+        await refreshTask;
+        return run(async () => {
+          const local = await transition.change('local');
+          return local.ok ? { ...local, remoteLogoutOk: revoked?.ok === true } : local;
+        });
+      }
+      return run(async () => {
+        const result = await cloud.signOut();
+        const local = await transition.change('local');
+        return local.ok ? { ...local, remoteLogoutOk: result?.ok === true } : local;
+      });
+    },
     expire: () => run(async () => {
       cloud.invalidate();
       return failure('session-expired');
     }),
+    get refreshing() { return refreshing; },
     get busy() { return pending; }
   });
 }
