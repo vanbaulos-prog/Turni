@@ -829,3 +829,7 @@ La verifica visiva è a cura dell'utente: controllare pin/parametri, timeline, d
 - **Chiuso:** porting 9.9.5a con retarget Web documentato, approvazione visiva dell'utente e validazione tecnica positiva. Restano da approvare scelta globale Expressive/Standard, successive migrazioni W-D/W-M e profili mancanti. L'adozione normativa è vincolante, ma non autorizza modifiche applicative fuori dagli incarichi approvati.
 
 Ogni futuro intervento deve annotare profilo scelto, pin, parametri importati, adattamenti e risultato manuale. Un aggiornamento della fonte richiede una revisione delle differenze, non l'aggiornamento automatico di numeri isolati.
+
+### Account — Fade Through F-FT (v60)
+
+Cambio fra destinazione Account e calendario tramite `createFadeThroughTransition`, profilo F-FT §5.2 già fissato (Flutter animations 2.0.11): 300 ms, uscita 90 ms, ingresso 210 ms, scala 0.92→1, curve Legacy Accelerate/Decelerate. Nessun nuovo parametro temporale. Viewport comune, annullamento delle animazioni interne prima dell'ingresso, password ed email svuotate prima della copia uscente Account. Aggiornamenti interni di stato non animati. Fallback statico e reduced motion delegati al servizio esistente. Verifica visiva, geometria desktop/mobile, focus, tastiera e interruzioni ancora da collaudare; nessuna approvazione visiva implicita.
