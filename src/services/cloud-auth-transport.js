@@ -59,6 +59,11 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
   const nonempty = value => typeof value === 'string' && value.trim().length > 0;
   const validToken = value => nonempty(value) && !/^(sb_secret_|sbp_|sb_publishable_)/.test(value);
   return Object.freeze({
+    async register(email, password, signal) {
+      if (!nonempty(email) || !nonempty(password)) return failure('invalid-input');
+      const result = await request('signup', { body: { email, password }, signal });
+      return result.ok ? { ok: true } : result;
+    },
     signIn(email, password, signal) {
       if (!nonempty(email) || !nonempty(password)) return Promise.resolve(failure('invalid-input'));
       return request('token?grant_type=password', { body: { email, password }, signal });
