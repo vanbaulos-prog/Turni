@@ -21,7 +21,7 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
   }
   async function authenticate(action) {
     const result = await action();
-    if (!result?.ok) return failure(result?.code ?? 'authentication-failed');
+    if (!result?.ok) return { ...failure(result?.code ?? 'authentication-failed'), retryable: result?.retryable === true };
     if (!cloud.getContext()) return failure('session-required');
     return transition.change('supabase');
   }
