@@ -10,7 +10,7 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
     throw new TypeError('Invalid cloud Auth configuration.');
   }
 
-  async function request(path, { body, token, signal, empty = false } = {}) {
+  async function request(path, { body, token, signal, empty = false, method } = {}) {
     const controller = new AbortController();
     let settleAbort;
     const aborted = new Promise(resolve => { settleAbort = resolve; });
@@ -24,7 +24,7 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
     const perform = async () => {
       try {
       const response = await fetchRequest(endpoint.origin + '/auth/v1/' + path, {
-        method: body === undefined && !empty ? 'GET' : 'POST',
+        method: method ?? (body === undefined && !empty ? 'GET' : 'POST'),
         headers: {
           apikey: publishableKey,
           ...(token ? { Authorization: 'Bearer ' + token } : {}),
@@ -59,6 +59,25 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
   const nonempty = value => typeof value === 'string' && value.trim().length > 0;
   const validToken = value => nonempty(value) && !/^(sb_secret_|sbp_|sb_publishable_)/.test(value);
   return Object.freeze({
+    async requestPasswordRecovery(email, challenge, redirectTo, signal) {
+      if (!nonempty(email) || typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return failure('invalid-input');
+      let redirect;
+      try { redirect = new URL(redirectTo); } catch { return failure('invalid-input'); }
+      if (redirect.protocol !== 'https:' || redirect.username || redirect.password || redirect.hash || redirect.search) return failure('invalid-input');
+      const result = await request('recover?redirect_to=' + encodeURIComponent(redirect.href), {
+        body: { email, code_challenge: challenge, code_challenge_method: 's256' }, signal, empty: true
+      });
+      return result.ok ? { ok: true } : result;
+    },
+    exchangeRecoveryCode(code, verifier, signal) {
+      if (!nonempty(code) || typeof verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return Promise.resolve(failure('invalid-input'));
+      return request('token?grant_type=pkce', { body: { auth_code: code, code_verifier: verifier }, signal });
+    },
+    async updateRecoveryPassword(accessToken, password, signal) {
+      if (!validToken(accessToken) || !nonempty(password)) return failure('invalid-input');
+      const result = await request('user', { method: 'PUT', token: accessToken, body: { password }, signal, empty: true });
+      return result.ok ? { ok: true } : result;
+    },
     async register(email, password, signal) {
       if (!nonempty(email) || !nonempty(password)) return failure('invalid-input');
       const result = await request('signup', { body: { email, password }, signal });
