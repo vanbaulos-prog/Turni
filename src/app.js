@@ -232,7 +232,7 @@ function syncCalendarPermissions() {
     const control = document.getElementById(id);
     if (control) control.hidden = !writable;
   }
-  const backup = document.getElementById('backupTitle')?.parentElement;
+  const backup = document.getElementById('backupCard');
   if (backup) backup.hidden = !writable;
 }
 
