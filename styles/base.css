@@ -420,3 +420,12 @@ input[type="color"] {
   box-shadow: var(--shadow);
 }
 .calendar-actions-help { inline-size: 10rem; margin: 0; padding: var(--space-1); color: var(--muted); font-size: .8125rem; }
+
+/* Account surface: existing theme, spacing and control tokens. */
+.account-panel { max-inline-size: 28rem; margin-inline: auto; padding: var(--space-6); }
+.account-panel form { display: grid; gap: var(--space-3); }
+.account-panel button { inline-size: 100%; margin-block-start: var(--space-2); }
+.account-panel input { inline-size: 100%; min-inline-size: 0; }
+.account-panel :disabled { background: var(--disabled-surface); color: var(--disabled-ink); cursor: not-allowed; }
+#accountStatus { overflow-wrap: anywhere; color: var(--muted); }
+#openAccount { margin-block-start: var(--space-2); }
