@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApplicationPersistence } from '../src/services/persistence.js';
+import { applyCalendarPermissions } from '../src/services/calendar-permissions.js';
+import { loadContextData } from '../src/services/context-data.js';
+import { publishContextData } from '../src/services/context-publication.js';
+
+function fixture(entries = []) {
+  const session = { userId: 'A', generation: 1 };
+  let writes = 0;
+  const provider = {
+    getContext: () => session,
+    isCurrent: result => result?.context === session,
+    listCalendars: async () => ({ ok: true, context: session, data: entries }),
+    loadCalendarState: async id => ({ ok: true, context: session, data: {
+      calendar: { id, name: 'Cloud', revision: 0 }, revision: 0, shifts: {}, shiftTypes: []
+    } })
+  };
+  const app = createApplicationPersistence({ cloudProvider: provider, local: {
+    saveCalendarState: async () => { writes++; return { ok: true }; }
+  } });
+  const controls = Object.fromEntries(['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings',
+    'backupCard', 'openCalendar', 'openSettings'].map(id => [id, { hidden: false }]));
+  const state = {};
+  const sync = () => applyCalendarPermissions(state, app.applicationContext.getContext(),
+    { getElementById: id => controls[id] });
+  return { app, controls, state, sync, writes: () => writes };
+}
+
+test('permission presentation follows local, cloud and explicit local recovery', () => {
+  const { app, controls, state, sync } = fixture();
+  for (const mode of ['local', 'supabase', 'local']) {
+    app.transition(mode);
+    sync();
+    assert.equal(state.canWrite, mode === 'local');
+    for (const id of ['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings', 'backupCard'])
+      assert.equal(controls[id].hidden, mode === 'supabase');
+    assert.equal(controls.openCalendar.hidden, false);
+    assert.equal(controls.openSettings.hidden, false);
+  }
+});
+
+test('missing context hides write controls', () => {
+  const { controls, state } = fixture();
+  applyCalendarPermissions(state, null, { getElementById: id => controls[id] });
+  assert.equal(state.canWrite, false);
+  assert.equal(controls.backupCard.hidden, true);
+  assert.equal(controls.createCalendarFromSettings.hidden, true);
+});
+
+test('empty cloud catalog publishes no previous local calendar', async () => {
+  const { app, state, sync } = fixture();
+  Object.assign(state, { activeCalendarId: 'local', shifts: { old: [] } });
+  const catalog = [{ id: 'local' }];
+  const context = app.transition('supabase');
+  const data = await loadContextData(context, app.persistence);
+  publishContextData({ state, catalog, data, context, isCurrent: app.applicationContext.isCurrent });
+  sync();
+  assert.deepEqual(catalog, []);
+  assert.equal(state.activeCalendarId, null);
+  assert.deepEqual(state.shifts, {});
+  assert.equal(state.canWrite, false);
+});
+
+for (const role of ['owner', 'editor', 'viewer']) {
+  test('cloud ' + role + ' can select and read but cannot invoke writes directly', async () => {
+    const { app, state, sync, writes } = fixture([{ id: 'cloud', name: 'Cloud', role }]);
+    const initial = app.transition('supabase');
+    const data = await loadContextData(initial, app.persistence);
+    const context = app.applicationContext.selectCalendar(initial, 'cloud', role);
+    const catalog = [];
+    publishContextData({ state, catalog, data, context, isCurrent: app.applicationContext.isCurrent });
+    sync();
+    assert.equal(state.activeCalendarId, 'cloud');
+    assert.equal(state.canWrite, false);
+    for (const method of ['createCalendar', 'renameCalendar', 'deleteCalendar', 'saveCalendarState'])
+      assert.equal((await app.persistence[method]()).error.code, 'read-only');
+    assert.equal(writes(), 0);
+  });
+}
