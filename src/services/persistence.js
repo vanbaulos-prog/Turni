@@ -1,3 +1,4 @@
+import { applicationCloud } from './application-cloud.js';
 import { localPersistence } from './local-persistence.js';
 import { createApplicationContext } from './application-context.js';
 import { createCloudPersistence } from './cloud-persistence.js';
@@ -52,7 +53,7 @@ export function createApplicationPersistence({ cloudProvider, local = localPersi
 }
 
 // One stable boundary for all existing consumers. No cloud session is configured.
-export const applicationPersistence = createApplicationPersistence();
+export const applicationPersistence = createApplicationPersistence({ cloudProvider: applicationCloud });
 export const persistence = applicationPersistence.persistence;
 
 // Read-only context access for publication guards in existing consumers.
