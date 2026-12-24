@@ -1,3 +1,4 @@
+import { createAccountInterface } from './components/account.js';
 import { applyCalendarPermissions } from './services/calendar-permissions.js';
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
 import { applicationPersistence, persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
@@ -39,81 +40,16 @@ let sessionScheduler;
 
 let accountUi;
 function initializeAccountInterface() {
-  const panel = document.getElementById('accountPanel');
-  const opener = document.getElementById('openAccount');
-  if (!panel || !opener) return;
-  const app = document.querySelector('.app');
-  const form = document.getElementById('accountForm');
-  const email = document.getElementById('accountEmail');
-  const password = document.getElementById('accountPassword');
-  const status = document.getElementById('accountStatus');
-  const local = document.getElementById('accountLocal');
-  const close = document.getElementById('accountClose');
-  const submit = document.getElementById('accountSubmit');
-  const toggle = document.getElementById('accountPasswordToggle');
-  function resetPassword() {
-    password.value = '';
-    password.type = 'password';
-    toggle.textContent = 'Mostra';
-    toggle.setAttribute('aria-pressed', 'false');
-  }
-  toggle.addEventListener('click', () => {
-    const visible = password.type === 'password';
-    password.type = visible ? 'text' : 'password';
-    toggle.textContent = visible ? 'Nascondi' : 'Mostra';
-    toggle.setAttribute('aria-pressed', String(visible));
+  const viewport = document.getElementById('accountMotionViewport');
+  accountUi = createAccountInterface({
+    document, getCloudContext: applicationCloud.getContext,
+    getPersistenceContext: capturePersistenceContext,
+    isSuspended: () => calendarInterfaceSuspended,
+    canOpen: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy && !authenticationLifecycle.busy && !applicationPersistence.busy && !contextTransition.busy && !document.querySelectorAll('dialog[open]').length,
+    signIn: authenticateCloud, signOut: logoutCloud,
+    motion: viewport ? createFadeThroughTransition(viewport) : null,
+    cancelCalendarMotion: () => { panelMotion?.cancel(); calendarViewMotion?.cancel(); }
   });
-  let busy = false;
-  function show(message = '') {
-    app.hidden = true;
-    panel.hidden = false;
-    const signedIn = !!applicationCloud.getContext();
-    form.hidden = signedIn;
-    document.getElementById('accountDescription').textContent = signedIn ? 'Sessione cloud attiva. I calendari sono attualmente in sola lettura.' : 'Accedi ai tuoi calendari cloud e condivisi.';
-    local.textContent = signedIn ? 'Esci e torna in locale' : 'Continua in locale';
-    close.hidden = calendarInterfaceSuspended;
-    status.textContent = message;
-    document.getElementById('accountTitle').focus();
-  }
-  function hide() {
-    if (calendarInterfaceSuspended || busy) return;
-    resetPassword();
-    panel.hidden = true;
-    app.hidden = false;
-    opener.focus();
-  }
-  async function run(action) {
-    if (busy) return;
-    busy = true;
-    panel.setAttribute('aria-busy', 'true');
-    [email,password,submit,local,close,toggle].forEach(control => { control.disabled = true; });
-    status.textContent = 'Operazione in corso…';
-    try {
-      const result = await action();
-      if (result.ok) { busy = false; hide(); }
-      else show(result.code === 'operation-pending' ? 'Operazione in corso. Riprova.' : 'Accesso non disponibile. Riprova o continua in locale.');
-    } catch { show('Operazione non riuscita. Riprova.'); }
-    finally {
-      resetPassword();
-      busy = false;
-      panel.setAttribute('aria-busy', 'false');
-      [email,password,submit,local,close,toggle].forEach(control => { control.disabled = false; });
-    }
-  }
-  opener.addEventListener('click', () => {
-    if (coordinator.busy || authenticationLifecycle.busy || applicationPersistence.busy || document.querySelectorAll('dialog[open]').length) return;
-    show();
-  });
-  close.addEventListener('click', hide);
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    void run(() => authenticateCloud(email.value.trim(), password.value));
-  });
-  local.addEventListener('click', () => {
-    if (capturePersistenceContext()?.backend === 'local' && !calendarInterfaceSuspended) hide();
-    else void run(logoutCloud);
-  });
-  accountUi = { show };
 }
 
 function authenticationAvailable() {
