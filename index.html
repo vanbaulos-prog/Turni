@@ -54,14 +54,15 @@
   </dialog>
 
   <section id="accountPanel" class="account-panel card" aria-labelledby="accountTitle" hidden>
+    <div class="account-brand"><img src="./icons/logoIcon.png" width="48" height="48" alt=""></div>
     <h1 id="accountTitle" tabindex="-1">Account Turni</h1>
     <p id="accountDescription">Accedi ai tuoi calendari cloud e condivisi.</p>
     <form id="accountForm">
       <div class="field"><label for="accountEmail">Email</label><input id="accountEmail" type="email" autocomplete="username" required></div>
-      <div class="field"><label for="accountPassword">Password</label><input id="accountPassword" type="password" autocomplete="current-password" required></div>
+      <div class="field"><label for="accountPassword">Password</label><div class="account-password-row"><input id="accountPassword" type="password" autocomplete="current-password" required><button id="accountPasswordToggle" class="outline-btn" type="button" aria-controls="accountPassword" aria-pressed="false">Mostra</button></div></div>
       <button class="primary-btn" type="submit" id="accountSubmit">Accedi</button>
     </form>
-    <p id="accountStatus" role="status" aria-live="polite"></p>
+    <p id="accountStatus" role="status" aria-live="polite" aria-atomic="true"></p>
     <button class="outline-btn" type="button" id="accountLocal">Continua in locale</button>
     <button class="secondary-btn" type="button" id="accountClose">Indietro</button>
   </section>
