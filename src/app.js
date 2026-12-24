@@ -65,7 +65,12 @@ let calendarViewMotion;
 let themeIndicator;
 let viewIndicator;
 
+function canMutateCalendar() {
+  return capturePersistenceContext()?.canWrite === true && !calendarInterfaceBlocked && !calendarInterfaceSuspended;
+}
+
 export async function openShiftFromCalendar(date, shiftId, control) {
+  if (!canMutateCalendar()) return false;
   return requestShiftEditor ? requestShiftEditor(date, shiftId, control) : false;
 }
 
@@ -107,7 +112,8 @@ const stateOperationCoordinator = {
 };
 
 function guardCalendarInterface(event) {
-  if (!calendarInterfaceBlocked && !calendarInterfaceSuspended) return;
+  const mutation = event.target.closest?.('[data-day-action], [data-empty-add], [data-calendar-action], [data-calendar-menu], #openConfig, #openShare, #createCalendarFromSettings, #downloadBackup, #restoreBackup, #restoreFile, #manualPanel, #editPanel, #configPanel');
+  if (!calendarInterfaceBlocked && !calendarInterfaceSuspended && (!mutation || canMutateCalendar())) return;
   event.preventDefault();
   event.stopImmediatePropagation();
 }
@@ -334,6 +340,7 @@ function registerPanelTransitions(panels) {
   }
 
   async function move(control, to, requiredFrom, origin) {
+    if (['manualPanel', 'editPanel', 'configPanel'].includes(to) && !canMutateCalendar()) return;
     const from = activePanelId();
     const currentOrigin = () => !origin || ((detail.contains(control)
       || (control.dataset.emptyAdd !== undefined && document.getElementById('calendar').contains(control)))
@@ -480,6 +487,10 @@ function renderCalendarManagement(calendars) {
       button.dataset.calendarId = calendar.id;
       button.setAttribute('aria-label', `Apri calendario ${calendar.name}`);
       action.append(button);
+    }
+    if (capturePersistenceContext()?.canWrite !== true) {
+      row.append(name, action);
+      return row;
     }
     const actions = document.createElement('div');
     actions.className = 'calendar-actions';
@@ -651,6 +662,7 @@ async function recoverDeletedCalendar({ operation = 'manual', isCurrent }, calen
 }
 
 async function deleteCalendarFromSettings(calendarId, calendars, controllers, list) {
+  if (!canMutateCalendar()) return;
   const isActive = state.activeCalendarId === calendarId;
   const operation = await stateOperationCoordinator.run(async () => {
     const catalog = await persistence.listCalendars();
@@ -770,6 +782,7 @@ function updateRenamedCalendar(calendar, calendars) {
 }
 
 async function renameCalendarFromSettings(calendarId, calendars, list) {
+  if (!canMutateCalendar()) return;
   const isActive = state.activeCalendarId === calendarId;
   const transaction = await stateOperationCoordinator.run(async () => {
     const catalogEntry = (await persistence.listCalendars()).find(calendar => calendar.id === calendarId);
@@ -845,6 +858,7 @@ async function createAndActivateCalendar(calendars, controllers) {
 }
 
 async function createNewCalendar(button, calendars, controllers) {
+  if (!canMutateCalendar()) return;
   if (calendarInterfaceBlocked || coordinator.busy) return;
 
   let focusTarget = button;
@@ -1133,10 +1147,10 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   const calendars = await loadCalendarCatalog() ?? [];
   const controllers = [manualController, editController, configController];
   initializeCalendarToolbarActions();
-  initializeShare(state, controllers, coordinator);
-  backupUi = initializeBackup({ get busy() { return coordinator.busy || calendarInterfaceBlocked; } });
+  initializeShare(state, controllers, { get busy() { return coordinator.busy || !canMutateCalendar(); } });
+  backupUi = initializeBackup({ get busy() { return coordinator.busy || !canMutateCalendar(); } });
   restoreUi = initializeRestoreBackup({
-    coordinator, dialog, blocked: () => calendarInterfaceBlocked,
+    coordinator, dialog, blocked: () => !canMutateCalendar(),
     refreshCatalog: async () => {
       const entries = await persistence.listCalendars();
       calendars.splice(0, calendars.length, ...entries);
