@@ -171,3 +171,8 @@
 .app-dialog.motion-material-dialog > * { position: relative; z-index: 1; }
 .motion-menu-body { display: grid; min-width: 0; }
 .motion-menu-active { overflow: hidden; }
+
+.account-motion-viewport { position: relative; min-width: 0; }
+.account-motion-viewport.motion-fade-through-active { overflow: clip; }
+.account-motion-viewport > .account-panel.motion-fade-through-snapshot,
+.account-motion-viewport > .app.motion-fade-through-snapshot { left: 50%; translate: -50% 0; }
