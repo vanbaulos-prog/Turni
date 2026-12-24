@@ -1,4 +1,4 @@
-export function createAccountInterface({ document, getCloudContext, getPersistenceContext, isSuspended, canOpen, signIn, signOut, motion, cancelCalendarMotion = () => {} }) {
+export function createAccountInterface({ document, getCloudContext, getPersistenceContext, isSuspended, canOpen, signIn, signOut, register, motion, cancelCalendarMotion = () => {} }) {
   const panel = document.getElementById('accountPanel');
   const opener = document.getElementById('openAccount');
   if (!panel || !opener) return;
@@ -10,6 +10,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   const local = document.getElementById('accountLocal');
   const close = document.getElementById('accountClose');
   const submit = document.getElementById('accountSubmit');
+  const registerButton = document.getElementById('accountRegister');
   const toggle = document.getElementById('accountPasswordToggle');
   function resetPassword() {
     password.value = '';
@@ -50,22 +51,23 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     opener.focus();
     motion?.play(ticket, app);
   }
-  async function run(action) {
+  async function run(action, successMessage) {
     if (busy) return;
     busy = true;
     panel.setAttribute('aria-busy', 'true');
-    [email,password,submit,local,close,toggle].forEach(control => { control.disabled = true; });
+    [email,password,submit,local,close,toggle,registerButton].forEach(control => { control.disabled = true; });
     status.textContent = 'Operazione in corso…';
     try {
       const result = await action();
-      if (result.ok) { busy = false; hide(); }
+      if (result.ok && successMessage) show(successMessage);
+      else if (result.ok) { busy = false; hide(); }
       else show(result.code === 'operation-pending' ? 'Operazione in corso. Riprova.' : 'Accesso non disponibile. Riprova o continua in locale.');
     } catch { show('Operazione non riuscita. Riprova.'); }
     finally {
       resetPassword();
       busy = false;
       panel.setAttribute('aria-busy', 'false');
-      [email,password,submit,local,close,toggle].forEach(control => { control.disabled = false; });
+      [email,password,submit,local,close,toggle,registerButton].forEach(control => { control.disabled = false; });
     }
   }
   opener.addEventListener('click', () => {
@@ -76,6 +78,11 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   form.addEventListener('submit', event => {
     event.preventDefault();
     void run(() => signIn(email.value.trim(), password.value));
+  });
+  registerButton.addEventListener('click', () => {
+    if (!register || busy || getCloudContext()) return;
+    if (!form.reportValidity()) return;
+    void run(() => register(email.value.trim(), password.value), 'Richiesta ricevuta. Se necessario, verifica la tua email prima di accedere.');
   });
   local.addEventListener('click', () => {
     if (getPersistenceContext()?.backend === 'local' && !isSuspended()) hide();
