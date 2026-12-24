@@ -1,4 +1,4 @@
-const CACHE_NAME = 'turni-gloria-v50';
+const CACHE_NAME = 'turni-gloria-v51';
 const APP_SCOPE = new URL(self.registration.scope);
 const APP_DOCUMENT = new URL('./index.html', APP_SCOPE);
 
@@ -39,6 +39,7 @@ const APP_SHELL = [
   './src/services/context-transition.js',
   './src/services/context-data.js',
   './src/services/context-publication.js',
+  './src/services/calendar-permissions.js',
   './src/services/cloud-persistence.js',
   './src/services/persistence-router.js',
   './src/services/local-persistence.js',
