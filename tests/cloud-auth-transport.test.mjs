@@ -86,3 +86,53 @@ test('registration errors do not expose response details', async () => {
   const auth = createCloudAuthTransport({ ...config, fetch: async () => json({ message: 'private' }, 429) });
   assert.deepEqual(await auth.register('a@example.invalid', 'synthetic'), { ok: false, code: 'rate-limited', retryable: true });
 });
+
+test('recovery sends S256 challenge and encoded HTTPS redirect without returning response data', async () => {
+  const challenge = 'A'.repeat(43);
+  const redirect = 'https://example.invalid/recovery/';
+  const auth = createCloudAuthTransport({ ...config, fetch: async (url, init) => {
+    assert.equal(url, config.url + '/auth/v1/recover?redirect_to=' + encodeURIComponent(redirect));
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers.Authorization, undefined);
+    assert.equal(init.cache, 'no-store');
+    assert.deepEqual(JSON.parse(init.body), { email: 'a@example.invalid', code_challenge: challenge, code_challenge_method: 's256' });
+    return json({ private: 'ignored' });
+  } });
+  assert.deepEqual(await auth.requestPasswordRecovery('a@example.invalid', challenge, redirect), { ok: true });
+});
+test('recovery rejects malformed challenge and unsafe redirects without network', async () => {
+  const auth = createCloudAuthTransport({ ...config, fetch: async () => assert.fail('unexpected request') });
+  for (const redirect of ['http://example.invalid/', 'https://a:b@example.invalid/', 'https://example.invalid/#token', 'https://example.invalid/?code=x', 'invalid']) {
+    assert.equal((await auth.requestPasswordRecovery('a@example.invalid', 'A'.repeat(43), redirect)).code, 'invalid-input');
+  }
+  assert.equal((await auth.requestPasswordRecovery('a@example.invalid', 'short', 'https://example.invalid/')).code, 'invalid-input');
+});
+test('PKCE exchange uses POST and explicit verifier', async () => {
+  const verifier = 'B'.repeat(64);
+  const auth = createCloudAuthTransport({ ...config, fetch: async (url, init) => {
+    assert.equal(url, config.url + '/auth/v1/token?grant_type=pkce');
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(init.body), { auth_code: 'synthetic-code', code_verifier: verifier });
+    return json({ access_token: 'synthetic' });
+  } });
+  assert.equal((await auth.exchangeRecoveryCode('synthetic-code', verifier)).ok, true);
+  assert.equal((await auth.exchangeRecoveryCode('synthetic-code', 'short')).code, 'invalid-input');
+});
+test('recovery password update uses PUT with bearer and discards response', async () => {
+  const auth = createCloudAuthTransport({ ...config, fetch: async (url, init) => {
+    assert.equal(url, config.url + '/auth/v1/user');
+    assert.equal(init.method, 'PUT');
+    assert.equal(init.headers.Authorization, 'Bearer synthetic-access');
+    assert.deepEqual(JSON.parse(init.body), { password: 'synthetic-password' });
+    return json({ private: 'ignored' });
+  } });
+  assert.deepEqual(await auth.updateRecoveryPassword('synthetic-access', 'synthetic-password'), { ok: true });
+  assert.equal((await auth.updateRecoveryPassword('sb_secret_test', 'synthetic-password')).code, 'invalid-input');
+});
+test('recovery transport sanitizes errors and honors pre-aborted requests', async () => {
+  const auth = createCloudAuthTransport({ ...config, fetch: async () => json({ private: 'ignored' }, 429) });
+  assert.deepEqual(await auth.exchangeRecoveryCode('code', 'B'.repeat(43)), { ok: false, code: 'rate-limited', retryable: true });
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal((await auth.updateRecoveryPassword('synthetic-access', 'synthetic-password', controller.signal)).code, 'aborted');
+});
