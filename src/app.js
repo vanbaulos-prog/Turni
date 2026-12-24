@@ -112,8 +112,11 @@ const stateOperationCoordinator = {
 };
 
 function guardCalendarInterface(event) {
-  const mutation = event.target.closest?.('[data-day-action], [data-empty-add], [data-calendar-action], [data-calendar-menu], #openConfig, #openShare, #createCalendarFromSettings, #downloadBackup, #restoreBackup, #restoreFile, #manualPanel, #editPanel, #configPanel');
-  if (!calendarInterfaceBlocked && !calendarInterfaceSuspended && (!mutation || canMutateCalendar())) return;
+  if (!calendarInterfaceBlocked && !calendarInterfaceSuspended) {
+    if (canMutateCalendar()) return;
+    const mutation = event.target.closest?.('[data-day-action], [data-empty-add], [data-calendar-action], [data-calendar-menu], #openConfig, #openShare, #createCalendarFromSettings, #downloadBackup, #restoreBackup, #restoreFile, #manualPanel, #editPanel, #configPanel');
+    if (!mutation) return;
+  }
   event.preventDefault();
   event.stopImmediatePropagation();
 }
