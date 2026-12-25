@@ -10,7 +10,7 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
     throw new TypeError('Invalid cloud Auth configuration.');
   }
 
-  async function request(path, { body, token, signal, empty = false, method } = {}) {
+  async function request(path, { body, token, signal, empty = false, method, onLateToken } = {}) {
     const controller = new AbortController();
     let settleAbort;
     const aborted = new Promise(resolve => { settleAbort = resolve; });
@@ -33,14 +33,19 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal, redirect: 'error', cache: 'no-store', credentials: 'omit'
       });
-      if (controller.signal.aborted) return failure(signal?.aborted ? 'aborted' : 'network-error', !signal?.aborted);
+      if (controller.signal.aborted && !onLateToken) return failure(signal?.aborted ? 'aborted' : 'network-error', !signal?.aborted);
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) return failure('unauthorized');
         if (response.status === 429) return failure('rate-limited', true);
         return failure('request-failed', response.status >= 500);
       }
       const data = empty ? null : await response.json();
-      if (controller.signal.aborted) return failure(signal?.aborted ? 'aborted' : 'network-error', !signal?.aborted);
+      if (controller.signal.aborted) {
+        if (onLateToken && validToken(data?.access_token) && /^\S+$/.test(data.access_token)) {
+          onLateToken(data.access_token);
+        }
+        return failure(signal?.aborted ? 'aborted' : 'network-error', !signal?.aborted);
+      }
       return { ok: true, data };
     } catch (error) {
       if (signal?.aborted) return failure('aborted');
@@ -69,9 +74,9 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
       });
       return result.ok ? { ok: true } : result;
     },
-    exchangeRecoveryCode(code, verifier, signal) {
+    exchangeRecoveryCode(code, verifier, signal, onLateToken) {
       if (!nonempty(code) || typeof verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return Promise.resolve(failure('invalid-input'));
-      return request('token?grant_type=pkce', { body: { auth_code: code, code_verifier: verifier }, signal });
+      return request('token?grant_type=pkce', { body: { auth_code: code, code_verifier: verifier }, signal, onLateToken: typeof onLateToken === 'function' ? onLateToken : token => { void request('logout?scope=local', { token, empty: true }); } });
     },
     async updateRecoveryPassword(accessToken, password, signal) {
       if (!validToken(accessToken) || !nonempty(password)) return failure('invalid-input');
