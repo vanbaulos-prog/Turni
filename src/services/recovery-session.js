@@ -4,13 +4,25 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
   let generation = 0;
   let activeOperation = null;
 
+  function revokeToken(accessToken) {
+    if (typeof accessToken !== 'string' || !accessToken.trim()) return;
+    if (typeof transport?.signOut !== 'function') return;
+    try {
+      Promise.resolve(transport.signOut(accessToken)).catch(() => {});
+    } catch {
+      // Background revocation must not block local cleanup.
+    }
+  }
+
   function invalidate() {
+    const previous = credentials;
     credentials = null;
     generation += 1;
     const operation = activeOperation;
     // A mutation retains its lock until independent remote cleanup finishes.
     if (!operation?.mutation) activeOperation = null;
     operation?.controller.abort();
+    if (previous?.accessToken) revokeToken(previous.accessToken);
   }
 
   function getContext() {
