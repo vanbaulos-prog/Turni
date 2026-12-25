@@ -21,7 +21,10 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     const operation = activeOperation;
     // A mutation retains its lock until independent remote cleanup finishes.
     if (!operation?.mutation) activeOperation = null;
+    const pendingToken = operation?.pendingToken;
+    if (operation && !operation.mutation) operation.pendingToken = null;
     operation?.controller.abort();
+    if (pendingToken) revokeToken(pendingToken);
     if (previous?.accessToken) revokeToken(previous.accessToken);
   }
 
@@ -48,7 +51,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     invalidate();
     const attempt = generation;
     const controller = new AbortController();
-    const operation = { controller };
+    const operation = { controller, pendingToken: null };
     activeOperation = operation;
     const cancel = () => {
       if (activeOperation === operation) invalidate();
@@ -59,10 +62,14 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     controller.signal.addEventListener('abort', onAbort, { once: true });
     signal?.addEventListener('abort', cancel, { once: true });
     const perform = async () => {
-    let pendingToken = null;
     try {
       const startedAt = now();
       const result = await transport.exchangeRecoveryCode(code, verifier, controller.signal);
+      const validToken = value => typeof value === 'string' && /^[^\s]+$/.test(value)
+        && !/^(sb_secret_|sbp_|sb_publishable_)/.test(value);
+      if (result?.ok === true && validToken(result.data?.access_token)) {
+        operation.pendingToken = result.data.access_token;
+      }
       if (attempt !== generation || controller.signal.aborted) return failure('aborted');
       if (result?.ok === false) {
         const allowed = ['invalid-input', 'aborted', 'unauthorized', 'rate-limited',
@@ -76,8 +83,6 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
         || typeof data.refresh_token !== 'string' || !data.refresh_token.trim()) {
         return failure('invalid-response');
       }
-      const validToken = value => typeof value === 'string' && /^[^\s]+$/.test(value)
-        && !/^(sb_secret_|sbp_|sb_publishable_)/.test(value);
       const userId = data.user?.id;
       if (!validToken(data.access_token) || !validToken(data.refresh_token)
         || typeof userId !== 'string' || !userId.trim()
@@ -90,7 +95,6 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       const expiresAt = Math.min(data.expires_at,
         data.expires_in === undefined ? Infinity : startedAt / 1000 + data.expires_in);
       const accessToken = data.access_token;
-      pendingToken = accessToken;
       const expired = () => {
         const current = now();
         return !Number.isFinite(current) || current >= expiresAt * 1000;
@@ -107,15 +111,19 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       if (verified.data?.id !== userId) return failure('identity-mismatch');
       if (expired()) return failure('session-expired');
       credentials = { accessToken, expiresAt, userId };
-      pendingToken = null;
+      operation.pendingToken = null;
       return { ok: true };
     } catch {
       return attempt !== generation || controller.signal.aborted
         ? failure('aborted') : failure('network-error', true);
     } finally {
-      // Obsolete operations are handled separately by the next cleanup checkpoint.
-      if (pendingToken && attempt === generation && !controller.signal.aborted) {
-        revokeToken(pendingToken);
+      const abandoned = operation.pendingToken;
+      operation.pendingToken = null;
+      // Do not revoke a token currently owned by a newer operation or session.
+      if (abandoned && credentials?.accessToken !== abandoned
+        && activeOperation?.pendingToken !== abandoned
+        && activeOperation?.mutationToken !== abandoned) {
+        revokeToken(abandoned);
       }
     }
     };
@@ -143,7 +151,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     credentials = null;
     generation += 1;
     const controller = new AbortController();
-    const operation = { controller, mutation: true };
+    const operation = { controller, mutation: true, mutationToken: accessToken };
     activeOperation = operation;
     const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
