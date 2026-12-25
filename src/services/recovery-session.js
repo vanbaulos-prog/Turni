@@ -8,13 +8,15 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     credentials = null;
     generation += 1;
     const operation = activeOperation;
-    activeOperation = null;
+    // A mutation retains its lock until independent remote cleanup finishes.
+    if (!operation?.mutation) activeOperation = null;
     operation?.controller.abort();
   }
 
   function getContext() {
     if (!credentials) return null;
-    if (!Number.isFinite(now()) || now() >= credentials.expiresAt * 1000) {
+    const current = now();
+    if (!Number.isFinite(current) || current >= credentials.expiresAt * 1000) {
       invalidate();
       return null;
     }
@@ -75,7 +77,6 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       const expiresAt = Math.min(data.expires_at,
         data.expires_in === undefined ? Infinity : startedAt / 1000 + data.expires_in);
       const accessToken = data.access_token;
-      const refreshToken = data.refresh_token;
       const expired = () => {
         const current = now();
         return !Number.isFinite(current) || current >= expiresAt * 1000;
@@ -91,7 +92,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       }
       if (verified.data?.id !== userId) return failure('identity-mismatch');
       if (expired()) return failure('session-expired');
-      credentials = { accessToken, refreshToken, expiresAt, userId };
+      credentials = { accessToken, expiresAt, userId };
       return { ok: true };
     } catch {
       return attempt !== generation || controller.signal.aborted
@@ -122,7 +123,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     credentials = null;
     generation += 1;
     const controller = new AbortController();
-    const operation = { controller };
+    const operation = { controller, mutation: true };
     activeOperation = operation;
     const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
@@ -145,6 +146,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     };
     try {
       const updated = await Promise.race([update(), aborted]);
+      // Do not report a known success as failure if cancellation occurs during cleanup.
       // Cleanup must not inherit the cancelled mutation signal.
       // The REST transport bounds this request with its own timeout.
       let revoked;
