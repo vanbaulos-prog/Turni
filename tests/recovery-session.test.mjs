@@ -726,3 +726,49 @@ test('REST logout timeout leaves recovery context cleared and permits another ex
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.deepEqual(await session.exchangeRecoveryCode('code', verifier), { ok: true });
 });
+
+test('REST PKCE late credentials are revoked after cancellation or timeout', async () => {
+  for (const stage of ['headers', 'body']) {
+    for (const reason of ['abort', 'timeout']) {
+      const gate = deferredRecovery();
+      const entered = deferredRecovery();
+      const cleaned = deferredRecovery();
+      const controller = new AbortController();
+      const requests = [];
+      const transport = createCloudAuthTransport({
+        url: 'https://example.test', publishableKey: 'sb_publishable_test', timeoutMs: 20,
+        fetch: async (url, options) => {
+          requests.push({ url, options });
+          if (url.includes('/logout')) {
+            cleaned.resolve();
+            return { ok: true };
+          }
+          if (stage === 'headers') {
+            entered.resolve();
+            await gate.promise;
+          }
+          return { ok: true, json: async () => {
+            if (stage === 'body') {
+              entered.resolve();
+              await gate.promise;
+            }
+            return payload;
+          } };
+        }
+      });
+      const session = createRecoverySession({ transport });
+      const pending = session.exchangeRecoveryCode('code', verifier, controller.signal);
+      await entered.promise;
+      if (reason === 'abort') controller.abort();
+      assert.equal((await pending).code, reason === 'abort' ? 'aborted' : 'network-error');
+      assert.equal(session.getContext(), null);
+      gate.resolve();
+      await cleaned.promise;
+      assert.equal(requests.length, 2);
+      assert.match(requests[1].url, /logout\?scope=local$/);
+      assert.equal(requests[1].options.headers.Authorization, 'Bearer ' + payload.access_token);
+      assert.equal(requests[1].options.signal.aborted, false);
+      assert.equal(session.getContext(), null);
+    }
+  }
+});
