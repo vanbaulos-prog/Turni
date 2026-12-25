@@ -21,7 +21,7 @@ test('recovery sessions have independent public instances', () => {
 });
 test('recovery session exposes no credential setter or token accessor', () => {
   const session = createRecoverySession();
-  assert.deepEqual(Object.keys(session).sort(), ['exchangeRecoveryCode', 'getContext', 'invalidate']);
+  assert.deepEqual(Object.keys(session).sort(), ['exchangeRecoveryCode', 'getContext', 'invalidate', 'updatePassword']);
   assert.equal(Object.isFrozen(session), true);
   assert.equal(JSON.stringify(session), '{}');
 });
@@ -305,5 +305,142 @@ test('pre-aborted request never invokes transport', async () => {
     getUser() { assert.fail('unexpected verification'); }
   } });
   assert.equal((await session.exchangeRecoveryCode('code', verifier, controller.signal)).code, 'aborted');
+  assert.equal(session.getContext(), null);
+});
+
+function passwordRecovery({ update = async () => ({ ok: true }), revoke = async () => ({ ok: true }), now = () => 1900000000000 } = {}) {
+  return createRecoverySession({ now, transport: {
+    async exchangeRecoveryCode() { return { ok: true, data: payload }; },
+    async getUser() { return { ok: true, data: payload.user }; },
+    updateRecoveryPassword: update,
+    signOut: revoke
+  } });
+}
+
+test('password update requires a verified unexpired recovery session', async () => {
+  let clock = 1900000000000;
+  let calls = 0;
+  const session = passwordRecovery({ now: () => clock, update: async () => { calls++; } });
+  assert.equal((await session.updatePassword('new password')).code, 'no-session');
+  await session.exchangeRecoveryCode('code', verifier);
+  clock = payload.expires_at * 1000;
+  assert.equal((await session.updatePassword('new password')).code, 'session-expired');
+  assert.equal(calls, 0);
+  assert.equal(session.getContext(), null);
+});
+
+test('password update uses only the verified token and revokes after success', async () => {
+  const calls = [];
+  const session = passwordRecovery({
+    update: async (token, password, signal) => {
+      calls.push(['update', token, password]);
+      assert.equal(signal.aborted, false);
+      assert.equal(session.getContext(), null);
+      return { ok: true, data: payload };
+    },
+    revoke: async token => { calls.push(['revoke', token]); return { ok: true }; }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  assert.deepEqual(await session.updatePassword(' new password '), { ok: true, revocation: { ok: true } });
+  assert.deepEqual(calls, [['update', payload.access_token, ' new password '], ['revoke', payload.access_token]]);
+  assert.equal(session.getContext(), null);
+  assert.equal((await session.updatePassword('again')).code, 'no-session');
+});
+
+test('password update rejects invalid input and pre-aborted requests without consuming session', async () => {
+  const session = passwordRecovery();
+  await session.exchangeRecoveryCode('code', verifier);
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal((await session.updatePassword(' ')).code, 'invalid-input');
+  assert.equal((await session.updatePassword('password', controller.signal)).code, 'aborted');
+  assert.notEqual(session.getContext(), null);
+});
+
+test('password update and revocation failures are reported separately without secrets', async () => {
+  const session = passwordRecovery({
+    update: async () => ({ ok: false, code: 'rate-limited', retryable: true, data: payload }),
+    revoke: async () => { throw new Error('secret'); }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  assert.deepEqual(await session.updatePassword('password'), {
+    ok: false, code: 'rate-limited', retryable: false,
+    revocation: { ok: false, code: 'network-error', retryable: false }
+  });
+  assert.equal(session.getContext(), null);
+});
+
+test('successful password change remains successful when revocation fails', async () => {
+  const session = passwordRecovery({ revoke: async () => ({ ok: false, code: 'unauthorized' }) });
+  await session.exchangeRecoveryCode('code', verifier);
+  assert.deepEqual(await session.updatePassword('password'), {
+    ok: true, revocation: { ok: false, code: 'unauthorized', retryable: false }
+  });
+  assert.equal(session.getContext(), null);
+});
+
+test('password mutation blocks exchanges and other mutations through revocation', async () => {
+  const update = deferredRecovery();
+  const revoke = deferredRecovery();
+  const entered = deferredRecovery();
+  const session = passwordRecovery({ update: () => update.promise,
+    revoke: () => { entered.resolve(); return revoke.promise; } });
+  await session.exchangeRecoveryCode('code', verifier);
+  const pending = session.updatePassword('password');
+  assert.equal((await session.updatePassword('second')).code, 'busy');
+  assert.equal((await session.exchangeRecoveryCode('other', verifier)).code, 'busy');
+  update.resolve({ ok: true });
+  await entered.promise;
+  assert.equal((await session.exchangeRecoveryCode('other', verifier)).code, 'busy');
+  revoke.resolve({ ok: true });
+  assert.equal((await pending).ok, true);
+});
+
+test('cancelled password update still attempts independent revocation', async () => {
+  const gate = deferredRecovery();
+  const controller = new AbortController();
+  let mutationSignal;
+  let revocations = 0;
+  const session = passwordRecovery({
+    update: (token, password, signal) => { mutationSignal = signal; return gate.promise; },
+    revoke: async (token, signal) => { assert.equal(signal, undefined); revocations++; return { ok: true }; }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  const pending = session.updatePassword('password', controller.signal);
+  controller.abort();
+  assert.equal(mutationSignal.aborted, true);
+  assert.deepEqual(await pending, { ok: false, code: 'aborted', retryable: false, revocation: { ok: true } });
+  gate.resolve({ ok: true });
+  assert.equal(revocations, 1);
+  assert.equal(session.getContext(), null);
+});
+
+test('late password cleanup cannot invalidate or unlock a newer recovery operation', async () => {
+  const gate = deferredRecovery();
+  const revoke = deferredRecovery();
+  const entered = deferredRecovery();
+  const session = passwordRecovery({ update: () => gate.promise,
+    revoke: () => { entered.resolve(); return revoke.promise; } });
+  await session.exchangeRecoveryCode('code', verifier);
+  const pending = session.updatePassword('password');
+  session.invalidate();
+  await entered.promise;
+  assert.equal((await session.exchangeRecoveryCode('new', verifier)).ok, true);
+  const context = session.getContext();
+  revoke.resolve({ ok: true });
+  assert.equal((await pending).code, 'aborted');
+  gate.resolve({ ok: true });
+  assert.deepEqual(session.getContext(), context);
+});
+
+test('thrown password mutation error consumes session and still revokes', async () => {
+  let calls = 0;
+  const session = passwordRecovery({ update: async () => { throw new Error('secret'); },
+    revoke: async () => { calls++; return { ok: true }; } });
+  await session.exchangeRecoveryCode('code', verifier);
+  assert.deepEqual(await session.updatePassword('password'), {
+    ok: false, code: 'network-error', retryable: false, revocation: { ok: true }
+  });
+  assert.equal(calls, 1);
   assert.equal(session.getContext(), null);
 });
