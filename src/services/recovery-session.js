@@ -59,6 +59,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     controller.signal.addEventListener('abort', onAbort, { once: true });
     signal?.addEventListener('abort', cancel, { once: true });
     const perform = async () => {
+    let pendingToken = null;
     try {
       const startedAt = now();
       const result = await transport.exchangeRecoveryCode(code, verifier, controller.signal);
@@ -89,6 +90,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       const expiresAt = Math.min(data.expires_at,
         data.expires_in === undefined ? Infinity : startedAt / 1000 + data.expires_in);
       const accessToken = data.access_token;
+      pendingToken = accessToken;
       const expired = () => {
         const current = now();
         return !Number.isFinite(current) || current >= expiresAt * 1000;
@@ -105,10 +107,16 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       if (verified.data?.id !== userId) return failure('identity-mismatch');
       if (expired()) return failure('session-expired');
       credentials = { accessToken, expiresAt, userId };
+      pendingToken = null;
       return { ok: true };
     } catch {
       return attempt !== generation || controller.signal.aborted
         ? failure('aborted') : failure('network-error', true);
+    } finally {
+      // Obsolete operations are handled separately by the next cleanup checkpoint.
+      if (pendingToken && attempt === generation && !controller.signal.aborted) {
+        revokeToken(pendingToken);
+      }
     }
     };
     try {
