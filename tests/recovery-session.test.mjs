@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createCloudAuthTransport } from '../src/services/cloud-auth-transport.js';
 import { createRecoverySession } from '../src/services/recovery-session.js';
 
 test('recovery session starts without an authenticated context', () => {
@@ -650,4 +651,78 @@ test('malformed successful exchange revokes only a syntactically valid access to
     assert.deepEqual(revoked, expected);
     assert.equal(session.getContext(), null);
   }
+});
+
+test('background revocation failures never restore abandoned recovery credentials', async () => {
+  for (const revoke of [
+    () => { throw new Error('private'); },
+    async () => { throw new Error('private'); },
+    async () => ({ ok: false, code: 'unauthorized' }),
+    async () => ({ ok: false, code: 'network-error', retryable: true })
+  ]) {
+    const session = passwordRecovery({ revoke });
+    assert.deepEqual(await session.exchangeRecoveryCode('code', verifier), { ok: true });
+    session.invalidate();
+    await Promise.resolve();
+    assert.equal(session.getContext(), null);
+    assert.equal((await session.updatePassword('new password')).code, 'no-session');
+  }
+});
+
+test('pending background revocation cannot clear a newer recovery session', async () => {
+  const gate = deferredRecovery();
+  const revoked = [];
+  const session = createRecoverySession({ transport: {
+    async exchangeRecoveryCode(code) { return { ok: true, data: { ...payload, access_token: code } }; },
+    async getUser() { return { ok: true, data: payload.user }; },
+    signOut(token) { revoked.push(token); return gate.promise; }
+  } });
+  await session.exchangeRecoveryCode('old-token', verifier);
+  session.invalidate();
+  assert.deepEqual(await session.exchangeRecoveryCode('new-token', verifier), { ok: true });
+  const context = session.getContext();
+  gate.resolve({ ok: false, code: 'network-error' });
+  await gate.promise;
+  assert.deepEqual(session.getContext(), context);
+  assert.deepEqual(revoked, ['old-token']);
+});
+
+test('recovery cleanup through REST uses only the recovery bearer and local logout scope', async () => {
+  const requests = [];
+  const transport = createCloudAuthTransport({
+    url: 'https://example.test', publishableKey: 'sb_publishable_test',
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      if (url.includes('/token?')) return { ok: true, json: async () => payload };
+      if (url.endsWith('/user')) return { ok: true, json: async () => payload.user };
+      return { ok: false, status: 503 };
+    }
+  });
+  const session = createRecoverySession({ transport });
+  await session.exchangeRecoveryCode('code', verifier);
+  session.invalidate();
+  assert.equal(session.getContext(), null);
+  const logout = requests.filter(r => r.url.includes('/logout'));
+  assert.equal(logout.length, 1);
+  assert.equal(logout[0].url, 'https://example.test/auth/v1/logout?scope=local');
+  assert.equal(logout[0].options.method, 'POST');
+  assert.equal(logout[0].options.headers.Authorization, 'Bearer ' + payload.access_token);
+  assert.equal(logout[0].options.credentials, 'omit');
+  assert.equal(logout[0].options.signal.aborted, false);
+});
+
+test('REST logout timeout leaves recovery context cleared and permits another exchange', async () => {
+  const transport = createCloudAuthTransport({
+    url: 'https://example.test', publishableKey: 'sb_publishable_test', timeoutMs: 20,
+    fetch: async url => {
+      if (url.includes('/logout')) return new Promise(() => {});
+      return { ok: true, json: async () => url.includes('/token?') ? payload : payload.user };
+    }
+  });
+  const session = createRecoverySession({ transport });
+  await session.exchangeRecoveryCode('code', verifier);
+  session.invalidate();
+  assert.equal(session.getContext(), null);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual(await session.exchangeRecoveryCode('code', verifier), { ok: true });
 });
