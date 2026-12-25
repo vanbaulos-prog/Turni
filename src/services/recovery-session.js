@@ -107,5 +107,61 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     }
   }
 
-  return Object.freeze({ getContext, invalidate, exchangeRecoveryCode });
+  // A password mutation consumes the verified session, even on ambiguous failure.
+  async function updatePassword(password, signal) {
+    const failure = (code, retryable = false) => ({ ok: false, code, retryable });
+    if (typeof password !== 'string' || !password.trim()) return failure('invalid-input');
+    if (signal?.aborted) return failure('aborted');
+    if (activeOperation) return failure('busy');
+    if (!credentials) return failure('no-session');
+    if (!getContext()) return failure('session-expired');
+    if (typeof transport?.updateRecoveryPassword !== 'function'
+      || typeof transport?.signOut !== 'function') return failure('invalid-configuration');
+
+    const accessToken = credentials.accessToken;
+    credentials = null;
+    generation += 1;
+    const controller = new AbortController();
+    const operation = { controller };
+    activeOperation = operation;
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    let settleAbort;
+    const aborted = new Promise(resolve => { settleAbort = resolve; });
+    const onAbort = () => settleAbort(failure('aborted'));
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    const normalize = result => {
+      if (result?.ok === true) return { ok: true };
+      const allowed = ['invalid-input', 'aborted', 'unauthorized', 'rate-limited',
+        'request-failed', 'network-error', 'invalid-response'];
+      return failure(allowed.includes(result?.code) ? result.code : 'invalid-response');
+    };
+    const update = async () => {
+      try {
+        return normalize(await transport.updateRecoveryPassword(accessToken, password, controller.signal));
+      } catch {
+        return failure('network-error');
+      }
+    };
+    try {
+      const updated = await Promise.race([update(), aborted]);
+      // Cleanup must not inherit the cancelled mutation signal.
+      // The REST transport bounds this request with its own timeout.
+      let revoked;
+      try {
+        revoked = normalize(await transport.signOut(accessToken));
+      } catch {
+        revoked = failure('network-error');
+      }
+      const revocation = revoked.ok ? { ok: true } : revoked;
+      if (!updated.ok) return { ...updated, revocation };
+      return { ok: true, revocation };
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      controller.signal.removeEventListener('abort', onAbort);
+      if (activeOperation === operation) activeOperation = null;
+    }
+  }
+
+  return Object.freeze({ getContext, invalidate, exchangeRecoveryCode, updatePassword });
 }
