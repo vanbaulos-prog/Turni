@@ -519,3 +519,55 @@ test('invalidation clears context without waiting for remote revocation', async 
   gate.resolve({ ok: true });
   await gate.promise;
 });
+
+test('failed authoritative identity verification revokes the temporary token', async () => {
+  for (const [getUser, expected] of [
+    [async () => ({ ok: true, data: { id: 'other' } }), { ok: false, code: 'identity-mismatch', retryable: false }],
+    [async () => ({ ok: true, data: null }), { ok: false, code: 'identity-mismatch', retryable: false }],
+    [async () => null, { ok: false, code: 'invalid-response', retryable: false }],
+    [async () => ({ ok: false, code: 'unauthorized', data: payload }), { ok: false, code: 'unauthorized', retryable: false }],
+    [async () => ({ ok: false, code: 'rate-limited', retryable: true }), { ok: false, code: 'rate-limited', retryable: true }],
+    [async () => { throw new Error('secret'); }, { ok: false, code: 'network-error', retryable: true }]
+  ]) {
+    const revoked = [];
+    const session = createRecoverySession({ now: () => 1900000000000, transport: {
+      async exchangeRecoveryCode() { return { ok: true, data: payload }; },
+      getUser,
+      async signOut(...args) { revoked.push(args); return { ok: true }; }
+    } });
+    assert.deepEqual(await session.exchangeRecoveryCode('code', verifier), expected);
+    assert.equal(session.getContext(), null);
+    session.invalidate();
+    assert.deepEqual(revoked, [[payload.access_token]]);
+  }
+});
+
+test('expiry before or during identity verification revokes the temporary token', async () => {
+  for (const during of [false, true]) {
+    let clock = 1900000000000;
+    let calls = 0;
+    const revoked = [];
+    const session = createRecoverySession({ now: () => clock, transport: {
+      async exchangeRecoveryCode() {
+        return { ok: true, data: { ...payload, expires_at: clock / 1000 + (during ? 1 : 0) } };
+      },
+      async getUser() { calls++; clock += 1000; return { ok: true, data: payload.user }; },
+      async signOut(token) { revoked.push(token); return { ok: true }; }
+    } });
+    assert.deepEqual(await session.exchangeRecoveryCode('code', verifier), { ok: false, code: 'session-expired', retryable: false });
+    assert.equal(calls, during ? 1 : 0);
+    assert.equal(session.getContext(), null);
+    session.invalidate();
+    assert.deepEqual(revoked, [payload.access_token]);
+  }
+});
+
+test('successful identity verification retains token until explicit invalidation', async () => {
+  const revoked = [];
+  const session = passwordRecovery({ revoke: async token => { revoked.push(token); return { ok: true }; } });
+  assert.deepEqual(await session.exchangeRecoveryCode('code', verifier), { ok: true });
+  assert.notEqual(session.getContext(), null);
+  assert.deepEqual(revoked, []);
+  session.invalidate();
+  assert.deepEqual(revoked, [payload.access_token]);
+});
