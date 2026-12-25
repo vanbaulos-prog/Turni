@@ -571,3 +571,83 @@ test('successful identity verification retains token until explicit invalidation
   session.invalidate();
   assert.deepEqual(revoked, [payload.access_token]);
 });
+
+test('late exchange revokes only its abandoned token without altering newer context', async () => {
+  const gate = deferredRecovery();
+  const revoked = [];
+  const newer = { ...payload, access_token: 'newer-access' };
+  const session = createRecoverySession({ transport: {
+    exchangeRecoveryCode(code) { return code === 'old' ? gate.promise : Promise.resolve({ ok: true, data: newer }); },
+    async getUser(token) { assert.equal(token, newer.access_token); return { ok: true, data: payload.user }; },
+    async signOut(token) { revoked.push(token); return { ok: true }; }
+  } });
+  const first = session.exchangeRecoveryCode('old', verifier);
+  session.invalidate();
+  assert.equal((await first).code, 'aborted');
+  assert.deepEqual(await session.exchangeRecoveryCode('new', verifier), { ok: true });
+  const context = session.getContext();
+  gate.resolve({ ok: true, data: payload });
+  await Promise.resolve();
+  assert.deepEqual(revoked, [payload.access_token]);
+  assert.deepEqual(session.getContext(), context);
+});
+
+test('cancellation during identity verification revokes immediately and only once', async () => {
+  for (const cancel of ['invalidate', 'abort']) {
+    const gate = deferredRecovery();
+    const entered = deferredRecovery();
+    const controller = new AbortController();
+    const revoked = [];
+    const session = createRecoverySession({ transport: {
+      async exchangeRecoveryCode() { return { ok: true, data: payload }; },
+      getUser() { entered.resolve(); return gate.promise; },
+      async signOut(...args) { revoked.push(args); return { ok: true }; }
+    } });
+    const pending = session.exchangeRecoveryCode('code', verifier, controller.signal);
+    await entered.promise;
+    if (cancel === 'invalidate') session.invalidate();
+    else controller.abort();
+    assert.equal((await pending).code, 'aborted');
+    assert.deepEqual(revoked, [[payload.access_token]]);
+    gate.resolve({ ok: true, data: payload.user });
+    await Promise.resolve();
+    session.invalidate();
+    assert.deepEqual(revoked, [[payload.access_token]]);
+    assert.equal(session.getContext(), null);
+  }
+});
+
+test('late exchange does not revoke a token owned by a newer verified session', async () => {
+  const gate = deferredRecovery();
+  const revoked = [];
+  const session = createRecoverySession({ transport: {
+    exchangeRecoveryCode(code) { return code === 'old' ? gate.promise : Promise.resolve({ ok: true, data: payload }); },
+    async getUser() { return { ok: true, data: payload.user }; },
+    async signOut(token) { revoked.push(token); return { ok: true }; }
+  } });
+  const first = session.exchangeRecoveryCode('old', verifier);
+  session.invalidate();
+  assert.equal((await first).code, 'aborted');
+  await session.exchangeRecoveryCode('new', verifier);
+  const context = session.getContext();
+  gate.resolve({ ok: true, data: payload });
+  await Promise.resolve();
+  assert.deepEqual(revoked, []);
+  assert.deepEqual(session.getContext(), context);
+  session.invalidate();
+  assert.deepEqual(revoked, [payload.access_token]);
+});
+
+test('malformed successful exchange revokes only a syntactically valid access token', async () => {
+  for (const [accessToken, expected] of [[payload.access_token, [payload.access_token]], ['sb_secret_key', []], ['bad token', []]]) {
+    const revoked = [];
+    const session = createRecoverySession({ transport: {
+      async exchangeRecoveryCode() { return { ok: true, data: { access_token: accessToken } }; },
+      async getUser() { assert.fail('invalid response must not verify identity'); },
+      async signOut(token) { revoked.push(token); return { ok: true }; }
+    } });
+    assert.equal((await session.exchangeRecoveryCode('code', verifier)).code, 'invalid-response');
+    assert.deepEqual(revoked, expected);
+    assert.equal(session.getContext(), null);
+  }
+});
