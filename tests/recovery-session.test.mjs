@@ -37,7 +37,9 @@ test('PKCE exchange forwards inputs and exposes only opaque context', async () =
   const session = createRecoverySession({ transport: {
     async getUser() { return { ok: true, data: { id: 'temporary-user' } }; },
     async exchangeRecoveryCode(...args) {
-      assert.deepEqual(args, ['code', verifier, signal]);
+      assert.deepEqual(args.slice(0, 2), ['code', verifier]);
+      assert.notEqual(args[2], signal);
+      assert.equal(args[2].aborted, false);
       return { ok: true, data: payload };
     }
   } });
@@ -191,5 +193,117 @@ test('recovery verification failure clears previous context and sanitizes respon
   authorized = false;
   assert.deepEqual(await session.exchangeRecoveryCode('code', verifier),
     { ok: false, code: 'unauthorized', retryable: false });
+  assert.equal(session.getContext(), null);
+});
+
+function deferredRecovery() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+test('recovery rejects concurrent exchanges without interrupting the first', async () => {
+  const gate = deferredRecovery();
+  let calls = 0;
+  const session = createRecoverySession({ transport: {
+    exchangeRecoveryCode() { calls++; return gate.promise; },
+    async getUser() { return { ok: true, data: payload.user }; }
+  } });
+  const first = session.exchangeRecoveryCode('first', verifier);
+  assert.deepEqual(await session.exchangeRecoveryCode('second', verifier),
+    { ok: false, code: 'busy', retryable: false });
+  assert.equal(calls, 1);
+  gate.resolve({ ok: true, data: payload });
+  assert.deepEqual(await first, { ok: true });
+});
+
+test('invalidation aborts pending transport and settles without its cooperation', async () => {
+  const gate = deferredRecovery();
+  let internalSignal;
+  const session = createRecoverySession({ transport: {
+    exchangeRecoveryCode(code, value, signal) { internalSignal = signal; return gate.promise; },
+    async getUser() { assert.fail('obsolete exchange must not verify identity'); }
+  } });
+  const pending = session.exchangeRecoveryCode('code', verifier);
+  session.invalidate();
+  assert.equal(internalSignal.aborted, true);
+  assert.equal((await pending).code, 'aborted');
+  gate.resolve({ ok: true, data: payload });
+  await Promise.resolve();
+  assert.equal(session.getContext(), null);
+});
+
+test('external cancellation aborts identity verification immediately', async () => {
+  const gate = deferredRecovery();
+  const controller = new AbortController();
+  let internalSignal;
+  const session = verificationSession({ getUser(token, signal) {
+    internalSignal = signal;
+    return gate.promise;
+  } });
+  const pending = session.exchangeRecoveryCode('code', verifier, controller.signal);
+  await Promise.resolve();
+  controller.abort();
+  assert.equal(internalSignal.aborted, true);
+  assert.equal((await pending).code, 'aborted');
+  gate.resolve({ ok: true, data: payload.user });
+  await Promise.resolve();
+  assert.equal(session.getContext(), null);
+});
+
+test('late identity response cannot overwrite a newer verified session', async () => {
+  const gate = deferredRecovery();
+  let calls = 0;
+  const session = verificationSession({ getUser() {
+    return ++calls === 1 ? gate.promise : Promise.resolve({ ok: true, data: payload.user });
+  } });
+  const first = session.exchangeRecoveryCode('first', verifier);
+  await Promise.resolve();
+  session.invalidate();
+  const second = session.exchangeRecoveryCode('second', verifier);
+  assert.equal((await first).code, 'aborted');
+  assert.deepEqual(await second, { ok: true });
+  const context = session.getContext();
+  gate.resolve({ ok: true, data: payload.user });
+  await Promise.resolve();
+  assert.deepEqual(session.getContext(), context);
+});
+
+test('late failure cannot unlock a newer pending operation', async () => {
+  const old = deferredRecovery();
+  const next = deferredRecovery();
+  const session = createRecoverySession({ transport: {
+    exchangeRecoveryCode(code) { return code === 'old' ? old.promise : next.promise; },
+    async getUser() { return { ok: true, data: payload.user }; }
+  } });
+  const first = session.exchangeRecoveryCode('old', verifier);
+  session.invalidate();
+  const second = session.exchangeRecoveryCode('new', verifier);
+  assert.equal((await first).code, 'aborted');
+  old.reject(new Error('late failure'));
+  await Promise.resolve();
+  assert.equal((await session.exchangeRecoveryCode('third', verifier)).code, 'busy');
+  next.resolve({ ok: true, data: payload });
+  assert.deepEqual(await second, { ok: true });
+});
+
+test('completed operation detaches external cancellation', async () => {
+  const controller = new AbortController();
+  const session = verificationSession();
+  assert.deepEqual(await session.exchangeRecoveryCode('code', verifier, controller.signal), { ok: true });
+  const context = session.getContext();
+  controller.abort();
+  assert.deepEqual(session.getContext(), context);
+});
+
+test('pre-aborted request never invokes transport', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const session = createRecoverySession({ transport: {
+    exchangeRecoveryCode() { assert.fail('unexpected exchange'); },
+    getUser() { assert.fail('unexpected verification'); }
+  } });
+  assert.equal((await session.exchangeRecoveryCode('code', verifier, controller.signal)).code, 'aborted');
   assert.equal(session.getContext(), null);
 });
