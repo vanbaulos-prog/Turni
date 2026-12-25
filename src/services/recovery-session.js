@@ -2,10 +2,14 @@
 export function createRecoverySession({ transport, now = Date.now } = {}) {
   let credentials = null;
   let generation = 0;
+  let activeOperation = null;
 
   function invalidate() {
     credentials = null;
     generation += 1;
+    const operation = activeOperation;
+    activeOperation = null;
+    operation?.controller.abort();
   }
 
   function getContext() {
@@ -24,14 +28,27 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       return failure('invalid-input');
     }
     if (signal?.aborted) return failure('aborted');
+    if (activeOperation) return failure('busy');
     if (typeof transport?.exchangeRecoveryCode !== 'function' || typeof transport?.getUser !== 'function') return failure('invalid-configuration');
 
     invalidate();
     const attempt = generation;
-    const startedAt = now();
+    const controller = new AbortController();
+    const operation = { controller };
+    activeOperation = operation;
+    const cancel = () => {
+      if (activeOperation === operation) invalidate();
+    };
+    let settleAbort;
+    const aborted = new Promise(resolve => { settleAbort = resolve; });
+    const onAbort = () => settleAbort(failure('aborted'));
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener('abort', cancel, { once: true });
+    const perform = async () => {
     try {
-      const result = await transport.exchangeRecoveryCode(code, verifier, signal);
-      if (attempt !== generation || signal?.aborted) return failure('aborted');
+      const startedAt = now();
+      const result = await transport.exchangeRecoveryCode(code, verifier, controller.signal);
+      if (attempt !== generation || controller.signal.aborted) return failure('aborted');
       if (result?.ok === false) {
         const allowed = ['invalid-input', 'aborted', 'unauthorized', 'rate-limited',
           'request-failed', 'network-error', 'invalid-response'];
@@ -65,8 +82,8 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       };
       if (expired()) return failure('session-expired');
       // Supabase validates the access token and supplies the authoritative identity.
-      const verified = await transport.getUser(accessToken, signal);
-      if (attempt !== generation || signal?.aborted) return failure('aborted');
+      const verified = await transport.getUser(accessToken, controller.signal);
+      if (attempt !== generation || controller.signal.aborted) return failure('aborted');
       if (verified?.ok !== true) {
         const allowed = ['unauthorized', 'rate-limited', 'network-error', 'aborted', 'request-failed', 'invalid-response'];
         return failure(allowed.includes(verified?.code) ? verified.code : 'invalid-response',
@@ -77,8 +94,16 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
       credentials = { accessToken, refreshToken, expiresAt, userId };
       return { ok: true };
     } catch {
-      return attempt !== generation || signal?.aborted
+      return attempt !== generation || controller.signal.aborted
         ? failure('aborted') : failure('network-error', true);
+    }
+    };
+    try {
+      return await Promise.race([perform(), aborted]);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      controller.signal.removeEventListener('abort', onAbort);
+      if (activeOperation === operation) activeOperation = null;
     }
   }
 
