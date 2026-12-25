@@ -462,3 +462,60 @@ test('invalidation during revocation preserves confirmed password update result'
   assert.deepEqual(await pending, { ok: true, revocation: { ok: true } });
   assert.equal(session.getContext(), null);
 });
+
+test('explicit invalidation revokes active session once and clears credentials immediately', async () => {
+  const revoked = [];
+  const session = passwordRecovery({
+    revoke: async token => { revoked.push(token); return { ok: true }; }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  session.invalidate();
+  assert.equal(session.getContext(), null);
+  session.invalidate();
+  await Promise.resolve();
+  assert.deepEqual(revoked, [payload.access_token]);
+});
+
+test('expired session is revoked once on getContext and cannot be reused', async () => {
+  let clock = 1900000000000;
+  const revoked = [];
+  const session = passwordRecovery({
+    now: () => clock,
+    revoke: async token => { revoked.push(token); return { ok: true }; }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  clock = payload.expires_at * 1000;
+  assert.equal(session.getContext(), null);
+  assert.equal(session.getContext(), null);
+  session.invalidate();
+  await Promise.resolve();
+  assert.deepEqual(revoked, [payload.access_token]);
+});
+
+test('invalidation after password update does not duplicate revocation', async () => {
+  const revoked = [];
+  const session = passwordRecovery({
+    revoke: async token => { revoked.push(token); return { ok: true }; }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  assert.deepEqual(await session.updatePassword('new password'), { ok: true, revocation: { ok: true } });
+  session.invalidate();
+  await Promise.resolve();
+  assert.deepEqual(revoked, [payload.access_token]);
+});
+
+test('invalidation clears context without waiting for remote revocation', async () => {
+  const gate = deferredRecovery();
+  let calls = 0;
+  const session = passwordRecovery({
+    revoke: () => { calls++; return gate.promise; }
+  });
+  await session.exchangeRecoveryCode('code', verifier);
+  session.invalidate();
+  assert.equal(session.getContext(), null);
+  assert.equal(calls, 1);
+  session.invalidate();
+  assert.equal(calls, 1);
+  gate.resolve({ ok: true });
+  await gate.promise;
+});
