@@ -415,7 +415,7 @@ test('cancelled password update still attempts independent revocation', async ()
   assert.equal(session.getContext(), null);
 });
 
-test('late password cleanup cannot invalidate or unlock a newer recovery operation', async () => {
+test('invalidation retains mutation lock until remote cleanup completes', async () => {
   const gate = deferredRecovery();
   const revoke = deferredRecovery();
   const entered = deferredRecovery();
@@ -425,11 +425,15 @@ test('late password cleanup cannot invalidate or unlock a newer recovery operati
   const pending = session.updatePassword('password');
   session.invalidate();
   await entered.promise;
-  assert.equal((await session.exchangeRecoveryCode('new', verifier)).ok, true);
-  const context = session.getContext();
+  assert.equal((await session.exchangeRecoveryCode('new', verifier)).code, 'busy');
+  session.invalidate();
+  assert.equal((await session.exchangeRecoveryCode('new', verifier)).code, 'busy');
   revoke.resolve({ ok: true });
   assert.equal((await pending).code, 'aborted');
+  assert.equal((await session.exchangeRecoveryCode('new', verifier)).ok, true);
+  const context = session.getContext();
   gate.resolve({ ok: true });
+  await Promise.resolve();
   assert.deepEqual(session.getContext(), context);
 });
 
@@ -442,5 +446,19 @@ test('thrown password mutation error consumes session and still revokes', async 
     ok: false, code: 'network-error', retryable: false, revocation: { ok: true }
   });
   assert.equal(calls, 1);
+  assert.equal(session.getContext(), null);
+});
+
+test('invalidation during revocation preserves confirmed password update result', async () => {
+  const revoke = deferredRecovery();
+  const entered = deferredRecovery();
+  const session = passwordRecovery({ revoke: () => { entered.resolve(); return revoke.promise; } });
+  await session.exchangeRecoveryCode('code', verifier);
+  const pending = session.updatePassword('password');
+  await entered.promise;
+  session.invalidate();
+  assert.equal((await session.exchangeRecoveryCode('new', verifier)).code, 'busy');
+  revoke.resolve({ ok: true });
+  assert.deepEqual(await pending, { ok: true, revocation: { ok: true } });
   assert.equal(session.getContext(), null);
 });
