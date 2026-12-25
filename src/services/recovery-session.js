@@ -61,10 +61,15 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     const onAbort = () => settleAbort(failure('aborted'));
     controller.signal.addEventListener('abort', onAbort, { once: true });
     signal?.addEventListener('abort', cancel, { once: true });
+    const cleanupLateToken = token => {
+      if (credentials?.accessToken !== token
+        && activeOperation?.pendingToken !== token
+        && activeOperation?.mutationToken !== token) revokeToken(token);
+    };
     const perform = async () => {
     try {
       const startedAt = now();
-      const result = await transport.exchangeRecoveryCode(code, verifier, controller.signal);
+      const result = await transport.exchangeRecoveryCode(code, verifier, controller.signal, cleanupLateToken);
       const validToken = value => typeof value === 'string' && /^[^\s]+$/.test(value)
         && !/^(sb_secret_|sbp_|sb_publishable_)/.test(value);
       if (result?.ok === true && validToken(result.data?.access_token)) {
