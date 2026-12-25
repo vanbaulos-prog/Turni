@@ -1,5 +1,5 @@
 // Isolated recovery session. Credentials live only in this closure.
-export function createRecoverySession({ transport } = {}) {
+export function createRecoverySession({ transport, now = Date.now } = {}) {
   let credentials = null;
   let generation = 0;
 
@@ -10,6 +10,10 @@ export function createRecoverySession({ transport } = {}) {
 
   function getContext() {
     if (!credentials) return null;
+    if (!Number.isFinite(now()) || now() >= credentials.expiresAt * 1000) {
+      invalidate();
+      return null;
+    }
     return Object.freeze({ generation });
   }
 
@@ -20,10 +24,11 @@ export function createRecoverySession({ transport } = {}) {
       return failure('invalid-input');
     }
     if (signal?.aborted) return failure('aborted');
-    if (typeof transport?.exchangeRecoveryCode !== 'function') return failure('invalid-configuration');
+    if (typeof transport?.exchangeRecoveryCode !== 'function' || typeof transport?.getUser !== 'function') return failure('invalid-configuration');
 
     invalidate();
     const attempt = generation;
+    const startedAt = now();
     try {
       const result = await transport.exchangeRecoveryCode(code, verifier, signal);
       if (attempt !== generation || signal?.aborted) return failure('aborted');
@@ -39,15 +44,37 @@ export function createRecoverySession({ transport } = {}) {
         || typeof data.refresh_token !== 'string' || !data.refresh_token.trim()) {
         return failure('invalid-response');
       }
-      // Copy only the fields needed by subsequent recovery checkpoints.
-      // Acquisition does not establish a verified identity or expiry.
-      credentials = {
-        accessToken: data.access_token,
-        refreshToken: data.refresh_token,
-        expiresAt: typeof data.expires_at === 'number' ? data.expires_at : null,
-        expiresIn: typeof data.expires_in === 'number' ? data.expires_in : null,
-        userId: typeof data.user?.id === 'string' ? data.user.id : null
+      const validToken = value => typeof value === 'string' && /^[^\s]+$/.test(value)
+        && !/^(sb_secret_|sbp_|sb_publishable_)/.test(value);
+      const userId = data.user?.id;
+      if (!validToken(data.access_token) || !validToken(data.refresh_token)
+        || typeof userId !== 'string' || !userId.trim()
+        || !Number.isFinite(startedAt)
+        || !Number.isSafeInteger(data.expires_at) || data.expires_at <= 0
+        || (data.expires_in !== undefined && (!Number.isSafeInteger(data.expires_in) || data.expires_in <= 0))
+        || (data.token_type !== undefined && (typeof data.token_type !== 'string' || data.token_type.toLowerCase() !== 'bearer'))) {
+        return failure('invalid-response');
+      }
+      const expiresAt = Math.min(data.expires_at,
+        data.expires_in === undefined ? Infinity : startedAt / 1000 + data.expires_in);
+      const accessToken = data.access_token;
+      const refreshToken = data.refresh_token;
+      const expired = () => {
+        const current = now();
+        return !Number.isFinite(current) || current >= expiresAt * 1000;
       };
+      if (expired()) return failure('session-expired');
+      // Supabase validates the access token and supplies the authoritative identity.
+      const verified = await transport.getUser(accessToken, signal);
+      if (attempt !== generation || signal?.aborted) return failure('aborted');
+      if (verified?.ok !== true) {
+        const allowed = ['unauthorized', 'rate-limited', 'network-error', 'aborted', 'request-failed', 'invalid-response'];
+        return failure(allowed.includes(verified?.code) ? verified.code : 'invalid-response',
+          verified?.retryable === true);
+      }
+      if (verified.data?.id !== userId) return failure('identity-mismatch');
+      if (expired()) return failure('session-expired');
+      credentials = { accessToken, refreshToken, expiresAt, userId };
       return { ok: true };
     } catch {
       return attempt !== generation || signal?.aborted
