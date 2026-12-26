@@ -1,3 +1,4 @@
+import { cloudPublicConfig } from './cloud-public-config.js';
 import { createCloudAuthTransport } from './cloud-auth-transport.js';
 import { createCloudSessionProvider } from './cloud-session-provider.js';
 
@@ -16,6 +17,7 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
     getContext: () => provider?.getContext() ?? null,
     isCurrent: result => provider?.isCurrent(result) === true,
     register: async (...args) => registration ? registration.register(...args) : unavailable(),
+    requestPasswordRecovery: async (...args) => registration ? registration.requestPasswordRecovery(...args) : unavailable(),
     signIn: async (...args) => provider ? provider.signIn(...args) : unavailable(),
     refresh: async () => provider ? provider.refresh() : unavailable(),
     signOut: async () => provider ? provider.signOut() : unavailable(),
@@ -28,7 +30,4 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
 export const applicationCloud = createApplicationCloud();
 
 // Public frontend configuration for the development project. RLS enforces access.
-applicationCloud.configure({
-  url: 'https://duksuhxqrdbzqojnbjku.supabase.co',
-  publishableKey: 'sb_publishable_g2m2qBHhyjAe9Vvqn-Japg_nx4juBuB'
-});
+applicationCloud.configure(cloudPublicConfig);

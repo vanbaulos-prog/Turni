@@ -14,6 +14,7 @@ import {
 import { applicationCloud } from './services/application-cloud.js';
 import { createSessionScheduler } from './services/session-scheduler.js';
 import { createAuthenticationLifecycle } from './services/authentication-lifecycle.js';
+import { createRecoveryBootstrap } from './services/recovery-bootstrap.js';
 import { createContextTransition } from './services/context-transition.js';
 import { loadContextData } from './services/context-data.js';
 import { clearContextData, publishContextData } from './services/context-publication.js';
@@ -39,7 +40,7 @@ let authenticationLifecycle;
 let sessionScheduler;
 
 let accountUi;
-function initializeAccountInterface() {
+function initializeAccountInterface(recovery) {
   const viewport = document.getElementById('accountMotionViewport');
   accountUi = createAccountInterface({
     document, getCloudContext: applicationCloud.getContext,
@@ -48,6 +49,10 @@ function initializeAccountInterface() {
     canOpen: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy && !authenticationLifecycle.busy && !applicationPersistence.busy && !contextTransition.busy && !document.querySelectorAll('dialog[open]').length,
     signIn: authenticateCloud, signOut: logoutCloud,
     register: applicationCloud.register,
+    recoveryAvailable: () => recovery.available,
+    requestRecovery: (email, signal) => authenticationLifecycle.requestPasswordRecovery(email, recovery.redirectTo, signal),
+    cancelRecovery: () => authenticationLifecycle.cancelPasswordRecovery(),
+    isPersistenceContextCurrent,
     motion: viewport ? createFadeThroughTransition(viewport) : null,
     cancelCalendarMotion: () => { panelMotion?.cancel(); calendarViewMotion?.cancel(); }
   });
@@ -1319,6 +1324,7 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   syncCalendarPermissions();
   const contextHooks = {
     suspend() {
+      accountUi?.contextChanged();
       if (!suspendCalendarInterface()) throw new Error('Interfaccia non disponibile.');
       closeDayDetail();
       closeCalendarActions();
@@ -1357,12 +1363,17 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   contextTransition = createContextTransition({
     boundary: applicationPersistence, coordinator, ...contextHooks
   });
+  const recovery = createRecoveryBootstrap({
+    transport: applicationCloud, origin: globalThis.location?.origin,
+    redirectTo: document.querySelector('meta[name="turni-recovery-redirect"]')?.content
+  });
   authenticationLifecycle = createAuthenticationLifecycle({
     cloud: applicationCloud, boundary: applicationPersistence, coordinator,
-    transition: contextTransition, suspend: contextHooks.suspend, clear: contextHooks.clear
+    transition: contextTransition, suspend: contextHooks.suspend, clear: contextHooks.clear,
+    recoveryRequest: recovery.recoveryRequest
   });
 
-  initializeAccountInterface();
+  initializeAccountInterface(recovery);
   sessionScheduler = createSessionScheduler({
     getContext: applicationCloud.getContext,
     refresh: refreshCloudSession,

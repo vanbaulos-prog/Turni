@@ -452,3 +452,233 @@ Google e Apple soltanto: pulsanti disabilitati, nessun OAuth attivo, nessuna con
 ### Verifica Account v61
 
 Regressione riferita dall'utente: 871/871, zero fallimenti. Aggiunti cinque casi mirati alla registrazione (trasporto, input, errori sanitizzati, doppio invio, validazione form). Esecuzione pendente. Prima di abilitare il recupero occorre definire callback PKCE o token hash monouso, URL consentiti, gestione sessione di recupero isolata e aggiornamento password; non usare token in cache o log. Google e Apple differiti. Collaudo reale: verificare conferma email, login, logout, tema, tastiera, focus, reduced motion e PWA installata. Non dichiarare completato il recupero o il collaudo senza esito.
+
+## 19. Recupero password — coordinamento dell'invio PKCE
+
+Microintervento implementato a partire dal branch `5.-feature/sviluppo-cloud`, HEAD `121d4557b1f4363380c22101f1ecbf217a158506`, copia di lavoro inizialmente pulita. Il codice locale comprende già generazione/store PKCE (`recovery-pkce.js`), consumo del callback (`recovery-callback.js`), sessione temporanea (`recovery-session.js`) e metodi REST dedicati nel trasporto Auth. Questi moduli restano separati dalla UI di recupero. Il checkpoint Account v61 sopra è storico e non certifica l'esecuzione dei test aggiunti successivamente.
+
+**Contratto mancante affrontato qui:** coordinare esclusivamente generazione, salvataggio del verifier e richiesta del link, così che un tentativo annullato o obsoleto non installi o cancelli lo stato di un tentativo successivo. Nuovo `src/services/recovery-request.js`, non importato dall'app e non aggiunto alla precache. Nessuna modifica a persistenza dei calendari, sessione applicativa, UI, callback o pulizia dei token tardivi esistente. Nessuna nuova dipendenza, migrazione o richiesta remota eseguita per questo incarico.
+
+### Contratto implementato
+
+`createRecoveryRequest({ transport, verifierStore, createPkce? })` richiede il trasporto Auth e lo store del verifier esistenti, iniettati esplicitamente; non crea uno storage. Espone soltanto `request(email, redirectTo, signal?)` e `invalidate()`. Usare un solo coordinatore per store. `createPkce` usa normalmente la generazione S256 già implementata; l'iniezione permette test controllati senza modificare il profilo PKCE.
+
+- Input non valido, redirect non HTTPS/con credenziali/query/hash o signal già annullato: nessuna generazione, scrittura o richiesta; verifier precedente conservato.
+- Un solo invio pendente: il secondo restituisce `busy`, senza sostituire il verifier né inviare un'altra email.
+- All'inizio di un nuovo tentativo accettato si cancella il verifier precedente. Si genera la nuova coppia e si salva il verifier **prima** dell'invio, affinché sia disponibile anche aprendo subito il link ricevuto.
+- Soltanto un invio accettato dal trasporto restituisce `{ ok: true }` e conserva il verifier per il callback monouso e la TTL esistenti. Non si verifica l'esistenza dell'account e non si restituiscono email, verifier, challenge, token o corpi server.
+- Errore di generazione: `pkce-unavailable`. Errore di storage: `recovery-storage-failed`; nessun invio se manca il salvataggio. Gli errori del trasporto sono normalizzati nella whitelist esistente; eccezioni di invio diventano `network-error`, ritentabile. Nessun ritentativo automatico: ogni nuovo tentativo genera un nuovo verifier.
+- Su errore o annullamento si elimina il verifier del tentativo corrente. `invalidate()` incrementa la generazione, libera il tentativo, cancella il verifier e annulla il trasporto; restituisce `{ ok: true }` oppure l'errore sanitizzato di storage. La richiesta annullata termina con `aborted` (o `recovery-storage-failed` se la pulizia fallisce) senza attendere la cooperazione di generazione/trasporto.
+- Il proprietario futuro del flusso deve chiamare `invalidate()` all'uscita o al cambio account/contesto, anche dopo un invio già concluso. Il signal dell'invio viene invece scollegato al termine: un suo annullamento tardivo non cancella il verifier già consegnato al flusso callback.
+- Tutte le continuazioni asincrone controllano identità e generazione del tentativo. Una generazione PKCE tardiva non può salvare il vecchio verifier; successo, errore o eccezione tardivi dell'invio non possono cancellare quello del nuovo tentativo. I risultati contengono solo esito/codice/ritentabilità.
+
+Il coordinatore non acquisisce sessioni, non scambia codici e non aggiorna password. Isolamento della sessione temporanea, invalidazione e revoca delle credenziali tardive nei moduli esistenti restano invariati. Nessun accesso a token amministrativi. La chiusura locale non può annullare una mail già inviata dal server: link di tentativi annullati/sostituiti possono arrivare e risultare inutilizzabili. Un errore ambiguo richiede un nuovo invio esplicito, non il riuso del verifier.
+
+### Test e limiti
+
+Nuovo `tests/recovery-request.test.mjs`, **12 casi predisposti**: ordine salvataggio/invio e risultati privi di credenziali, input/preannullamento, doppio invio, errori sanitizzati, generazione non disponibile, storage non disponibile, invalidazione durante generazione, successi/errori/eccezioni tardivi, abort durante invio, signal scollegato al termine, errore di pulizia e nuovo verifier dopo un tentativo fallito.
+
+**Esito della suite comunicato dall'utente:** 956 test, 956 superati, 0 falliti, 0 cancellati, 0 saltati, 0 todo; durata 53037.0448 ms. Esecuzione a cura dell'utente, non dell'assistente. Il riepilogo non costituisce un collaudo del recupero reale e non attesta un'esecuzione separata dei soli test mirati. Nessun test, controllo sintattico, server o browser eseguito dall'assistente per questo microintervento. Comandi PowerShell conservati per ripetere le verifiche in `C:\Turni\Turni`:
+
+Test mirati, inclusa regressione dei servizi di recupero già presenti:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test --test-timeout=10000 tests/recovery-request.test.mjs tests/recovery-pkce.test.mjs tests/recovery-callback.test.mjs tests/recovery-session.test.mjs tests/cloud-auth-transport.test.mjs
+```
+
+Suite completa applicativa, senza runner remoti Supabase:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test tests/*.test.mjs
+```
+
+La suite locale usa trasporti/store controllati e non prova invio email reale, redirect Supabase, sessionStorage nativo o browser/PWA. Il collegamento contrattuale al lifecycle è implementato nel successivo microintervento sotto; restano configurazione nella composizione dell'app, UI e callback effettivamente servito, URL consentiti/SMTP e collaudo reale separato. Non è promessa la rimozione fisica del verifier se lo storage rifiuta `removeItem`: il servizio segnala l'errore e non invia un nuovo link finché la pulizia iniziale non riesce. Organic, turnazione ciclica a matrice e Statistiche restano nel backlog.
+
+### Collegamento al lifecycle — implementato, test positivi riferiti dall'utente
+
+Incarico successivo limitato al collegamento tra `authentication-lifecycle.js` e il coordinatore di invio. Branch e HEAD ancora `5.-feature/sviluppo-cloud` / `121d4557b1f4363380c22101f1ecbf217a158506`. Preservate le modifiche locali di §19 (piano cloud e due nuovi file del coordinatore/test). La suite 956/956 sopra riguarda lo stato precedente a questo collegamento e non ne certifica i nuovi test.
+
+`createAuthenticationLifecycle` accetta la dipendenza opzionale **`recoveryRequest`**, cioè l'istanza del coordinatore già composto con trasporto e store PKCE. L'istanza deve essere unica per lo store usato anche da `consumeRecoveryCallback`. Il lifecycle non crea né sceglie storage o sessioni temporanee e non riceve verifier, challenge o credenziali nei risultati. Nessun import del coordinatore nel bootstrap, configurazione automatica, UI, modifica dello storage locale o aggiornamento del Service Worker in questo microintervento. La composizione attuale dell'app continua a non fornire questa dipendenza: il recupero non è abilitato all'utente.
+
+Contratto aggiunto:
+
+- **`requestPasswordRecovery(email, redirectTo, signal?)`** delega al coordinatore senza passare per la transizione di autenticazione: nessun `suspend`, pulizia della presentazione, cambio backend o sessione. Il verifier salvato prima dell'invio rimane fino al callback monouso/TTL, anche se il callback arriva prima della risposta dell'invio. Un nuovo invio accettato usa un nuovo verifier e sostituisce quello precedente; un invio concorrente restituisce `busy` e conserva il tentativo in corso. Il signal dell'invio concluso resta scollegato secondo il contratto del coordinatore.
+- **`cancelPasswordRecovery()`** invalida sincronicamente generazione del lifecycle e coordinatore, cancella il verifier e libera il tentativo. Un annullamento esterno tramite signal segue la pulizia del coordinatore. Nessun tentativo automatico di revocare o installare sessioni Auth da questo percorso di solo invio.
+- **Cambio contesto gestito dal lifecycle:** ogni login, refresh, logout e scadenza accettati invalidano il recupero prima di sospendere/pulire la presentazione o invalidare il contesto applicativo. Coperti anche logout durante refresh, cancellazione del refresh e scadenza durante letture cloud. Un'operazione locale occupata resta protetta: una transizione rifiutata con `operation-pending` non cancella il verifier, perché non avviene alcun cambio contesto.
+- L'invio non entra nel flag `busy` delle transizioni Auth: un login/logout può interromperlo senza aspettare la rete. Viceversa una transizione Auth/dati già occupata impedisce nuovi invii con `operation-pending`, senza toccare il verifier.
+- Il lifecycle cattura identità del tentativo e generazione; dopo l'attesa controlla entrambe prima di restituire il risultato. Una continuazione superata restituisce `aborted` e il suo `finally` non libera il tentativo nuovo. Si somma alle protezioni già presenti nel coordinatore prima di salvare il verifier e dopo la risposta del trasporto. Nessun successo, errore o eccezione tardivi possono sostituire/cancellare il verifier corrente.
+- Senza dipendenza configurata, i due metodi restituiscono `recovery-not-configured`; le API di autenticazione esistenti conservano comportamento e risultati. Una dipendenza con metodi mancanti è rifiutata alla costruzione con `TypeError`. Un'eccezione inattesa del coordinatore è sanitizzata in `recovery-request-failed`, con invalidazione del suo stato se il tentativo è ancora corrente.
+- Un fallimento della pulizia PKCE non blocca logout/scadenza e non viene nascosto: il risultato Auth conserva il proprio esito e aggiunge **`recoveryCleanup: { ok: false, code: 'recovery-storage-failed' }`**. L'annullamento esplicito riporta direttamente tale errore. I limiti sulla cancellazione fisica da uno storage indisponibile rimangono quelli sopra; non si promette che il verifier sia stato rimosso quando la pulizia fallisce.
+
+L'invalidazione automatica qui riguarda le transizioni controllate da questo lifecycle. Eventuali cambi di contesto effettuati direttamente da futuri chiamanti esterni dovranno invocare `cancelPasswordRecovery()` prima della mutazione; non è stato introdotto un osservatore globale del contesto. Bootstrap e UI dovranno rispettare questo vincolo e condividere lo stesso store con il callback. Nessuna modifica alle revoche dei token tardivi in `recovery-session.js` o al trasporto REST esistente.
+
+Nuovo **`tests/authentication-recovery.test.mjs`, 17 casi predisposti**. Compone lifecycle, coordinatore, store e parser callback reali con trasporto e storage controllati. Copre conservazione/consumo monouso, nuovo tentativo, annullamento, abort esterno, transizioni Auth, generazione tardiva, esiti tardivi, blocco delle operazioni concorrenti, cloud occupato/local write protetta, logout durante refresh, errori di pulizia, compatibilità senza configurazione, callback prima della risposta e vecchio completamento durante un nuovo invio pendente. Nessun test, controllo sintattico, server, browser o collaudo email eseguito dall'assistente.
+
+**Esito successivo comunicato dall'utente:** tutti i test eseguiti sono passati. Esecuzione a cura dell'utente; non sono stati comunicati conteggio, durata o riepiloghi distinti per test mirati e suite completa. Non si aggiungono quindi totali né attestazioni di assenza di test saltati/cancellati. L'esito positivo riguarda le prove automatiche riferite e non il collaudo reale del recupero password. I comandi seguenti restano disponibili per ripetere le verifiche.
+
+Test mirati da PowerShell in `C:\Turni\Turni`:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test --test-timeout=10000 tests/authentication-recovery.test.mjs tests/authentication-lifecycle.test.mjs tests/cloud-lifecycle-integration.test.mjs tests/recovery-request.test.mjs tests/recovery-pkce.test.mjs tests/recovery-callback.test.mjs tests/recovery-session.test.mjs tests/cloud-auth-transport.test.mjs
+```
+
+Suite completa applicativa, da eseguire separatamente:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test tests/*.test.mjs
+```
+
+Invio email reale, configurazione del redirect, sessionStorage nativo, navigazione callback, browser/PWA e composizione del recupero con la UI restano non provati e fuori da questo collegamento. Nessun commit, push o merge.
+
+## 20. Account — preparazione UI dell'invio del link, con blocco esplicito
+
+Incarico successivo sullo stesso branch e HEAD, con modifiche locali precedenti preservate. Il collegamento contrattuale al lifecycle ha esito positivo riferito dall'utente, come registrato al §19. **Precisazione approvata dall'utente durante questo incarico:** non esiste ancora un callback servito; preparare la UI con invio bloccato e configurazione esplicita. Questo è il perimetro implementato. I precedenti riferimenti ai moduli isolati/non importati descrivono gli stati storici.
+
+### Percorso e bootstrap
+
+Account → **Password dimenticata?** riutilizza il modulo email esistente. La password viene svuotata, nascosta, esclusa dalla validazione e disabilitata; registrazione e provider social vengono nascosti. Il focus va all'email. Titolo, descrizione e istruzioni identificano il recupero; **Invia link di recupero** resta disabilitato nella configurazione consegnata. Un messaggio accessibile spiega che manca il callback. Annulla recupero/Esc ripristinano l'accesso; Indietro e Continua in locale conservano i rispettivi percorsi. Nessuna chiamata Auth viene fatta con il blocco attuale, anche tentando un submit programmatico.
+
+Il nuovo `recovery-bootstrap.js` compone **i servizi esistenti** `createRecoveryRequest` e `createRecoveryVerifierStore`. Riceve il trasporto pubblico di `applicationCloud`, che delega al metodo REST già disponibile; non duplica PKCE né crea una sessione. Il bootstrap inietta il coordinatore nel lifecycle e collega i suoi metodi al componente Account.
+
+Configurazione pubblica: meta HTML **`turni-recovery-redirect`**, attualmente `content=""`. Nessun default verso home, index o un percorso inesistente. Il bootstrap accetta solo un URL assoluto HTTPS della stessa origine, privo di credenziali, query e hash; ignora configurazioni mancanti/non valide senza accedere allo storage. Non legge redirect dalla query/hash dell'utente. Lo store usa `sessionStorage` risolto soltanto all'utilizzo: un accesso negato produce l'errore sanitizzato del coordinatore e non interrompe l'avvio locale. Nessuna memoria sostitutiva che prometta un recupero dopo la navigazione.
+
+La factory riceve un'istanza del trasporto, non chiavi aggiuntive. URL/chiave pubblicabile Supabase già configurati restano quelli esistenti. Non sono state introdotte chiavi, credenziali o JWT nei file. Non viene collegata una sessione temporanea al provider ordinario. IndexedDB, accesso locale e permessi cloud non cambiano.
+
+### Rami predisposti per una futura configurazione valida
+
+I rami seguenti sono implementati ma non abilitati nella configurazione attuale e non collaudati realmente:
+
+- Invio con sola email valida, doppio submit ignorato durante l'attesa; `aria-busy` sul form, con il live status esterno per non sospendere gli annunci di avanzamento. Annulla, Indietro e percorso locale restano disponibili durante l'invio.
+- Esito neutro («Se l'account esiste…»), senza attestare esistenza dell'account o consegna della mail. Errori limitati a testi controllati per rete/rifiuto, rate limit e storage; nessun corpo server visualizzato.
+- Focus iniziale sul comando Annulla mentre l'invio è pendente; al termine torna al submit soltanto se l'utente non ha già spostato il focus su un altro comando. Messaggi nel `role=status`/live region esistente, senza toast o modali aggiuntive.
+- Annulla/Esc invalidano anche un tentativo concluso; uscire dal pannello durante l'attesa annulla l'invio. Il semplice Indietro dopo un esito positivo conserva invece il verifier per il callback, finché scade, viene annullato esplicitamente, sostituito da un nuovo invio o invalidato dal lifecycle.
+- Il componente controlla proprietà del tentativo, visibilità/modo della regione, contesto di persistenza e assenza di una nuova sessione ordinaria prima di presentare risultati. `contextChanged()` viene chiamato dalla sospensione della transizione applicativa; abortisce il tentativo e pulisce la presentazione prima del cambio contesto. Risposte o eccezioni tardive non possono riaprire il recupero, sostituire messaggi successivi o sbloccare un tentativo nuovo.
+
+Nessuna nuova coreografia: resta il Fade Through Account/calendario esistente. Il recupero modifica il modulo email nella stessa superficie con disclosure e feedback statici, senza nuove durate, curve o transizioni di schermata. Campi, pulsanti, focus e contrasto forzato riutilizzano gli stili correnti; nessuna modifica CSS. Contratto aggiornato nel Design System §7.
+
+### Configurazione esterna, prima di abilitare l'invio
+
+1. Implementare e pubblicare un callback HTTPS **sulla stessa origine** dell'app, capace di consumare il verifier e il codice con i servizi dedicati e completare il recupero nella sessione temporanea isolata. La pagina e l'aggiornamento password nella UI non sono parte di questo incarico. Non inserire ancora un URL inventato nel meta.
+2. Nel progetto Supabase di sviluppo: **Authentication → URL Configuration → Redirect URLs**, aggiungere l'URL esatto del callback, compresa la slash finale se prevista; verificare anche Site URL. Nessuna modifica remota eseguita qui. Un redirect non ammesso può portare al fallback Supabase anziché al callback.
+3. Verificare provider Email, template Reset Password e configurazione SMTP/consegna per gli account di prova. Mantenere il percorso PKCE, senza token URL gestiti dal provider ordinario. La configurazione non è una prova di invio o consegna.
+4. Solo quando quel percorso esiste, valorizzare il meta con l'URL pubblico verificato e distribuire una versione coerente. Non inserire token/chiavi/password. Provare nella stessa scheda/browser: `sessionStorage` non è garantito condiviso con nuove schede, altri browser o PWA aperte dai client email.
+
+Riferimenti ufficiali consultati: [Supabase password-based Auth](https://supabase.com/docs/guides/auth/passwords), [Redirect URLs e fallback](https://supabase.com/docs/guides/auth/redirect-urls). Nessun accesso alla dashboard o invio email eseguito.
+
+### Distribuzione e verifiche pendenti
+
+Cache statica **v62, 53 risorse**, con `recovery-bootstrap.js`, `recovery-request.js` e `recovery-pkce.js` nel precache. Strategia cache-first, aggiornamenti differiti e bozze conservati. Il parser callback e la sessione temporanea non sono aggiunti al grafo dell'app finché non viene implementata la loro superficie dedicata. Nessun dato cloud o credenziale nel precache.
+
+**Nessun test, controllo sintattico, server o browser eseguito dall'assistente.** Predisposti 8 nuovi casi UI e 5 casi bootstrap/facciata Auth, oltre agli aggiornamenti del test Service Worker e della fixture DOM del calendario per il meta aggiuntivo. Coprono blocco attuale, email senza password, annullamento/Esc/uscita, esiti neutri, errori, focus, invalidazione del contesto, risultati tardivi, bootstrap senza storage e delega Auth senza installazione di sessioni.
+
+**Esito della suite comunicato dall'utente:** 986 test, 986 superati, 0 falliti, 0 cancellati, 0 saltati, 0 todo; durata 52554.8795 ms. Esecuzione a cura dell'utente. Il riepilogo non attesta un'esecuzione separata dei soli test mirati, invio email reale, callback browser/PWA, accessibilità con screen reader o comportamento nativo dello storage. L'invio resta bloccato con il meta vuoto; nessuna abilitazione o ulteriore implementazione deriva da questo esito. Comandi conservati sotto per ripetere le verifiche.
+
+Test mirati da PowerShell in `C:\Turni\Turni`:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test --test-timeout=10000 tests/account-interface.test.mjs tests/recovery-bootstrap.test.mjs tests/authentication-recovery.test.mjs tests/recovery-request.test.mjs tests/service-worker.test.mjs
+```
+
+Suite completa:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test tests/*.test.mjs
+```
+
+Prova manuale della configurazione consegnata: aprire Account e Password dimenticata?, verificare email focalizzata, password vuota/nascosta, submit disabilitato e avviso del callback; usare Annulla/Esc e Indietro/Continua in locale per tornare all'accesso/calendario. Attesi focus riconoscibile e nessuna richiesta di recupero. Ripetere chiaro/scuro, tastiera e smartphone quando autorizzato dall'utente. Restano aperti screen reader, layout/focus nativi, sessionStorage reale, email, callback browser/PWA e flusso completo di aggiornamento password. Organic, turnazione ciclica a matrice e Statistiche restano nel backlog. Nessun commit, push o merge.
+
+## 21. Callback autonomo e aggiornamento password — implementati, verifiche pendenti
+
+Incarico limitato alla pagina `/recovery/` e al completamento del recupero. Branch `5.-feature/sviluppo-cloud`, HEAD `121d4557b1f4363380c22101f1ecbf217a158506`, modifiche locali precedenti preservate. Il futuro hosting è un progetto Cloudflare Pages separato, con origine prevista `https://turni-cloud-dev.pages.dev/`; disponibilità del nome ancora da verificare. Nessuna configurazione di hosting/DNS, pubblicazione o modifica Supabase effettuata. La versione GitHub Pages attuale resta fuori dall'intervento.
+
+**L'invio email resta bloccato.** `turni-recovery-redirect` nel documento principale conserva `content=""`; esistenza del callback nel repository e risultati dei test non lo abilitano. Il risultato 986/986 del §20 è storico e non certifica questo nuovo codice.
+
+### Pagina e isolamento
+
+- `recovery/index.html` è il documento autonomo. Carica per primo lo script classico bloccante `recovery/boot.js`, dopo la policy HTML `no-referrer` e prima di stili/moduli. Il boot conserva l'URL originario soltanto nella closure e usa subito `history.replaceState` per sostituirlo con l'URL pulito del callback; non attende DOM pronto o caricamento dei moduli. Se la pulizia fallisce, non carica il codice Auth e mostra un errore controllato: non si dichiara che l'URL sia stato rimosso quando il browser rifiuta l'operazione.
+- Il percorso canonico deriva dall'URL dello script `/recovery/boot.js`, non da un redirect scelto nella query. Il target previsto è **`https://turni-cloud-dev.pages.dev/recovery/`**, con slash finale. Il parser esistente verifica origine/percorso HTTPS e accetta soltanto un `code`; rigetta hash, parametri aggiuntivi o ambigui. Il secondo scrub del parser è idempotente e precede il consumo del verifier.
+- `src/recovery-page.js` compone trasporto Auth REST, store PKCE e `createRecoverySession`; `src/components/recovery.js` gestisce la presentazione. Non vengono importati `app.js`, `application-cloud.js`, provider/sessione ordinari o persistenza dei calendari. Nessun token è installato come sessione ordinaria, nessuna normalizzazione o lettura IndexedDB.
+- La configurazione pubblica del progetto di sviluppo, già presente nel client, è spostata senza cambiare valori in `src/services/cloud-public-config.js`. Il client principale e il callback la condividono. Il modulo non costruisce client o sessioni; non sono aggiunti segreti o nuove chiavi. Il callback usa un trasporto dedicato con privilegi utente, senza credenziali amministrative.
+- Il verifier viene letto dallo stesso `sessionStorage`/chiave del flusso di invio, usando lo store esistente con TTL locale di 15 minuti. Viene rimosso prima di rilasciarlo allo scambio. Un solo `start()` per istanza, senza scambi automatici ripetuti: refresh, link riutilizzato o contesto senza verifier richiedono un nuovo link. Il codice non viene scambiato se il parser fallisce.
+- Il codice nell'URL non è sufficiente su un'altra scheda/browser/dispositivo. La pagina spiega il requisito e propone il ritorno relativo al **client di sviluppo**, poi Account → Password dimenticata?. Precisa che l'invio resta ancora bloccato in questa versione. Nessun trasferimento automatico verso il sito pubblicato o tentativo di condividere verifier/credenziali fra contesti.
+
+### Verifica e tentativo di aggiornamento
+
+Il form rimane nascosto fino allo scambio PKCE e alla verifica autorevole dell'identità via `/user`. Identità e scadenza sono controllate dal servizio temporaneo esistente, senza duplicarne la logica. Errori di link, replay, scadenza, verifier mancante e rete sono presentati con messaggi controllati: non si pretende di distinguere tutte le cause di un rifiuto del servizio.
+
+La pagina chiede nuova password e conferma con `autocomplete="new-password"`, etichette e aiuto associato. Nessuna soglia arbitraria di lunghezza/complessità: input richiesto, non composto soltanto da spazi e conferma identica; i vincoli effettivi restano autorevoli sul server. Gli errori locali lasciano disponibile la sessione verificata e focalizzano il campo pertinente. La scadenza è ricontrollata prima del salvataggio, al focus della finestra e al ritorno in visibilità; non è introdotto un polling o un refresh della sessione temporanea.
+
+Il tentativo valido usa `updatePassword` esistente. Campi svuotati e nuovamente mascherati subito dopo l'avvio; doppio invio respinto. La sessione viene consumata dal servizio prima della mutazione e revocata con logout **locale alla sessione temporanea**, indipendente dal signal di aggiornamento. Al termine il controller invalida comunque il proprio contesto. Un rifiuto remoto o esito ambiguo non ripristina la sessione: occorre un nuovo link per un altro tentativo remoto.
+
+Un successo noto resta successo anche se la revoca remota non è confermata; il messaggio distingue la chiusura locale dalla revoca remota. Un errore di rete o annullamento durante l'aggiornamento non garantisce il rollback della password sul server: la pagina invita a provare l'accesso e, se necessario, richiedere un nuovo link. Nessun risultato positivo è mostrato prima del successo restituito dal servizio.
+
+Annulla, Esc, link di ritorno e `pagehide` invalidano la generazione del controller, annullano l'operazione, svuotano i campi e chiamano l'invalidazione della sessione. Le risposte tardive non riaprono il form né sostituiscono il messaggio di annullamento. Revoca dei token tardivi e proprietà della sessione rimangono nel servizio già esistente. La pulizia remota è tentata ma non garantita su chiusura della pagina/assenza di rete; il JWT già emesso può mantenere validità residua lato server. Un ripristino dalla back-forward cache non riavvia automaticamente lo scambio.
+
+### Interfaccia e PWA
+
+Pagina statica con form/feedback immediati e navigazione nativa fra documenti: nessuna nuova animazione, curva o durata. Token, card, controlli, focus e layout mobile usano `styles/base.css`. Il boot applica il tema di sistema con i token esistenti, senza inizializzare il gestore dell'app né accedere alle preferenze LocalStorage.
+
+Il focus iniziale va al titolo se l'utente non si è già spostato; dopo la verifica passa alla password soltanto se il titolo è ancora attivo. Durante il tentativo passa ad Annulla solo quando proveniva dai controlli del recupero; il completamento riporta al titolo se il controllo attivo sta per essere nascosto. Il link di ritorno non perde il proprio focus a causa di un esito asincrono. Live region unica esterna al form, `aria-busy` sul form durante la mutazione, validazione nativa e messaggi testuali. Nessuna verifica screen reader o di focus nativo dichiarata.
+
+Cache principale aggiornata a **v63, 54 risorse** soltanto perché l'estrazione della configurazione aggiunge un import necessario al grafo del client. Strategia e attivazione differita invariate. Documento/boot/controller/entry del callback restano **fuori dal precache**, non viene registrato un altro Service Worker dalla pagina. Le navigazioni `/recovery/`, i relativi parametri e le richieste Auth passano alla rete: nessun fallback al documento principale, caching di codici, password, JWT o risposte Auth. Una prima apertura del callback senza rete non può completarsi; se il documento non viene caricato, nemmeno lo scrub JavaScript può essere garantito. La pagina, quando caricata, richiede comunque rete per Auth. Il supporto offline del callback non è promesso.
+
+### Verifiche predisposte e residue
+
+**24 nuovi casi aggiunti:** 17 in `tests/recovery-page.test.mjs` e 7 in `tests/recovery-entry.test.mjs`. Compongono controller/sessione/store/parser reali con trasporto e DOM controllati; il boot classico è esercitato tramite VM con il solo loader di modulo sostituito. Inclusi scrub prima di caricamento/Auth, cleanup rifiutato, parametri ambigui, verifier mancante/scaduto, avvio singolo, identità pendente/rifiutata, conferma password, salvataggio, chiusura, revoca incerta, scadenza, annullamento, pagehide, conservazione del focus e credenziali tardive. Un caso compone anche il vero trasporto REST con fetch sintetico. Nessuna richiesta a Supabase reale.
+
+Il test Service Worker è aggiornato per v63/54 risorse e per il passaggio senza intercettazione di callback e richieste Auth. **Nessun test, controllo sintattico, server o browser eseguito dall'assistente.**
+
+**Esito della suite comunicato dall'utente:** 1010 test, 1010 superati, 0 falliti, 0 cancellati, 0 saltati, 0 todo; durata 52680.2088 ms. Esecuzione a cura dell'utente con `node --test` dalla radice del repository. Il riepilogo non attesta un'esecuzione separata dei soli test mirati né prove reali di email, callback browser/PWA, storage nativo o screen reader. L'invio email resta bloccato; questo esito non autorizza pubblicazione o modifiche Supabase.
+
+Da PowerShell in `C:\Turni\Turni`, test mirati:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test --test-timeout=10000 tests/recovery-page.test.mjs tests/recovery-entry.test.mjs tests/recovery-callback.test.mjs tests/recovery-session.test.mjs tests/recovery-bootstrap.test.mjs tests/service-worker.test.mjs
+```
+
+Suite completa:
+
+```powershell
+& 'C:\Program Files\nodejs\node.exe' --test tests/*.test.mjs
+```
+
+Restano pubblicazione del client separato, verifica nome Pages, route reale e slash/query, configurazione Supabase e template/SMTP, abilitazione futura dell'invio, email reale, browser/Android/PWA installata, apertura fra schede/dispositivi, sessionStorage nativo, accessibilità e resa chiaro/scuro/contrasto forzato. La futura configurazione hosting dovrà applicare `Cache-Control: no-store` e `Referrer-Policy: no-referrer` alla pagina callback: il meta HTML non configura la cache HTTP/CDN e il passaggio attraverso il Service Worker non certifica gli header del server. L'eventuale callback aperto dalla PWA non è garantito nello stesso contesto che conserva il verifier. Nessun file di configurazione Cloudflare Pages creato, nessun intervento sulle fasi del backlog, commit, push o merge.
+
+## 22. Artefatto statico locale per Pages — preparato, non pubblicato
+
+Incarico successivo sul branch `5.-feature/sviluppo-cloud`, HEAD `121d4557b1f4363380c22101f1ecbf217a158506`, con modifiche locali precedenti preservate. Il callback ha esito positivo 1010/1010 riferito dall'utente al §21. Questo incarico aggiunge soltanto packaging statico e documentazione: applicazione, IndexedDB, Supabase, GitHub Pages attuale e blocco dell'invio email restano invariati. Cache applicativa ancora **v63, 54 risorse**: nessun cambiamento runtime richiede un incremento.
+
+Nuovi `scripts/build-static.mjs`, `scripts/static/404.html`, `scripts/static/_headers`, `tests/static-artifact.test.mjs` e [istruzioni di build/Pages](static-artifact.md). `.gitignore` esclude `dist-pages/`, record locale di ownership e directory tecniche di staging/backup. Il presente paragrafo aggiorna lo stato storico del §21: i due file di supporto hosting sono ora preparati per l'output, senza aver creato il progetto Pages o applicato impostazioni remote.
+
+La procedura non usa npm, non esegue app/SW e non effettua richieste di rete. Raccoglie i grafi dei documenti principale e callback con sole risorse pubbliche raggiungibili, controlla riferimenti assoluti/relativi, maiuscole, dipendenze dinamiche nel modello letterale adottato, scope/start URL del manifest e corrispondenza esatta del precache. I link di ritorno vengono controllati senza fondere il grafo callback con quello dell'app. Vengono respinti percorsi privati, symlink/junction, import non risolvibili e pattern concreti di credenziali private; la configurazione pubblica del client resta una risorsa necessaria già esistente.
+
+L'artefatto comprende un vero `404.html` alla radice, senza script o redirect automatico, per evitare il fallback SPA del futuro hosting su percorsi inesistenti. `_headers` predispone `Cache-Control: no-store` e `Referrer-Policy: no-referrer` su `/recovery` e `/recovery/*`. Sono file dell'output; gli header effettivi e i redirect del CDN rimangono da provare sull'URL pubblico. Nessun `_redirects` o rewrite al client attualmente pubblicato.
+
+La scrittura avviene in staging e sostituisce soltanto un output riconosciuto dal record `.dist-pages-owner.json`, tenuto **fuori** dalla cartella pubblica. Prima di rimuovere directory generate vengono verificati target assoluti reali dentro il workspace. Un output/record inatteso ferma la procedura e viene preservato. Nessuna cancellazione del repository o dei dati applicativi.
+
+**Esecuzioni effettive:** build locale e ricostruzioni eseguite con uscita 0, inclusa la versione conclusiva della procedura. Output generato in `C:\Turni\Turni\dist-pages`, **63 file**, di cui 54 nel precache e 10 nel grafo callback (con dipendenze condivise, quindi non sommabili). Manifest risolto a `/`, callback a `/recovery/`, invio email disabilitato. Verificato con Git che output e record locale siano ignorati. I controlli incorporati nella build sono ispezioni testuali/filesystem dei percorsi e delle risorse, non controlli sintattici JavaScript né prove HTTP.
+
+**16 test aggiunti in `tests/static-artifact.test.mjs`.** Coprono composizione e byte invariati, esclusioni, ricostruzione/pulizia dei residui, output non riconosciuto, errori di raccolta, import dinamici, riferimenti privati, credenziali sintetiche accidentali, manifest, precache/documento SW, blocco invio, isolamento callback, case dei percorsi e 404/header. Nessuna suite o test mirato, controllo sintattico, server o browser avviato dall'assistente.
+
+**Esito successivo della suite comunicato dall'utente:** 1026 test, 1026 superati, 0 falliti, 0 cancellati, 0 saltati, 0 todo; durata 52997.1987 ms. Esecuzione a cura dell'utente con `node --test`. Non attesta un'esecuzione separata dei soli test mirati né verifiche HTTP, hosting, email reale, browser/PWA o accessibilità. L'artefatto resta non pubblicato e l'invio email bloccato; nessuna operazione remota è autorizzata da questo esito.
+
+Valori da inserire **in seguito** nel progetto Cloudflare Pages separato:
+
+| Campo | Valore |
+| --- | --- |
+| Repository | `vanbaulos-prog/Turni` |
+| Branch | `5.-feature/sviluppo-cloud` |
+| Root directory | Radice del repository |
+| Framework | None |
+| Build command | `node scripts/build-static.mjs` |
+| Build output directory | `dist-pages` |
+
+Comandi PowerShell dalla radice già usata dall'utente:
+
+```powershell
+node scripts/build-static.mjs
+node --test tests/static-artifact.test.mjs
+node --test
+```
+
+Solo il primo comando è stato eseguito dall'assistente. Nessun progetto Pages, deploy, DNS, Supabase, commit, push o merge effettuato. Restano da controllare sull'origine pubblica: contenuto/branch servito, `/recovery/` e slash/query, veri HTTP 404, MIME dei moduli, header/redirect, scope/worker/PWA e assenza di intercettazione Auth. Invio reale e abilitazione email restano fuori perimetro. La procedura completa e la lista delle verifiche pubbliche sono in [static-artifact.md](static-artifact.md).

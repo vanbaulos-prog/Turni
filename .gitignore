@@ -3,3 +3,9 @@
 
 # Pagina diagnostica temporanea
 /web-share-diagnostica.html
+
+# Artefatto locale Cloudflare Pages e cartelle tecniche della build
+/dist-pages/
+/.dist-pages-owner.json
+/.dist-pages-stage-*/
+/.dist-pages-backup-*/

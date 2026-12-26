@@ -187,8 +187,8 @@ test('il precache include tutte le risorse locali dichiarate e gli import transi
   const requests = worker.installRequests;
   const urls = new Set(requests.map(request => request.url));
   const expected = appResourceUrls();
-  assert.equal(cacheName, 'turni-gloria-v61');
-  assert.equal(requests.length, 50);
+  assert.equal(cacheName, 'turni-gloria-v63');
+  assert.equal(requests.length, 54);
   assert.equal(urls.size, requests.length, 'Ogni risorsa deve comparire una sola volta');
   assert.ok(expected.has(preferencesUrl.href), 'Il grafo degli import deve scoprire il modulo delle preferenze');
   assert.ok(urls.has(preferencesUrl.href), 'Il precache deve includere il modulo delle preferenze');
@@ -376,6 +376,11 @@ test('richieste estranee, altre navigazioni e richieste non GET passano al brows
     ['https://other.example/turni/src/app.js'],
     ['/other-app/index.html', { mode: 'navigate' }],
     ['./pagina-inesistente', { mode: 'navigate' }],
+    ['./recovery/?code=synthetic-code', { mode: 'navigate' }],
+    ['./recovery/index.html?code=synthetic-code', { mode: 'navigate' }],
+    ['./recovery/boot.js'],
+    ['./auth/v1/user'],
+    ['https://project.example/auth/v1/token?grant_type=pkce', { method: 'POST' }],
     ['./src/non-precaricato.js'],
     ['./styles/non-precaricato.css'],
     ['./src/app.js', { method: 'POST' }]

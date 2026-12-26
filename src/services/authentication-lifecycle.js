@@ -1,24 +1,39 @@
 // The presentation hooks must be synchronous and keep interaction suspended
 // until the context transition has successfully published the new snapshot.
-export function createAuthenticationLifecycle({ cloud, boundary, coordinator, transition, suspend, clear }) {
+export function createAuthenticationLifecycle({ cloud, boundary, coordinator, transition, suspend, clear, recoveryRequest = null }) {
+  if (recoveryRequest !== null && (typeof recoveryRequest?.request !== 'function'
+    || typeof recoveryRequest?.invalidate !== 'function')) throw new TypeError('invalid-recovery-request');
   let pending = false;
   let refreshing = false;
   let cancellation = false;
   let refreshTask = null;
+  let recoveryGeneration = 0;
+  let recoveryAttempt = null;
   const failure = code => ({ ok: false, code });
+  function invalidateRecovery() {
+    recoveryGeneration += 1;
+    recoveryAttempt = null;
+    try {
+      const result = recoveryRequest?.invalidate();
+      return result?.ok === false ? failure('recovery-storage-failed') : { ok: true };
+    } catch { return failure('recovery-storage-failed'); }
+  }
+  const withRecoveryCleanup = (result, cleanup) => cleanup.ok ? result : { ...result, recoveryCleanup: cleanup };
+
   async function run(operation) {
     if (pending || boundary.busy || coordinator.busy || transition.busy) return failure('operation-pending');
     pending = true;
     cancellation = false;
+    const cleanup = invalidateRecovery();
     try {
       suspend();
       clear();
       // Invalidate the application context before any asynchronous authentication.
       boundary.transition('supabase');
       boundary.applicationContext.invalidate();
-      return await operation();
+      return withRecoveryCleanup(await operation(), cleanup);
     } catch (error) {
-      return failure(error?.code ?? 'authentication-failed');
+      return withRecoveryCleanup(failure(error?.code ?? 'authentication-failed'), cleanup);
     } finally {
       pending = false;
     }
@@ -31,6 +46,27 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
     return transition.change('supabase');
   }
   return Object.freeze({
+    async requestPasswordRecovery(email, redirectTo, signal) {
+      if (!recoveryRequest) return failure('recovery-not-configured');
+      if (pending || boundary.busy || coordinator.busy || transition.busy) return failure('operation-pending');
+      if (recoveryAttempt) return failure('busy');
+      const attempt = { generation: recoveryGeneration };
+      recoveryAttempt = attempt;
+      try {
+        const result = await recoveryRequest.request(email, redirectTo, signal);
+        // A completed send may resume here after logout/cancellation and a new send.
+        if (recoveryAttempt !== attempt || attempt.generation !== recoveryGeneration) return failure('aborted');
+        return result;
+      } catch {
+        if (recoveryAttempt !== attempt || attempt.generation !== recoveryGeneration) return failure('aborted');
+        return withRecoveryCleanup(failure('recovery-request-failed'), invalidateRecovery());
+      } finally {
+        if (recoveryAttempt === attempt) recoveryAttempt = null;
+      }
+    },
+    cancelPasswordRecovery() {
+      return recoveryRequest ? invalidateRecovery() : failure('recovery-not-configured');
+    },
     signIn: (email, password) => run(() => authenticate(() => cloud.signIn(email, password))),
     refresh() {
       if (refreshTask) return refreshTask;
@@ -46,20 +82,23 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
     cancelRefresh() {
       if (!refreshing) return false;
       cancellation = true;
+      invalidateRecovery();
       cloud.invalidate();
       boundary.applicationContext.invalidate();
       return true;
     },
     async signOut() {
       if (refreshing) {
+        const cleanup = invalidateRecovery();
         cancellation = true;
         boundary.applicationContext.invalidate();
         const revoked = await cloud.signOut();
         await refreshTask;
-        return run(async () => {
+        const result = await run(async () => {
           const local = await transition.change('local');
           return local.ok ? { ...local, remoteLogoutOk: revoked?.ok === true } : local;
         });
+        return withRecoveryCleanup(result, cleanup);
       }
       return run(async () => {
         const result = await cloud.signOut();
@@ -70,11 +109,12 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
     expire() {
       // A cloud read may be pending, but never interrupt a local write.
       if (!pending && boundary.applicationContext.getContext?.()?.backend !== 'local' && (boundary.busy || coordinator.busy)) {
+        const cleanup = invalidateRecovery();
         cloud.invalidate();
         boundary.applicationContext.invalidate();
         suspend();
         clear();
-        return Promise.resolve(failure('session-expired'));
+        return Promise.resolve(withRecoveryCleanup(failure('session-expired'), cleanup));
       }
       return run(async () => {
         cloud.invalidate();

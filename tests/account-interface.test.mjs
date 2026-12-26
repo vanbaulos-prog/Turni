@@ -11,14 +11,15 @@ function fixture(overrides = {}) {
       setAttribute(k,v) { this.attributes[k] = v; },
       addEventListener(k,v) { this.handlers[k] = v; },
       reportValidity() { return this.valid !== false; },
-      focus() { this.focused = true; },
-      fire(k) { this.handlers[k]({ preventDefault() {} }); }
+      focus() { this.focused = true; document.activeElement = this; },
+      fire(k, properties = {}) { this.handlers[k]({ preventDefault() {}, ...properties }); }
     });
     return elements.get(id);
   }
   const events = [];
+  const document = { getElementById: element, querySelector: element, activeElement: null };
   const ui = createAccountInterface({
-    document: { getElementById: element, querySelector: element },
+    document,
     getCloudContext: () => null, getPersistenceContext: () => ({ backend: 'local' }),
     isSuspended: () => false, canOpen: () => true,
     signIn: async () => ({ ok: true }), signOut: async () => ({ ok: true }),
@@ -26,7 +27,7 @@ function fixture(overrides = {}) {
       play(ticket, incoming) { events.push(['play', incoming]); } },
     ...overrides
   });
-  return { element, events, ui };
+  return { element, events, ui, document };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -107,4 +108,153 @@ test('invalid registration form does not submit', () => {
   element('openAccount').fire('click');
   element('accountForm').valid = false;
   element('accountRegister').fire('click');
+});
+
+test('recovery is reachable but send remains blocked without explicit callback configuration', async () => {
+  const { element } = fixture({ requestRecovery: () => assert.fail('must not send') });
+  element('openAccount').fire('click');
+  element('accountPassword').value = 'synthetic';
+  element('accountRecovery').fire('click');
+  assert.equal(element('accountPassword').value, '');
+  assert.equal(element('accountPassword').disabled, true);
+  assert.equal(element('accountPassword').required, false);
+  assert.equal(element('accountSubmit').disabled, true);
+  assert.equal(element('accountEmail').focused, true);
+  assert.match(element('accountStatus').textContent, /callback.*configurato/);
+  element('accountForm').fire('submit');
+  await settle();
+  element('accountRecoveryCancel').fire('click');
+  assert.equal(element('accountPassword').required, true);
+  assert.equal(element('accountSubmit').disabled, false);
+});
+
+test('configured recovery validates only email and presents a neutral result without changing session', async () => {
+  let calls = 0;
+  const { element, document } = fixture({ recoveryAvailable: () => true,
+    signIn: () => assert.fail('must not sign in'), requestRecovery: async (email, signal) => {
+      calls++;
+      assert.equal(email, 'a@example.invalid');
+      assert.equal(signal.aborted, false);
+      return { ok: true, data: { private: 'do not display' } };
+    } });
+  element('openAccount').fire('click');
+  element('accountEmail').value = ' a@example.invalid ';
+  element('accountPassword').valid = false;
+  element('accountRecovery').fire('click');
+  element('accountForm').fire('submit');
+  assert.equal(element('accountForm').attributes['aria-busy'], 'true');
+  assert.equal(element('accountSubmit').disabled, true);
+  assert.equal(element('accountRecoveryCancel').disabled, false);
+  await settle();
+  assert.equal(calls, 1);
+  assert.equal(element('accountPanel').hidden, false);
+  assert.match(element('accountStatus').textContent, /Se l’account esiste/);
+  assert.doesNotMatch(element('accountStatus').textContent, /private|do not display/);
+  assert.equal(document.activeElement, element('accountSubmit'));
+  assert.equal(element('accountForm').attributes['aria-busy'], 'false');
+});
+
+test('invalid email prevents recovery and a rapid double submit sends once', async () => {
+  let calls = 0;
+  let release;
+  const { element } = fixture({ recoveryAvailable: () => true,
+    requestRecovery: () => { calls++; return new Promise(resolve => { release = resolve; }); } });
+  element('openAccount').fire('click');
+  element('accountRecovery').fire('click');
+  element('accountEmail').valid = false;
+  element('accountForm').fire('submit');
+  assert.equal(calls, 0);
+  element('accountEmail').valid = true;
+  element('accountForm').fire('submit');
+  element('accountForm').fire('submit');
+  assert.equal(calls, 1);
+  release({ ok: true });
+  await settle();
+});
+
+test('cancel and Escape abort recovery and late results cannot reopen the view or replace its message', async () => {
+  for (const action of ['cancel', 'escape', 'close', 'local']) {
+    let release, signal;
+    let cancelled = 0;
+    const { element, ui } = fixture({ recoveryAvailable: () => true,
+      requestRecovery: (_email, value) => { signal = value; return new Promise(resolve => { release = resolve; }); },
+      cancelRecovery: () => { cancelled++; return { ok: true }; } });
+    element('openAccount').fire('click');
+    element('accountRecovery').fire('click');
+    element('accountForm').fire('submit');
+    if (action === 'escape') element('accountPanel').fire('keydown', { key: 'Escape' });
+    else element(action === 'cancel' ? 'accountRecoveryCancel' : action === 'close' ? 'accountClose' : 'accountLocal').fire('click');
+    assert.equal(signal.aborted, true);
+    assert.equal(cancelled, 1);
+    ui.show('Nuova schermata');
+    release({ ok: true });
+    await settle();
+    assert.equal(element('accountStatus').textContent, 'Nuova schermata');
+    assert.equal(element('accountSubmit').textContent, 'Accedi');
+  }
+});
+
+test('context change suppresses a late result and clears recovery without publishing its success', async () => {
+  let release;
+  let valid = true;
+  let cancelled = 0;
+  const { element } = fixture({ recoveryAvailable: () => true,
+    isPersistenceContextCurrent: () => valid,
+    requestRecovery: () => new Promise(resolve => { release = resolve; }),
+    cancelRecovery: () => { cancelled++; return { ok: true }; } });
+  element('openAccount').fire('click');
+  element('accountRecovery').fire('click');
+  element('accountForm').fire('submit');
+  valid = false;
+  release({ ok: true });
+  await settle();
+  assert.equal(cancelled, 1);
+  assert.equal(element('accountStatus').textContent, '');
+  assert.equal(element('accountForm').attributes['aria-busy'], 'false');
+});
+
+test('context lifecycle hook clears recovery immediately and an old exception cannot overwrite the next view', async () => {
+  let reject, signal;
+  const { element, ui } = fixture({ recoveryAvailable: () => true,
+    requestRecovery: (_email, value) => { signal = value; return new Promise((_resolve, fail) => { reject = fail; }); } });
+  element('openAccount').fire('click');
+  element('accountRecovery').fire('click');
+  element('accountForm').fire('submit');
+  ui.contextChanged();
+  assert.equal(signal.aborted, true);
+  ui.show('Sessione cambiata');
+  reject(new Error('private response'));
+  await settle();
+  assert.equal(element('accountStatus').textContent, 'Sessione cambiata');
+});
+
+test('recovery errors are sanitized and closing a successful request preserves its verifier ownership', async () => {
+  let cancelled = 0;
+  let next = { ok: false, code: 'rate-limited', data: { private: 'secret' } };
+  const { element } = fixture({ recoveryAvailable: () => true, requestRecovery: async () => next,
+    cancelRecovery: () => { cancelled++; return { ok: true }; } });
+  element('openAccount').fire('click');
+  element('accountRecovery').fire('click');
+  element('accountForm').fire('submit');
+  await settle();
+  assert.match(element('accountStatus').textContent, /Troppe richieste/);
+  next = { ok: true };
+  element('accountForm').fire('submit');
+  await settle();
+  element('accountClose').fire('click');
+  assert.equal(element('accountPanel').hidden, true);
+  assert.equal(cancelled, 0);
+});
+
+test('recovery completion does not steal focus from another available command', async () => {
+  let release;
+  const { element, document } = fixture({ recoveryAvailable: () => true,
+    requestRecovery: () => new Promise(resolve => { release = resolve; }) });
+  element('openAccount').fire('click');
+  element('accountRecovery').fire('click');
+  element('accountForm').fire('submit');
+  element('accountClose').focus();
+  release({ ok: true });
+  await settle();
+  assert.equal(document.activeElement, element('accountClose'));
 });

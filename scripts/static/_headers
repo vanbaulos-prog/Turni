@@ -1,0 +1,7 @@
+/recovery
+  Cache-Control: no-store
+  Referrer-Policy: no-referrer
+
+/recovery/*
+  Cache-Control: no-store
+  Referrer-Policy: no-referrer

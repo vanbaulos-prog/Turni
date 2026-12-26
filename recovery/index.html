@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Recupero password — Turni di sviluppo</title>
+  <!-- Scrub before loading styles/modules. This page never loads the main app. -->
+  <script src="./boot.js"></script>
+  <link rel="stylesheet" href="../styles/base.css">
+</head>
+<body>
+  <main class="account-panel card" aria-labelledby="recoveryTitle">
+    <h1 id="recoveryTitle" tabindex="-1">Recupero password</h1>
+    <p>Client cloud di sviluppo Turni. Questa pagina usa una sessione di recupero separata dall’accesso ordinario.</p>
+    <form id="recoveryForm" hidden>
+      <div class="field">
+        <label for="recoveryPassword">Nuova password</label>
+        <input id="recoveryPassword" type="password" autocomplete="new-password" required aria-describedby="recoveryPasswordHelp">
+      </div>
+      <div class="field">
+        <label for="recoveryConfirmation">Conferma nuova password</label>
+        <input id="recoveryConfirmation" type="password" autocomplete="new-password" required aria-describedby="recoveryPasswordHelp">
+      </div>
+      <p id="recoveryPasswordHelp">Le password devono coincidere. I requisiti della password sono verificati dal servizio. Dopo un tentativo occorre un nuovo link per riprovare.</p>
+      <button id="recoverySubmit" class="primary-btn" type="submit">Aggiorna password</button>
+    </form>
+    <p id="accountStatus" role="status" aria-live="polite" aria-atomic="true">Preparazione della verifica del link…</p>
+    <button id="recoveryCancel" class="secondary-btn" type="button" disabled>Annulla recupero</button>
+    <p><a id="recoveryReturn" href="../">Torna al client di sviluppo / richiedi un nuovo link</a></p>
+    <p>Per un nuovo link, torna al client di sviluppo nello stesso browser e apri <strong>Account → Password dimenticata?</strong>. Un link aperto in un’altra scheda, browser o dispositivo può non trovare il verifier.</p>
+    <p>L’invio di nuovi link resta bloccato in questa versione fino alla pubblicazione e alla configurazione del redirect in Supabase.</p>
+    <noscript>Per verificare il link e aggiornare la password occorre JavaScript. Nessun aggiornamento è stato avviato.</noscript>
+  </main>
+</body>
+</html>

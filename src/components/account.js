@@ -1,4 +1,5 @@
-export function createAccountInterface({ document, getCloudContext, getPersistenceContext, isSuspended, canOpen, signIn, signOut, register, motion, cancelCalendarMotion = () => {} }) {
+export function createAccountInterface({ document, getCloudContext, getPersistenceContext, isSuspended, canOpen, signIn, signOut, register, motion, cancelCalendarMotion = () => {},
+  recoveryAvailable = () => false, requestRecovery, cancelRecovery = () => ({ ok: true }), isPersistenceContextCurrent = () => true }) {
   const panel = document.getElementById('accountPanel');
   const opener = document.getElementById('openAccount');
   if (!panel || !opener) return;
@@ -12,6 +13,46 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   const submit = document.getElementById('accountSubmit');
   const registerButton = document.getElementById('accountRegister');
   const toggle = document.getElementById('accountPasswordToggle');
+  const recoveryButton = document.getElementById('accountRecovery');
+  const recoveryCancel = document.getElementById('accountRecoveryCancel');
+  let recoveryMode = false;
+  let recoveryAttempt = null;
+  function renderMode() {
+    form.hidden = !!getCloudContext();
+    document.getElementById('accountDescription').textContent = recoveryMode ? 'Richiedi un link per recuperare l’accesso.'
+      : getCloudContext() ? 'Sessione cloud attiva. I calendari sono attualmente in sola lettura.' : 'Accedi ai tuoi calendari cloud e condivisi.';
+    document.getElementById('accountTitle').textContent = recoveryMode ? 'Recupero password' : 'Account Turni';
+    document.getElementById('accountPasswordField').hidden = recoveryMode;
+    document.getElementById('accountProviders').hidden = recoveryMode;
+    document.getElementById('accountRecoveryInstructions').hidden = !recoveryMode;
+    registerButton.hidden = recoveryMode;
+    recoveryButton.hidden = recoveryMode;
+    recoveryCancel.hidden = !recoveryMode;
+    password.required = !recoveryMode;
+    email.setAttribute('aria-describedby', recoveryMode ? 'accountRecoveryInstructions accountRecoveryNote' : '');
+    submit.textContent = recoveryMode ? 'Invia link di recupero' : 'Accedi';
+    [email,password,submit,local,close,toggle,registerButton,recoveryButton,recoveryCancel].forEach(control => { control.disabled = busy; });
+    if (recoveryMode) {
+      password.disabled = true;
+      submit.disabled = busy || !recoveryAvailable();
+      // These controls can cancel a send without waiting for its response.
+      recoveryCancel.disabled = close.disabled = local.disabled = false;
+    }
+  }
+  function stopRecovery(cancelSaved = false) {
+    const attempt = recoveryAttempt;
+    recoveryAttempt = null;
+    attempt?.controller.abort();
+    let result = { ok: true };
+    if (attempt || cancelSaved) {
+      try { result = cancelRecovery(); } catch { result = { ok: false }; }
+    }
+    if (attempt) {
+      busy = false;
+      form.setAttribute('aria-busy', 'false');
+    }
+    return result;
+  }
   function resetPassword() {
     password.value = '';
     password.type = 'password';
@@ -19,6 +60,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     toggle.setAttribute('aria-pressed', 'false');
   }
   toggle.addEventListener('click', () => {
+    if (recoveryMode || busy) return;
     const visible = password.type === 'password';
     password.type = visible ? 'text' : 'password';
     toggle.textContent = visible ? 'Nascondi' : 'Mostra';
@@ -26,6 +68,9 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   });
   let busy = false;
   function show(message = '') {
+    stopRecovery();
+    recoveryMode = false;
+    renderMode();
     const changing = panel.hidden;
     if (changing) { motion?.cancel(); cancelCalendarMotion(); }
     const ticket = changing ? motion?.prepare(app) : null;
@@ -41,6 +86,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     if (changing) motion?.play(ticket, panel);
   }
   function hide() {
+    if (recoveryAttempt) { stopRecovery(); renderMode(); }
     if (isSuspended() || busy) return;
     resetPassword();
     email.value = '';
@@ -55,7 +101,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     if (busy) return;
     busy = true;
     panel.setAttribute('aria-busy', 'true');
-    [email,password,submit,local,close,toggle,registerButton].forEach(control => { control.disabled = true; });
+    renderMode();
     status.textContent = 'Operazione in corso…';
     try {
       const result = await action();
@@ -67,7 +113,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
       resetPassword();
       busy = false;
       panel.setAttribute('aria-busy', 'false');
-      [email,password,submit,local,close,toggle,registerButton].forEach(control => { control.disabled = false; });
+      renderMode();
     }
   }
   opener.addEventListener('click', () => {
@@ -75,19 +121,88 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     show();
   });
   close.addEventListener('click', hide);
+  function cancelRecoveryView() {
+    if (!recoveryMode) return;
+    const cleanup = stopRecovery(recoveryAvailable());
+    recoveryMode = false;
+    renderMode();
+    status.textContent = cleanup?.ok === false ? 'Pulizia del recupero non riuscita. Riprova prima di richiedere un altro link.' : '';
+    email.focus();
+  }
+  recoveryButton.addEventListener('click', () => {
+    if (busy || getCloudContext()) return;
+    resetPassword();
+    recoveryMode = true;
+    renderMode();
+    status.textContent = recoveryAvailable() ? '' : 'Invio non disponibile: il callback di recupero non è ancora configurato.';
+    email.focus();
+  });
+  recoveryCancel.addEventListener('click', cancelRecoveryView);
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && recoveryMode) { event.preventDefault(); cancelRecoveryView(); }
+  });
+  async function sendRecovery() {
+    if (busy || panel.hidden || !recoveryMode || getCloudContext()) return;
+    if (!recoveryAvailable() || !requestRecovery) {
+      status.textContent = 'Invio non disponibile: il callback di recupero non è ancora configurato.';
+      return;
+    }
+    if (!email.reportValidity()) return;
+    const captured = getPersistenceContext();
+    const attempt = { controller: new AbortController() };
+    recoveryAttempt = attempt;
+    busy = true;
+    form.setAttribute('aria-busy', 'true');
+    renderMode();
+    resetPassword();
+    status.textContent = 'Richiesta del link in corso…';
+    recoveryCancel.focus();
+    const current = () => recoveryAttempt === attempt && !panel.hidden && recoveryMode;
+    const sameContext = () => !getCloudContext() && (captured ? isPersistenceContextCurrent(captured) : !getPersistenceContext());
+    try {
+      const result = await requestRecovery(email.value.trim(), attempt.controller.signal);
+      if (!current()) return;
+      if (!sameContext()) { stopRecovery(true); status.textContent = ''; renderMode(); return; }
+      status.textContent = result?.ok ? 'Richiesta ricevuta. Se l’account esiste, riceverai un link per il recupero. Aprilo nello stesso browser e nella stessa scheda.'
+        : result?.code === 'rate-limited' ? 'Troppe richieste. Attendi prima di riprovare.'
+          : result?.code === 'recovery-storage-failed' ? 'Il browser non consente di conservare il recupero. Nessun nuovo invio disponibile: verifica lo storage e riprova.'
+            : 'Richiesta non riuscita. Riprova o annulla il recupero.';
+    } catch {
+      if (current()) {
+        if (!sameContext()) { stopRecovery(true); status.textContent = ''; renderMode(); return; }
+        status.textContent = 'Richiesta non riuscita. Riprova o annulla il recupero.';
+      }
+    } finally {
+      if (current()) {
+        recoveryAttempt = null;
+        busy = false;
+        form.setAttribute('aria-busy', 'false');
+        renderMode();
+        if (document.activeElement === recoveryCancel) submit.focus();
+      }
+    }
+  }
   form.addEventListener('submit', event => {
     event.preventDefault();
+    if (recoveryMode) { void sendRecovery(); return; }
     void run(() => signIn(email.value.trim(), password.value));
   });
   registerButton.addEventListener('click', () => {
-    if (!register || busy || getCloudContext()) return;
+    if (!register || busy || recoveryMode || getCloudContext()) return;
     if (!form.reportValidity()) return;
     void run(() => register(email.value.trim(), password.value), 'Richiesta ricevuta. Se necessario, verifica la tua email prima di accedere.');
   });
   local.addEventListener('click', () => {
+    if (recoveryAttempt) { stopRecovery(); renderMode(); }
     if (getPersistenceContext()?.backend === 'local' && !isSuspended()) hide();
     else void run(signOut);
   });
-  return { show };
+  return { show, contextChanged() {
+    stopRecovery(recoveryMode && recoveryAvailable());
+    recoveryMode = false;
+    status.textContent = '';
+    resetPassword();
+    renderMode();
+  } };
 }
 

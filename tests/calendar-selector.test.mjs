@@ -222,6 +222,7 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
     querySelector(selector) {
       if (selector === '.app') return app;
       if (selector === 'meta[name="theme-color"]') return meta;
+      if (selector === 'meta[name="turni-recovery-redirect"]') return { content: '' };
       if (selector === '.progress') return progress;
       if (selector === 'input[name="manualInsertionMode"][value="all-day"]') return radio;
       assert.fail('Unexpected selector: ' + selector);

@@ -1,5 +1,7 @@
 # TURNI — Specifica normativa di adozione del Material Motion System
 
+**Checkpoint applicativo attuale:** cache v63, 54 risorse (piano cloud §21), dopo il callback autonomo `/recovery/`. Navigazione nativa fra documenti, disclosure e feedback statici; nessuna nuova coreografia o variazione dei parametri. Il Fade Through Account/calendario resta invariato e l'invio email resta bloccato. Suite eseguita dall'utente: 1010/1010 superati, zero fallimenti, cancellazioni e test saltati. L'esito precedente 986/986 riguarda la preparazione UI v62; indicazioni delle fasi precedenti storiche. Le prove visive, browser/PWA e di accessibilità reale restano aperte.
+
 ## 1. Autorità e stato della Fase 9.9.4a
 
 Material Motion è lo standard normativo di TURNI. Questo documento formalizza l'adozione di specifiche e implementazioni ufficiali, senza definire un sistema di movimento alternativo. Si applica retroattivamente agli effetti esistenti e a ogni nuova animazione, transizione, gesture o cambiamento di stato.
