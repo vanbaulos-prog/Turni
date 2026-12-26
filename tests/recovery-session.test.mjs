@@ -6,7 +6,7 @@ import { createRecoverySession } from '../src/services/recovery-session.js';
 test('recovery session starts without an authenticated context', () => {
   assert.equal(createRecoverySession().getContext(), null);
 });
-test('invalidation is safe without acquired credentials', () => {
+test('invalidation is safe without acquired  credentials', () => {
   const session = createRecoverySession();
   session.invalidate();
   session.invalidate();
