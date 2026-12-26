@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f6f1fa">
-  <!-- Leave empty until a same-origin HTTPS recovery callback is deployed and allowed in Supabase. -->
-  <meta name="turni-recovery-redirect" content="">
+  <!-- Sending is also guarded by the exact development origin in recovery-bootstrap.js. -->
+  <meta name="turni-recovery-redirect" content="https://turni-cloud-dev.pages.dev/recovery/">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Turni Gloria">
@@ -68,7 +68,7 @@
       <button class="outline-btn" type="button" id="accountRegister">Crea account</button>
       <button class="secondary-btn" type="button" id="accountRecovery" aria-describedby="accountRecoveryNote">Password dimenticata?</button>
       <button class="secondary-btn" type="button" id="accountRecoveryCancel" hidden>Annulla recupero</button>
-      <small id="accountRecoveryNote">L’invio richiede un callback di recupero configurato.</small>
+      <small id="accountRecoveryNote">Invio disponibile solo sul client https://turni-cloud-dev.pages.dev/.</small>
       <div id="accountProviders">
       <hr class="form-divider">
       <button class="outline-btn" type="button" disabled>Continua con Google</button>

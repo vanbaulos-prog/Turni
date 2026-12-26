@@ -1,6 +1,8 @@
 # TURNI — Design System e visione progettuale
 
-**Checkpoint applicativo attuale:** cache v64, 54 risorse, rete prima e shell installata come fallback offline (piano cloud §23), revisione non ancora verificata. La suite precedente eseguita dall'utente ha superato 1026/1026 test; non verifica la v64. L'invio resta bloccato. I riferimenti delle fasi precedenti sono storici. Verifiche reali ancora aperte.
+**Revisione corrente v65 (non verificata):** invio recupero PKCE abilitato esclusivamente su `https://turni-cloud-dev.pages.dev`, callback esatto `/recovery/`; esclusi GitHub Pages, localhost e altre origini. Cache v65, 54 risorse, attivazione differita e motion invariati. Hosting e redirect Supabase dichiarati configurati dall'utente, non verificati dall'assistente. Il checkpoint v64 e i precedenti blocchi dell'invio riportati sotto sono storici e superati solo su questa origine. Nessuna prova email/browser/PWA o screen reader attestata. Contratto e procedura nel piano cloud §24.
+
+**Checkpoint precedente v64:** 54 risorse, rete prima e shell installata come fallback offline (piano cloud §23). La suite precedente eseguita dall'utente ha superato 1026/1026 test; non verifica la v64 o la v65. L'invio era bloccato. I riferimenti delle fasi precedenti sono storici. Verifiche reali ancora aperte.
 
 ## 1. Autorità, ambito e stato
 

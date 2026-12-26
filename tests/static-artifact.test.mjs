@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, readdir, unlink, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, unlink, rm, realpath, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
-import { buildStaticArtifact, planStaticArtifact } from '../scripts/build-static.mjs';
+import { buildStaticArtifact, planStaticArtifact, renameWithRetry } from '../scripts/build-static.mjs';
 
 const sourcePlan = await planStaticArtifact();
 const templateSources = new Map([['404.html', 'scripts/static/404.html'], ['_headers', 'scripts/static/_headers']]);
@@ -22,7 +22,7 @@ async function fixture(t) {
     await writeFile(path, content);
   }
   for (const [file, bytes] of sourcePlan.files) await put(templateSources.get(file) ?? file, bytes);
-  return { root, put, build: () => buildStaticArtifact({ rootDir: root }),
+  return { root, put, build: renameOptions => buildStaticArtifact({ rootDir: root }, renameOptions),
     read: file => readFile(join(root, ...file.split('/')), 'utf8') };
 }
 async function inventory(root, prefix = '') {
@@ -48,7 +48,8 @@ test('artifact contains the two entry graphs, exact precache, 404 and headers, w
   assert.equal(result.precacheResources, sourcePlan.precache.length);
   assert.equal(result.pwaScope, '/');
   assert.equal(result.callbackPath, '/recovery/');
-  assert.equal(result.recoveryEmailEnabled, false);
+  assert.equal(result.recoveryEmailEnabled, true);
+  assert.equal(result.recoveryEmailOrigin, 'https://turni-cloud-dev.pages.dev');
   for (const [file, expected] of sourcePlan.files) {
     const bytes = await readFile(join(s.root, 'dist-pages', ...file.split('/')));
     assert.ok(bytes.equals(expected), file);
@@ -73,6 +74,70 @@ test('repeated build replaces only owned output and removes stale generated file
   const second = await s.build();
   assert.deepEqual(second, first);
   assert.deepEqual(await inventory(join(s.root, 'dist-pages')), first.files);
+  assert.equal((await readdir(s.root)).some(name => /^\.dist-pages-(stage|backup)-/.test(name)), false);
+});
+
+test('Windows transient rename locks retry with a bounded delay', async () => {
+  for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+    const waits = [];
+    let calls = 0;
+    await renameWithRetry('source', 'target', { platform: 'win32',
+      wait: async ms => { waits.push(ms); },
+      renameOperation: async (source, target) => {
+        assert.equal(source, 'source'); assert.equal(target, 'target');
+        if (++calls < 3) throw Object.assign(new Error('synthetic lock'), { code });
+      } });
+    assert.equal(calls, 3);
+    assert.deepEqual(waits, [50, 100]);
+  }
+});
+
+test('permanent Windows errors stop after six attempts; other errors and platforms are not retried', async () => {
+  for (const [platform, code, expectedCalls] of [['win32', 'EPERM', 6], ['win32', 'ENOENT', 1], ['linux', 'EPERM', 1]]) {
+    let calls = 0;
+    const waits = [];
+    const failure = Object.assign(new Error('synthetic rename failure'), { code });
+    await assert.rejects(renameWithRetry('source', 'target', { platform,
+      wait: async ms => { waits.push(ms); },
+      renameOperation: async () => { calls++; throw failure; }
+    }), error => error === failure);
+    assert.equal(calls, expectedCalls);
+    assert.equal(waits.length, expectedCalls - 1);
+  }
+});
+
+test('a transient stage publication lock preserves the atomic output and cleans staging', async t => {
+  const s = await fixture(t);
+  await s.build();
+  let blocked = false;
+  await s.build({ platform: 'win32', wait: async () => {},
+    renameOperation: async (source, target) => {
+      if (!blocked && basename(source).startsWith('.dist-pages-stage-')) {
+        blocked = true;
+        throw Object.assign(new Error('synthetic scanner lock'), { code: 'EPERM' });
+      }
+      await rename(source, target);
+    } });
+  assert.equal(blocked, true);
+  assert.equal(await s.read('dist-pages/index.html'), sourcePlan.files.get('index.html').toString());
+  assert.equal((await readdir(s.root)).some(name => /^\.dist-pages-(stage|backup)-/.test(name)), false);
+});
+
+test('exhausted publication retries restore the previous output and remove the failed stage', async t => {
+  const s = await fixture(t);
+  await s.build();
+  await s.put('dist-pages/previous-marker.txt', 'synthetic previous output');
+  let failures = 0;
+  await assert.rejects(s.build({ platform: 'win32', wait: async () => {},
+    renameOperation: async (source, target) => {
+      if (basename(source).startsWith('.dist-pages-stage-')) {
+        failures++;
+        throw Object.assign(new Error('synthetic persistent lock'), { code: 'EPERM' });
+      }
+      await rename(source, target);
+    } }), /synthetic persistent lock/);
+  assert.equal(failures, 6);
+  assert.equal(await s.read('dist-pages/previous-marker.txt'), 'synthetic previous output');
   assert.equal((await readdir(s.root)).some(name => /^\.dist-pages-(stage|backup)-/.test(name)), false);
 });
 
@@ -142,12 +207,12 @@ test('Service Worker root document cannot point at a different route', async t =
   await assert.rejects(s.build(), /Service Worker document must resolve/);
 });
 
-test('the main recovery email gate must stay empty', async t => {
+test('the main recovery email redirect cannot target another deployment', async t => {
   const s = await fixture(t);
   const html = await s.read('index.html');
-  await s.put('index.html', html.replace('name="turni-recovery-redirect" content=""',
+  await s.put('index.html', html.replace('name="turni-recovery-redirect" content="https://turni-cloud-dev.pages.dev/recovery/"',
     'name="turni-recovery-redirect" content="https://example.invalid/recovery/"'));
-  await assert.rejects(s.build(), /Recovery email must remain blocked/);
+  await assert.rejects(s.build(), /Recovery email redirect must match/);
 });
 
 test('callback graph cannot initialize the ordinary application', async t => {

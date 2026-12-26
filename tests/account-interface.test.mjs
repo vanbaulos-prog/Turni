@@ -120,7 +120,7 @@ test('recovery is reachable but send remains blocked without explicit callback c
   assert.equal(element('accountPassword').required, false);
   assert.equal(element('accountSubmit').disabled, true);
   assert.equal(element('accountEmail').focused, true);
-  assert.match(element('accountStatus').textContent, /callback.*configurato/);
+  assert.match(element('accountStatus').textContent, /Invio non disponibile su questa origine/);
   element('accountForm').fire('submit');
   await settle();
   element('accountRecoveryCancel').fire('click');

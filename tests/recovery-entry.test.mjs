@@ -94,7 +94,7 @@ test('callback document and import graph remain independent of main application 
   }
   assert.equal(graph.has(new URL('src/services/recovery-session.js', root).href), true);
   const mainHtml = readFileSync(new URL('index.html', root), 'utf8');
-  assert.match(mainHtml, /name="turni-recovery-redirect" content=""/);
+  assert.match(mainHtml, /name="turni-recovery-redirect" content="https:\/\/turni-cloud-dev\.pages\.dev\/recovery\/"/);
 });
 
 test('entry with missing verifier scrubs the callback without network, ordinary provider or persistent writes', async () => {

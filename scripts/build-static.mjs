@@ -138,7 +138,9 @@ export async function planStaticArtifact({ rootDir = repositoryRoot } = {}) {
     if (callback.has(forbidden)) throw new Error('Callback graph crosses the application boundary');
   }
   const index = files.get('index.html').toString('utf8');
-  if (!/<meta\s+name="turni-recovery-redirect"\s+content=""\s*>/.test(index)) throw new Error('Recovery email must remain blocked');
+  if (!/<meta\s+name="turni-recovery-redirect"\s+content="https:\/\/turni-cloud-dev\.pages\.dev\/recovery\/"\s*>/.test(index)) {
+    throw new Error('Recovery email redirect must match the development callback exactly');
+  }
   const worker = files.get('sw.js').toString('utf8');
   const documentReference = worker.match(/const APP_DOCUMENT\s*=\s*new URL\(\s*['"]([^'"]+)['"]\s*,\s*APP_SCOPE\s*\)/);
   // The canonical HTTP route / and its physical index.html are the same
@@ -177,8 +179,27 @@ async function removeManaged(root, path) {
   await rm(path, { recursive: true, force: false });
 }
 
+// Windows scanners/indexers can temporarily hold a newly written directory.
+// Keep rename atomic: never replace it with a copy/delete workaround.
+export async function renameWithRetry(source, target, {
+  renameOperation = rename,
+  wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  platform = process.platform
+} = {}) {
+  const delays = [50, 100, 200, 400, 800];
+  for (let attempt = 0; ; attempt++) {
+    try { return await renameOperation(source, target); }
+    catch (error) {
+      if (platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)
+        || attempt === delays.length) throw error;
+      await wait(delays[attempt]);
+    }
+  }
+}
+
 /** Fixed output, staged replacement, and an ownership record outside public output. */
-export async function buildStaticArtifact(options = {}) {
+export async function buildStaticArtifact(options = {}, renameOptions = {}) {
+  const move = (source, target) => renameWithRetry(source, target, renameOptions);
   const plan = await planStaticArtifact(options);
   const { root, files } = plan;
   const output = join(root, 'dist-pages');
@@ -203,16 +224,17 @@ export async function buildStaticArtifact(options = {}) {
     if (!ownership) await writeFile(owner, ownerRecord, { flag: 'wx' });
     if (existing) {
       backup = join(root, '.dist-pages-backup-' + randomUUID());
-      await rename(output, backup);
+      await move(output, backup);
     }
-    await rename(stage, output);
+    await move(stage, output);
     outputReady = true;
     if (backup) { await removeManaged(root, backup); backup = null; }
     return { output: 'dist-pages', files: [...files.keys()].sort(), cacheName: plan.cacheName,
       precacheResources: plan.precache.length, callbackResources: plan.callback.size,
-      pwaScope: '/', callbackPath: '/recovery/', recoveryEmailEnabled: false };
+      pwaScope: '/', callbackPath: '/recovery/', recoveryEmailEnabled: true,
+      recoveryEmailOrigin: 'https://turni-cloud-dev.pages.dev' };
   } finally {
-    if (!outputReady && backup && !(await optionalStat(output))) await rename(backup, output);
+    if (!outputReady && backup && !(await optionalStat(output))) await move(backup, output);
     if (await optionalStat(stage)) await removeManaged(root, stage);
   }
 }

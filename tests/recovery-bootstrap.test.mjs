@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRecoveryBootstrap } from '../src/services/recovery-bootstrap.js';
 import { createApplicationCloud } from '../src/services/application-cloud.js';
+import { createAuthenticationLifecycle } from '../src/services/authentication-lifecycle.js';
 
-const origin = 'https://example.invalid';
-const redirectTo = origin + '/Turni/recovery/';
+const origin = 'https://turni-cloud-dev.pages.dev';
+const redirectTo = origin + '/recovery/';
 const pair = { verifier: 'A'.repeat(43), challenge: 'a'.repeat(43) };
 function fixture() {
   const values = new Map();
@@ -22,7 +23,7 @@ test('empty configuration leaves recovery unavailable without touching storage o
     getStorage: () => assert.fail('storage must remain untouched') });
   assert.deepEqual(bootstrap, { available: false, redirectTo: null, recoveryRequest: null });
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /name="turni-recovery-redirect" content=""/);
+  assert.ok(html.includes('name="turni-recovery-redirect" content="' + redirectTo + '"'));
 });
 
 test('bootstrap rejects non-HTTPS, cross-origin and ambiguous redirects', () => {
@@ -30,6 +31,73 @@ test('bootstrap rejects non-HTTPS, cross-origin and ambiguous redirects', () => 
     'https://other.invalid/recovery/', redirectTo + '?code=x', redirectTo + '#token',
     'https://user:password@example.invalid/recovery/']) {
     assert.equal(createRecoveryBootstrap({ origin, redirectTo: redirect }).available, false);
+  }
+});
+
+test('only the exact development HTTPS origin is enabled, even with a same-origin callback elsewhere', () => {
+  for (const excluded of ['https://vanbaulos-prog.github.io', 'http://localhost:3000',
+    'https://localhost', 'http://127.0.0.1:8080', 'http://turni-cloud-dev.pages.dev',
+    'https://preview.turni-cloud-dev.pages.dev', 'https://turni-cloud-dev.pages.dev:8443',
+    'https://other.pages.dev', 'null', undefined]) {
+    for (const target of [redirectTo, excluded + '/recovery/']) {
+      assert.equal(createRecoveryBootstrap({ origin: excluded, redirectTo: target,
+        getStorage: () => assert.fail('excluded origins cannot touch storage') }).available, false);
+    }
+  }
+});
+
+test('development origin rejects callback aliases, query, credentials and missing trailing slash', () => {
+  for (const target of ['', origin + '/recovery', origin + '/recovery/index.html',
+    origin + '/other/', redirectTo + '?next=x', redirectTo + '#x',
+    'https://user:password@turni-cloud-dev.pages.dev/recovery/']) {
+    assert.equal(createRecoveryBootstrap({ origin, redirectTo: target }).available, false);
+  }
+});
+
+test('configured coordinator cannot override the exact callback or erase an existing verifier', async () => {
+  const { storage, values } = fixture();
+  const calls = [];
+  const bootstrap = createRecoveryBootstrap({ origin, redirectTo, getStorage: () => storage,
+    createPkce: async () => pair, transport: { async requestPasswordRecovery(...args) {
+      calls.push(args); return { ok: true };
+    } } });
+  await bootstrap.recoveryRequest.request('a@example.invalid', redirectTo);
+  assert.equal((await bootstrap.recoveryRequest.request('a@example.invalid', origin + '/other/')).code, 'invalid-input');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][2], redirectTo);
+  assert.equal(values.size, 1);
+});
+
+test('allowed deployment uses lifecycle cancellation; late replies cannot replace a newer verifier', async () => {
+  for (const outcome of ['success', 'failure', 'exception']) {
+    const { storage, values } = fixture();
+    let release, reject, entered;
+    const pending = new Promise((resolve, fail) => { release = resolve; reject = fail; });
+    const sending = new Promise(resolve => { entered = resolve; });
+    let attempts = 0;
+    const signals = [];
+    const bootstrap = createRecoveryBootstrap({ origin, redirectTo, getStorage: () => storage,
+      createPkce: async () => ({ verifier: (++attempts === 1 ? 'A' : 'B').repeat(43), challenge: pair.challenge }),
+      transport: { requestPasswordRecovery(email, _challenge, target, signal) {
+        assert.equal(target, redirectTo);
+        signals.push(signal);
+        if (email === 'old@example.invalid') { entered(); return pending; }
+        return Promise.resolve({ ok: true });
+      } } });
+    const lifecycle = createAuthenticationLifecycle({ recoveryRequest: bootstrap.recoveryRequest,
+      cloud: {}, boundary: { busy: false }, coordinator: { busy: false }, transition: { busy: false } });
+    const old = lifecycle.requestPasswordRecovery('old@example.invalid', redirectTo);
+    await sending;
+    lifecycle.cancelPasswordRecovery();
+    assert.equal(signals[0].aborted, true);
+    assert.equal(values.size, 0);
+    assert.equal((await old).code, 'aborted');
+    assert.equal((await lifecycle.requestPasswordRecovery('new@example.invalid', redirectTo)).ok, true);
+    if (outcome === 'exception') reject(new Error('synthetic late error'));
+    else release(outcome === 'success' ? { ok: true } : { ok: false, code: 'network-error' });
+    await pending.catch(() => {});
+    await Promise.resolve();
+    assert.equal(JSON.parse([...values.values()][0]).verifier, 'B'.repeat(43));
   }
 });
 

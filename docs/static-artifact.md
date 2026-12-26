@@ -2,9 +2,9 @@
 
 ## Stato e perimetro
 
-Procedura locale pronta per un progetto **Cloudflare Pages separato**, senza pubblicazioni o modifiche al progetto Supabase e a GitHub Pages. Origine prevista `https://turni-cloud-dev.pages.dev/`; il nome va ancora verificato. Il callback previsto è `https://turni-cloud-dev.pages.dev/recovery/`.
+Il progetto **Cloudflare Pages separato** è pubblicato su `https://turni-cloud-dev.pages.dev/` e `/recovery/` è raggiungibile, secondo conferma dell'utente. Site URL e Redirect URL esatto sono configurati in turni-dev secondo la stessa conferma; non verificati né modificati dall'assistente. Il callback è `https://turni-cloud-dev.pages.dev/recovery/`.
 
-Il codice applicativo viene copiato senza trasformazioni. L'invio email resta bloccato: la build richiede `turni-recovery-redirect` vuoto e rifiuta una sorgente che lo abiliti. La configurazione pubblica del client, già esistente, è necessaria; chiavi amministrative, JWT, password, configurazioni locali e fixture non fanno parte dell'artefatto. Nessuna nuova dipendenza npm.
+Il codice applicativo viene copiato senza trasformazioni. Dalla v65 la build richiede il redirect esatto `https://turni-cloud-dev.pages.dev/recovery/`; il bootstrap abilita l'invio solo su quell'origine HTTPS, bloccandolo su GitHub Pages, localhost e altre origini. Il riepilogo `recoveryEmailEnabled: true` significa configurato per la sola `recoveryEmailOrigin`, non disponibile su ogni hosting. La configurazione pubblica del client, già esistente, è necessaria; chiavi amministrative, JWT, password, configurazioni locali e fixture non fanno parte dell'artefatto. Nessuna nuova dipendenza npm.
 
 ## Build riproducibile
 
@@ -36,6 +36,8 @@ La presenza di `404.html` disabilita il fallback SPA automatico di Cloudflare Pa
 
 ## Protezione dell'output
 
+**Correzione Windows successiva alla v65, non verificata:** l'utente ha eseguito 1033 test, 1032 superati e 1 fallito (`repeated build...`) con EPERM durante rename stage → dist-pages, già nella prima build del caso. L'errore è compatibile con un lock temporaneo, ma il processo che lo causa non è identificato. Le rinomine di pubblicazione, backup e ripristino ritentano solo su Windows per EPERM/EACCES/EBUSY: massimo 6 tentativi, attese 50/100/200/400/800 ms (1550 ms complessivi, oltre al tempo delle operazioni). Un errore persistente viene restituito; non vengono aggirati permessi, copiate directory al posto del rename o cancellati dati non riconosciuti. Ownership, percorsi verificati e rollback restano obbligatori. Quattro test aggiunti per retry, limiti/errori esclusi, pubblicazione con lock sintetico e ripristino dell'output precedente dopo esaurimento. Nessun test o build eseguito dall'assistente. Nessun aggiornamento runtime/cache richiesto.
+
 La build raccoglie e valida prima tutte le risorse. Scrive poi in una directory temporanea nello stesso workspace e sostituisce l'output soltanto quando completo. I file emessi hanno contenuti deterministici per gli stessi input, senza timestamp o identificatori casuali dentro l'artefatto. Non esegue minificazione, bundling o modifica dei file applicativi.
 
 Il record `.dist-pages-owner.json`, **esterno all'output e ignorato da Git**, identifica la directory generata. Un `dist-pages/` preesistente senza quel record, un record inatteso o una directory collegata altrove vengono rifiutati, senza cancellazione automatica. Le directory tecniche `.dist-pages-stage-*` e `.dist-pages-backup-*` sono anch'esse ignorate; la rimozione è limitata a directory reali verificate dentro il workspace. Non vengono rimossi dati dell'applicazione o altri percorsi.
@@ -64,7 +66,7 @@ La futura integrazione Git pubblicherà solo contenuti committati e presenti sul
 
 I test costruiscono copie sintetiche in directory temporanee e non modificano l'output reale o i dati dell'app. **Non eseguiti dall'assistente.** Nessun controllo sintattico, server o browser avviato.
 
-L'utente ha comunicato l'esito della suite completa con `node --test`: **1026/1026 superati**, 0 falliti, 0 cancellati, 0 saltati, 0 todo, durata **52997.1987 ms**. Nessun riepilogo distinto dei soli test mirati comunicato. Le verifiche sull'URL pubblico elencate sotto rimangono aperte; l'artefatto non è stato pubblicato e l'invio email resta bloccato.
+Esito storico della suite completa comunicato dall'utente: **1026/1026 superati**, 0 falliti, 0 cancellati, 0 saltati, 0 todo, durata **52997.1987 ms**. Non certifica la v65. Stato attuale e procedura di recupero reale nel piano cloud §24; nessun test o build eseguito dall'assistente per la v65.
 
 Test mirati:
 
@@ -80,12 +82,12 @@ node --test
 
 ## Controlli da fare sull'URL pubblico dopo autorizzazione al deploy
 
-1. `/` serve il client di sviluppo, con `turni-recovery-redirect` ancora vuoto e invio bloccato. Verificare che non sia il sito GitHub Pages attuale.
+1. `/` serve il client di sviluppo, con redirect esatto e invio abilitato solo sulla sua origine dopo il deploy v65. Verificare che non sia il sito GitHub Pages attuale e che lì il comando resti disabilitato.
 2. `/recovery/` serve il documento autonomo. Senza verifier deve mostrare il percorso per richiedere un nuovo link, senza inizializzare l'app. Verificare anche la canonicalizzazione di `/recovery` e `/recovery/index.html`, conservazione della query e assenza di redirect alla versione pubblicata.
 3. Un percorso inesistente restituisce **HTTP 404** con il documento dedicato, non HTTP 200 con la home. Verificare che il link di ritorno resti sulla nuova origine.
 4. Moduli e CSS rispondono con MIME corretti, senza fallback HTML. Verificare anche le dipendenze dinamiche dell'app e del callback su hosting Linux, sensibile alle maiuscole.
 5. Controllare gli header effettivi del callback e dei redirect. Le regole `_headers` non certificano la risposta finale del CDN e i redirect possono avere precedenza sugli header.
-6. Manifest e registrazione del worker risolvono `/`; confrontare le 54 risorse del precache v64 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
-7. Solo in incarico successivo: configurazione Supabase, eventuale abilitazione invio e prova reale con account sintetici. Restano da provare browser/Android/PWA installata, storage per scheda, link su altri dispositivi, focus e screen reader. L'origine e lo scope corretti non garantiscono che il client email riapra il contesto con il verifier.
+6. Manifest e registrazione del worker risolvono `/`; confrontare le 54 risorse del precache v65 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
+7. Eseguire la prova reale con account sintetico descritta nel piano cloud §24. Restano da provare browser/Android/PWA installata, storage per scheda, link su altri dispositivi, focus e screen reader. L'origine e lo scope corretti non garantiscono che il client email riapra il contesto con il verifier.
 
 Nessun test di questa procedura locale certifica questi risultati HTTP, PWA o Supabase reali.

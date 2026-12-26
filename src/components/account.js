@@ -134,7 +134,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     resetPassword();
     recoveryMode = true;
     renderMode();
-    status.textContent = recoveryAvailable() ? '' : 'Invio non disponibile: il callback di recupero non è ancora configurato.';
+    status.textContent = recoveryAvailable() ? '' : 'Invio non disponibile su questa origine o con questa configurazione. Usa il client https://turni-cloud-dev.pages.dev/.';
     email.focus();
   });
   recoveryCancel.addEventListener('click', cancelRecoveryView);
@@ -144,7 +144,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   async function sendRecovery() {
     if (busy || panel.hidden || !recoveryMode || getCloudContext()) return;
     if (!recoveryAvailable() || !requestRecovery) {
-      status.textContent = 'Invio non disponibile: il callback di recupero non è ancora configurato.';
+      status.textContent = 'Invio non disponibile su questa origine o con questa configurazione. Usa il client https://turni-cloud-dev.pages.dev/.';
       return;
     }
     if (!email.reportValidity()) return;
