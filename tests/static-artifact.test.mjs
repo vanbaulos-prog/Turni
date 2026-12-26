@@ -138,7 +138,7 @@ test('precache drift is rejected before output replacement', async t => {
 test('Service Worker root document cannot point at a different route', async t => {
   const s = await fixture(t);
   const worker = await s.read('sw.js');
-  await s.put('sw.js', worker.replace("new URL('./index.html', APP_SCOPE)", "new URL('./recovery/index.html', APP_SCOPE)"));
+  await s.put('sw.js', worker.replace("new URL('./', APP_SCOPE)", "new URL('./recovery/index.html', APP_SCOPE)"));
   await assert.rejects(s.build(), /Service Worker document must resolve/);
 });
 

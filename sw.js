@@ -1,9 +1,10 @@
-const CACHE_NAME = 'turni-gloria-v63';
+const CACHE_NAME = 'turni-gloria-v64';
 const APP_SCOPE = new URL(self.registration.scope);
-const APP_DOCUMENT = new URL('./index.html', APP_SCOPE);
+const APP_DOCUMENT = new URL('./', APP_SCOPE);
+const APP_DOCUMENT_ALIAS = new URL('./index.html', APP_SCOPE);
 
 const APP_SHELL = [
-  './index.html',
+  './',
   './manifest.webmanifest',
   './icons/logoIcon.png',
   './styles/base.css',
@@ -87,16 +88,30 @@ self.addEventListener('fetch', event => {
 
   let cacheKey;
   if (request.mode === 'navigate') {
-    if (url.pathname !== APP_SCOPE.pathname && url.pathname !== APP_DOCUMENT.pathname) return;
+    if (url.pathname !== APP_DOCUMENT.pathname && url.pathname !== APP_DOCUMENT_ALIAS.pathname) return;
     cacheKey = APP_DOCUMENT.href;
   } else {
     cacheKey = APP_RESOURCES.get(url.pathname);
     if (!cacheKey || cacheKey === APP_DOCUMENT.href) return;
   }
 
-  event.respondWith(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.match(cacheKey))
-      .then(cached => cached || fetch(request))
-  );
+  event.respondWith((async () => {
+    try {
+      // Pages redirects index.html to /. Fetch the canonical document directly,
+      // including when the original navigation used the index.html alias.
+      const target = request.mode === 'navigate' ? APP_DOCUMENT.href : request;
+      const response = await fetch(target, { cache: 'no-cache', redirect: 'follow' });
+      // A followed redirect is not usable by every navigation request mode.
+      if (request.mode === 'navigate' && response.redirected) {
+        return new Response(await response.arrayBuffer(), {
+          status: response.status, statusText: response.statusText, headers: response.headers
+        });
+      }
+      return response;
+    } catch (error) {
+      const cached = await caches.open(CACHE_NAME).then(cache => cache.match(cacheKey));
+      if (cached) return cached;
+      throw error;
+    }
+  })());
 });

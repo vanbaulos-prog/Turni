@@ -141,6 +141,8 @@ export async function planStaticArtifact({ rootDir = repositoryRoot } = {}) {
   if (!/<meta\s+name="turni-recovery-redirect"\s+content=""\s*>/.test(index)) throw new Error('Recovery email must remain blocked');
   const worker = files.get('sw.js').toString('utf8');
   const documentReference = worker.match(/const APP_DOCUMENT\s*=\s*new URL\(\s*['"]([^'"]+)['"]\s*,\s*APP_SCOPE\s*\)/);
+  // The canonical HTTP route / and its physical index.html are the same
+  // artifact resource; Pages redirects the latter route to the former.
   if (!documentReference || referencePath(documentReference[1], 'index.html') !== 'index.html') {
     throw new Error('Service Worker document must resolve to the root index');
   }

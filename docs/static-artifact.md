@@ -28,7 +28,7 @@ Un riferimento non supportato/non risolvibile, un file mancante o con maiuscole 
 - `_headers`, derivato dal template `scripts/static/_headers`, con `Cache-Control: no-store` e `Referrer-Policy: no-referrer` per `/recovery` e `/recovery/*`.
 - Nessun test, documento interno, migrazione, configurazione Supabase/CLI, file `.env`, `.git`, `.vs`, server locale o pagina diagnostica. `icons/icon.svg`, attualmente non referenziata, non viene copiata.
 
-Il manifest deve risolvere `start_url` e `scope` alla radice `/`. Il worker deve registrarsi come `/sw.js`, con documento principale `/index.html`. Il precache deve coincidere esattamente con il grafo principale, senza duplicati; il worker stesso è il file di registrazione e non una risorsa del proprio precache. Il callback è un documento reale `recovery/index.html`, raggiungibile direttamente, e rimane fuori dal precache.
+Il manifest deve risolvere `start_url` e `scope` alla radice `/`. Il worker deve registrarsi come `/sw.js`, con documento canonico `/` e alias `/index.html`, corrispondenti al file fisico `index.html`. Dalla v64 il precache usa `/`, evitando il redirect Pages: lo scanner mappa entrambe le route al medesimo file. Il precache deve coincidere esattamente con il grafo principale, senza duplicati; il worker stesso è il file di registrazione e non una risorsa del proprio precache. Il callback è un documento reale `recovery/index.html`, raggiungibile direttamente, e rimane fuori dal precache.
 
 Gli URL vengono risolti su un'origine sintetica HTTPS alla radice: `./`, `../` e `/...` vengono verificati senza fissare il nome finale Pages. Il codice non deve dipendere dal precedente prefisso di pubblicazione GitHub Pages. Questi sono controlli di percorsi/risorse, **non controlli sintattici JavaScript o prove browser**.
 
@@ -85,7 +85,7 @@ node --test
 3. Un percorso inesistente restituisce **HTTP 404** con il documento dedicato, non HTTP 200 con la home. Verificare che il link di ritorno resti sulla nuova origine.
 4. Moduli e CSS rispondono con MIME corretti, senza fallback HTML. Verificare anche le dipendenze dinamiche dell'app e del callback su hosting Linux, sensibile alle maiuscole.
 5. Controllare gli header effettivi del callback e dei redirect. Le regole `_headers` non certificano la risposta finale del CDN e i redirect possono avere precedenza sugli header.
-6. Manifest e registrazione del worker risolvono `/`; confrontare le 54 risorse del precache v63 e verificare aggiornamento differito/offline della sola shell. Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
+6. Manifest e registrazione del worker risolvono `/`; confrontare le 54 risorse del precache v64 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
 7. Solo in incarico successivo: configurazione Supabase, eventuale abilitazione invio e prova reale con account sintetici. Restano da provare browser/Android/PWA installata, storage per scheda, link su altri dispositivi, focus e screen reader. L'origine e lo scope corretti non garantiscono che il client email riapra il contesto con il verifier.
 
 Nessun test di questa procedura locale certifica questi risultati HTTP, PWA o Supabase reali.

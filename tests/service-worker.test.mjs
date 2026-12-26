@@ -77,32 +77,39 @@ function installedBody(resource) {
   return resource === preferencesUrl.href ? preferencesSource : 'installed ' + new URL(resource).pathname;
 }
 
-function createWorker() {
+function createWorker(workerScope = scope) {
   const handlers = new Map();
   const storage = new Map();
   const networkCalls = [];
   const unavailable = new Set();
   const lifecycleCalls = [];
+  const networkOptions = [];
+  let redirectDocument = false;
   let online = true;
   let networkVersion = 'installed';
   let installRequests = [];
 
-  async function fetch(request) {
+  async function fetch(request, options) {
+    if (typeof request === 'string') request = { url: request };
     networkCalls.push(request.url);
+    networkOptions.push(options);
     if (!online) throw new TypeError('Network unavailable');
     if (unavailable.has(request.url)) return new Response('Not found', { status: 404 });
     const path = new URL(request.url).pathname;
     const body = networkVersion === 'installed' ? installedBody(request.url) : networkVersion + ' ' + path;
     const headers = request.url === preferencesUrl.href ? { 'Content-Type': 'text/javascript; charset=utf-8' } : undefined;
-    return new Response(body, { headers });
+    const response = new Response(body, { headers });
+    if (redirectDocument && path === workerScope.pathname) Object.defineProperty(response, 'redirected', { value: true });
+    return response;
   }
 
   runInNewContext(workerSource, {
     URL,
     Request,
+    Response,
     fetch,
     self: {
-      registration: { scope: scope.href },
+      registration: { scope: workerScope.href },
       addEventListener: (name, handler) => handlers.set(name, handler),
       skipWaiting() { lifecycleCalls.push('skipWaiting'); },
       clients: { claim() { lifecycleCalls.push('claim'); } }
@@ -137,7 +144,7 @@ function createWorker() {
   }
 
   function request(path, { mode = 'same-origin', method = 'GET' } = {}) {
-    const request = { url: new URL(path, scope).href, mode, method };
+    const request = { url: new URL(path, workerScope).href, mode, method };
     let response;
     handlers.get('fetch')({ request, respondWith: promise => { response = promise; } });
     return { intercepted: response !== undefined, response: response ?? fetch(request) };
@@ -149,11 +156,13 @@ function createWorker() {
     request,
     storage,
     networkCalls,
+    networkOptions,
     unavailable,
     lifecycleCalls,
     handlesMessages: () => handlers.has('message'),
     get installRequests() { return installRequests; },
     goOffline() { online = false; },
+    redirectDocument() { redirectDocument = true; },
     deployNewNetworkVersion() { networkVersion = 'updated'; }
   };
 }
@@ -187,14 +196,16 @@ test('il precache include tutte le risorse locali dichiarate e gli import transi
   const requests = worker.installRequests;
   const urls = new Set(requests.map(request => request.url));
   const expected = appResourceUrls();
-  assert.equal(cacheName, 'turni-gloria-v63');
+  assert.equal(cacheName, 'turni-gloria-v64');
   assert.equal(requests.length, 54);
   assert.equal(urls.size, requests.length, 'Ogni risorsa deve comparire una sola volta');
   assert.ok(expected.has(preferencesUrl.href), 'Il grafo degli import deve scoprire il modulo delle preferenze');
   assert.ok(urls.has(preferencesUrl.href), 'Il precache deve includere il modulo delle preferenze');
+  expected.delete(new URL('index.html', scope).href);
+  expected.add(scope.href);
   assert.deepEqual(urls, expected);
   for (const url of urls) {
-    const file = url.slice(scope.href.length);
+    const file = url.slice(scope.href.length) || 'index.html';
     assert.ok(statSync(new URL('../' + file, import.meta.url)).isFile(), file);
   }
   assert.ok(requests.every(request => request.cache === 'reload'));
@@ -229,6 +240,13 @@ test('il worker lascia al browser la scelta di quando attivarsi e acquisire il c
   assert.equal(worker.storage.get(previousCacheName), previous);
   assert.deepEqual([...previous.keys()], [appUrl]);
   assert.equal(await previous.get(appUrl).text(), 'previous app');
+
+  // Installation alone (the waiting phase) must not purge the active cache
+  // or trigger activation, even when a newer network resource is readable.
+  worker.deployNewNetworkVersion();
+  assert.equal(await (await worker.request('./src/app.js').response).text(), 'updated /turni/src/app.js');
+  assert.equal(worker.storage.get(previousCacheName), previous);
+  assert.deepEqual(worker.lifecycleCalls, []);
 
   await worker.activate();
   assert.deepEqual(worker.lifecycleCalls, []);
@@ -280,7 +298,7 @@ test('offline il worker serve entrambe le navigazioni e tutte le risorse precari
   for (const path of ['./', './index.html', './?view=calendar']) {
     const { intercepted, response } = worker.request(path, { mode: 'navigate' });
     assert.equal(intercepted, true);
-    assert.equal(await (await response).text(), 'installed /turni/index.html');
+    assert.equal(await (await response).text(), 'installed /turni/');
   }
 
   for (const resource of appResourceUrls()) {
@@ -289,10 +307,10 @@ test('offline il worker serve entrambe le navigazioni e tutte le risorse precari
     assert.equal(intercepted, true, resource);
     assert.equal(await (await response).text(), installedBody(resource));
   }
-  assert.deepEqual(worker.networkCalls, []);
+  assert.equal(worker.networkCalls.length, 3 + appResourceUrls().size - 1);
 });
 
-test('il modulo delle preferenze viene servito come JavaScript offline senza accedere alla rete', async () => {
+test('il modulo delle preferenze rimane JavaScript dopo il tentativo di rete offline', async () => {
   const worker = createWorker();
   await worker.install();
   worker.goOffline();
@@ -305,7 +323,7 @@ test('il modulo delle preferenze viene servito come JavaScript offline senza acc
   assert.equal(cached.status, 200);
   assert.match(cached.headers.get('Content-Type'), /^text\/javascript\b/);
   assert.equal(await cached.text(), preferencesSource);
-  assert.deepEqual(worker.networkCalls, []);
+  assert.deepEqual(worker.networkCalls, [preferencesUrl.href]);
 });
 
 test('JS e CSS assenti dalla cache producono un errore di rete offline senza fallback HTML', async () => {
@@ -353,20 +371,48 @@ test('una risorsa assente può arrivare dalla rete senza essere aggiunta al prec
   assert.equal(cache.has(url), false);
 });
 
-test('una nuova versione in rete non sostituisce singole risorse del precache attivo', async () => {
+test('online HTML e asset nuovi prevalgono senza modificare la shell offline installata', async () => {
   const worker = createWorker();
   await worker.install();
   worker.deployNewNetworkVersion();
   worker.networkCalls.length = 0;
+  worker.networkOptions.length = 0;
 
   const navigation = worker.request('./', { mode: 'navigate' });
-  assert.equal(await (await navigation.response).text(), 'installed /turni/index.html');
+  assert.equal(await (await navigation.response).text(), 'updated /turni/');
   for (const resource of appResourceUrls()) {
     if (resource.endsWith('/index.html')) continue;
     const { response } = worker.request(resource + '?source=release');
-    assert.equal(await (await response).text(), installedBody(resource));
+    assert.equal(await (await response).text(), 'updated ' + new URL(resource).pathname);
+    assert.equal(await worker.storage.get(cacheName).get(resource).clone().text(), installedBody(resource));
   }
-  assert.deepEqual(worker.networkCalls, []);
+  assert.ok(worker.networkOptions.every(options => options.cache === 'no-cache'));
+  worker.goOffline();
+  assert.equal(await (await worker.request('./', { mode: 'navigate' }).response).text(), 'installed /turni/');
+});
+
+test('Pages alla radice: alias index e query usano /, con redirect seguito reso navigabile', async () => {
+  const worker = createWorker(new URL('https://example.test/'));
+  await worker.install();
+  worker.deployNewNetworkVersion();
+  worker.redirectDocument();
+  worker.networkCalls.length = 0;
+  for (const path of ['/', '/index.html', '/index.html?view=calendar']) {
+    const response = await worker.request(path, { mode: 'navigate' }).response;
+    assert.equal(response.redirected, false);
+    assert.equal(await response.text(), 'updated /');
+  }
+  assert.deepEqual(worker.networkCalls, Array(3).fill('https://example.test/'));
+  worker.goOffline();
+  assert.equal(await (await worker.request('/index.html', { mode: 'navigate' }).response).text(), 'installed /');
+});
+
+test('un errore HTTP non viene nascosto dalla copia installata', async () => {
+  const worker = createWorker();
+  await worker.install();
+  worker.unavailable.add(preferencesUrl.href);
+  assert.equal((await worker.request(preferencesUrl.href).response).status, 404);
+  assert.equal(await worker.storage.get(cacheName).get(preferencesUrl.href).clone().text(), preferencesSource);
 });
 
 test('richieste estranee, altre navigazioni e richieste non GET passano al browser', async () => {
@@ -380,6 +426,8 @@ test('richieste estranee, altre navigazioni e richieste non GET passano al brows
     ['./recovery/index.html?code=synthetic-code', { mode: 'navigate' }],
     ['./recovery/boot.js'],
     ['./auth/v1/user'],
+    ['./rest/v1/calendars'],
+    ['./rest/v1/rpc/read_calendar_snapshot'],
     ['https://project.example/auth/v1/token?grant_type=pkce', { method: 'POST' }],
     ['./src/non-precaricato.js'],
     ['./styles/non-precaricato.css'],

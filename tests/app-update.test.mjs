@@ -176,6 +176,25 @@ test('errore offline di aggiornamento: gestito e nuovo tentativo dopo l’interv
   assert.equal(app.registrations.length, 1);
 });
 
+test('worker in attesa con bozza: le riprese non inviano attivazioni né ricaricano il documento', async () => {
+  const app = setup();
+  await app.load();
+  // Existing editor state belongs to this document. Lifecycle must not reload
+  // or message a worker to replace it; this is not a native browser draft test.
+  runInContext("window.editorDraft = { date: '2030-01-02', pending: 'synthetic shift' }", app.context);
+  const draft = app.context.window.editorDraft;
+  app.registration.waiting = { postMessage() { app.lifecycle.push('waiting message'); } };
+  for (const time of [60_000, 120_000, 240_000]) {
+    app.at(time);
+    await app.visibility('hidden');
+    await app.visibility();
+  }
+  assert.equal(app.context.window.editorDraft, draft);
+  assert.equal(draft.pending, 'synthetic shift');
+  assert.equal(app.updates.length, 0);
+  assert.deepEqual(app.lifecycle, []);
+});
+
 test('errore iniziale di registrazione: ritento limitato alla successiva ripresa utile', async () => {
   let attempts = 0;
   const app = setup({ register() { if (++attempts === 1) throw new Error('Rete indisponibile'); } });
