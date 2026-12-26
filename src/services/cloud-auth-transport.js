@@ -10,7 +10,7 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
     throw new TypeError('Invalid cloud Auth configuration.');
   }
 
-  async function request(path, { body, token, signal, empty = false, method, onLateToken } = {}) {
+  async function request(path, { body, token, signal, empty = false, method, onLateToken, passwordPolicy = false } = {}) {
     const controller = new AbortController();
     let settleAbort;
     const aborted = new Promise(resolve => { settleAbort = resolve; });
@@ -37,6 +37,13 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) return failure('unauthorized');
         if (response.status === 429) return failure('rate-limited', true);
+        if (passwordPolicy && (response.status === 400 || response.status === 422)) {
+          // Read only the machine code. Never publish raw server text/reasons.
+          let problem;
+          try { problem = await response.json(); } catch { /* generic rejection */ }
+          if (controller.signal.aborted) return failure(signal?.aborted ? 'aborted' : 'network-error', !signal?.aborted);
+          if (problem?.code === 'weak_password' || problem?.error_code === 'weak_password') return failure('weak-password');
+        }
         return failure('request-failed', response.status >= 500);
       }
       const data = empty ? null : await response.json();
@@ -80,12 +87,12 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
     },
     async updateRecoveryPassword(accessToken, password, signal) {
       if (!validToken(accessToken) || !nonempty(password)) return failure('invalid-input');
-      const result = await request('user', { method: 'PUT', token: accessToken, body: { password }, signal, empty: true });
+      const result = await request('user', { method: 'PUT', token: accessToken, body: { password }, signal, empty: true, passwordPolicy: true });
       return result.ok ? { ok: true } : result;
     },
     async register(email, password, signal) {
       if (!nonempty(email) || !nonempty(password)) return failure('invalid-input');
-      const result = await request('signup', { body: { email, password }, signal });
+      const result = await request('signup', { body: { email, password }, signal, passwordPolicy: true });
       return result.ok ? { ok: true } : result;
     },
     signIn(email, password, signal) {

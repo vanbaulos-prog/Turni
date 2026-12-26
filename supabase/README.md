@@ -1,5 +1,9 @@
 # TURNI — Schema cloud, passo 2
 
+## Nota Auth v66 — proposta password, non applicata
+
+La documentazione presente non attesta il minimo o la composizione password attualmente configurati. Per il client senza MFA si propone minimo **15 caratteri**, come NIST SP 800-63B-4 §3.1.1.2: turni-dev → Authentication → Sign In / Providers → Email → Minimum password length. La dashboard non è stata modificata; nessuna migrazione SQL imposta questa policy Auth. Non rendere i consigli UI requisiti dichiarati attivi. Dettagli, distinzione fra policy server e guida locale, fonti e prove contingentate per non consumare email in `docs/cloud-plan.md` §25. Il client non impone un massimo né tronca password lunghe; Auth può rifiutarle secondo i propri limiti. Nessuna promessa di accettazione o di robustezza basata soltanto sul feedback.
+
 Le quattro migrazioni sono applicate al progetto di sviluppo dedicato. Il primo collaudo Auth/Data API e il successivo intervento sulle colonne dei profili sono registrati sotto. L'applicazione continua a utilizzare l'adattatore locale v47. I file SQL non fanno parte del precache PWA.
 
 ## Collegamento CLI e anteprima remota

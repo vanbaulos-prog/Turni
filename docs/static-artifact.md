@@ -2,6 +2,8 @@
 
 ## Stato e perimetro
 
+Revisione sorgenti corrente **v66**, 55 risorse precache: il nuovo `src/services/password-fields.js` è condiviso dai grafi principale e callback, senza aggiungere il callback al precache. La build continua a copiare solo risorse raggiungibili. Output non rigenerato in questo incarico; nessun test o build eseguito dall'assistente. Contratto password e prove senza email nel piano cloud §25.
+
 Il progetto **Cloudflare Pages separato** è pubblicato su `https://turni-cloud-dev.pages.dev/` e `/recovery/` è raggiungibile, secondo conferma dell'utente. Site URL e Redirect URL esatto sono configurati in turni-dev secondo la stessa conferma; non verificati né modificati dall'assistente. Il callback è `https://turni-cloud-dev.pages.dev/recovery/`.
 
 Il codice applicativo viene copiato senza trasformazioni. Dalla v65 la build richiede il redirect esatto `https://turni-cloud-dev.pages.dev/recovery/`; il bootstrap abilita l'invio solo su quell'origine HTTPS, bloccandolo su GitHub Pages, localhost e altre origini. Il riepilogo `recoveryEmailEnabled: true` significa configurato per la sola `recoveryEmailOrigin`, non disponibile su ogni hosting. La configurazione pubblica del client, già esistente, è necessaria; chiavi amministrative, JWT, password, configurazioni locali e fixture non fanno parte dell'artefatto. Nessuna nuova dipendenza npm.
@@ -87,7 +89,7 @@ node --test
 3. Un percorso inesistente restituisce **HTTP 404** con il documento dedicato, non HTTP 200 con la home. Verificare che il link di ritorno resti sulla nuova origine.
 4. Moduli e CSS rispondono con MIME corretti, senza fallback HTML. Verificare anche le dipendenze dinamiche dell'app e del callback su hosting Linux, sensibile alle maiuscole.
 5. Controllare gli header effettivi del callback e dei redirect. Le regole `_headers` non certificano la risposta finale del CDN e i redirect possono avere precedenza sugli header.
-6. Manifest e registrazione del worker risolvono `/`; confrontare le 54 risorse del precache v65 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
+6. Manifest e registrazione del worker risolvono `/`; confrontare le 55 risorse del precache v66 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
 7. Eseguire la prova reale con account sintetico descritta nel piano cloud §24. Restano da provare browser/Android/PWA installata, storage per scheda, link su altri dispositivi, focus e screen reader. L'origine e lo scope corretti non garantiscono che il client email riapra il contesto con il verifier.
 
 Nessun test di questa procedura locale certifica questi risultati HTTP, PWA o Supabase reali.

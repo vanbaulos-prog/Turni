@@ -63,9 +63,16 @@
     <form id="accountForm">
       <div class="field"><label for="accountEmail">Email</label><input id="accountEmail" type="email" autocomplete="username" required></div>
       <div class="field" id="accountPasswordField"><label for="accountPassword">Password</label><div class="account-password-row"><input id="accountPassword" type="password" autocomplete="current-password" required><button id="accountPasswordToggle" class="outline-btn" type="button" aria-controls="accountPassword" aria-pressed="false">Mostra</button></div></div>
+      <div id="accountRegistrationFields" hidden>
+        <div class="field"><label for="accountConfirmation">Ripeti password</label><input id="accountConfirmation" type="password" autocomplete="new-password" disabled aria-describedby="accountPasswordHelp accountPasswordError"></div>
+        <p id="accountPasswordHelp">Consigli, non requisiti server: preferisci almeno 15 caratteri e una password unica. Il servizio verifica i requisiti effettivi.</p>
+        <p id="accountPasswordGuidance" role="status" aria-live="polite" aria-atomic="true"></p>
+        <p id="accountPasswordError"></p>
+      </div>
       <p id="accountRecoveryInstructions" hidden>Inserisci la tua email per richiedere un link di recupero. Aprilo nello stesso browser e nella stessa scheda, senza passare alla navigazione privata.</p>
       <button class="primary-btn" type="submit" id="accountSubmit">Accedi</button>
       <button class="outline-btn" type="button" id="accountRegister">Crea account</button>
+      <button class="secondary-btn" type="button" id="accountRegisterCancel" hidden>Torna all’accesso</button>
       <button class="secondary-btn" type="button" id="accountRecovery" aria-describedby="accountRecoveryNote">Password dimenticata?</button>
       <button class="secondary-btn" type="button" id="accountRecoveryCancel" hidden>Annulla recupero</button>
       <small id="accountRecoveryNote">Invio disponibile solo sul client https://turni-cloud-dev.pages.dev/.</small>

@@ -148,12 +148,60 @@ test('password mismatch and empty input retain the verified session without a mu
   await s.page.start();
   s.submit('first', 'second');
   assert.equal(s.document.activeElement, s.element('recoveryConfirmation'));
+  assert.equal(s.element('recoveryConfirmation').attributes['aria-invalid'], 'true');
+  assert.match(s.element('recoveryPasswordError').textContent, /non coincidono/);
   assert.equal(s.updates.length, 0);
   s.element('recoveryConfirmation').fire('input');
   s.submit('');
+  assert.equal(s.document.activeElement, s.element('recoveryPassword'));
   s.submit('   ');
   assert.equal(s.updates.length, 0);
   assert.notEqual(s.session.getContext(), null);
+});
+
+test('recovery guidance updates while typing and accepts long pasted passwords unchanged', async () => {
+  const s = fixture();
+  await s.page.start();
+  s.element('recoveryPassword').value = 'short';
+  s.element('recoveryPassword').fire('input');
+  assert.match(s.element('recoveryPasswordGuidance').textContent, /breve/);
+  assert.doesNotMatch(s.element('recoveryPasswordGuidance').textContent, /short/);
+  const long = 'synthetic long passphrase '.repeat(100);
+  s.element('recoveryPassword').value = long;
+  s.element('recoveryPassword').fire('change');
+  assert.match(s.element('recoveryPasswordGuidance').textContent, /Non è una garanzia/);
+  s.submit(long);
+  await settle();
+  assert.equal(s.updates[0][1], long);
+  assert.equal(s.session.getContext(), null);
+  assert.match(s.element('accountStatus').textContent, /^Password aggiornata/);
+});
+
+test('server weak password rejection closes the temporary session and requests a fresh link', async () => {
+  const s = fixture({ update: async () => ({ ok: false, code: 'weak-password', message: 'private detail' }) });
+  await s.page.start();
+  s.submit();
+  await settle();
+  assert.equal(s.session.getContext(), null);
+  assert.equal(s.element('recoveryForm').hidden, true);
+  assert.equal(s.element('recoveryPassword').value + s.element('recoveryConfirmation').value, '');
+  assert.match(s.element('accountStatus').textContent, /troppo debole/);
+  assert.match(s.element('accountStatus').textContent, /nuovo link/);
+  assert.doesNotMatch(s.element('accountStatus').textContent, /private detail/);
+  assert.equal(s.document.activeElement, s.element('recoveryTitle'));
+  assert.equal(s.revoked.length, 1);
+});
+
+test('cancel after a mismatch removes field errors, feedback and temporary session', async () => {
+  const s = fixture();
+  await s.page.start();
+  s.submit('synthetic one', 'synthetic two');
+  s.element('recoveryCancel').fire('click');
+  assert.equal(s.element('recoveryPasswordError').textContent, '');
+  assert.equal(s.element('recoveryConfirmation').attributes['aria-invalid'], 'false');
+  assert.equal(s.element('recoveryPassword').value + s.element('recoveryConfirmation').value, '');
+  assert.equal(s.session.getContext(), null);
+  assert.equal(s.updates.length, 0);
 });
 
 test('successful mutation immediately clears fields and closes the temporary session after revocation', async () => {

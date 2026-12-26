@@ -9,6 +9,7 @@ function fixture(overrides = {}) {
       hidden: id === 'accountPanel', value: '', type: id === 'accountPassword' ? 'password' : '',
       attributes: {}, handlers: {}, disabled: false,
       setAttribute(k,v) { this.attributes[k] = v; },
+      setCustomValidity(message) { this.customError = message; },
       addEventListener(k,v) { this.handlers[k] = v; },
       reportValidity() { return this.valid !== false; },
       focus() { this.focused = true; document.activeElement = this; },
@@ -94,9 +95,10 @@ test('registration remains on account and clears password', async () => {
   } });
   element('openAccount').fire('click');
   element('accountEmail').value = 'a@example.invalid';
-  element('accountPassword').value = 'synthetic';
   element('accountRegister').fire('click');
-  element('accountRegister').fire('click');
+  element('accountPassword').value = element('accountConfirmation').value = 'synthetic';
+  element('accountForm').fire('submit');
+  element('accountForm').fire('submit');
   await settle();
   assert.equal(calls, 1);
   assert.equal(element('accountPanel').hidden, false);
@@ -108,6 +110,112 @@ test('invalid registration form does not submit', () => {
   element('openAccount').fire('click');
   element('accountForm').valid = false;
   element('accountRegister').fire('click');
+  element('accountPassword').value = element('accountConfirmation').value = 'synthetic';
+  element('accountForm').fire('submit');
+});
+
+test('registration reveals confirmation without sending; returning to login removes it', () => {
+  const s = fixture({ register: () => assert.fail('opening is not a send') });
+  s.element('openAccount').fire('click');
+  s.element('accountRegister').fire('click');
+  assert.equal(s.element('accountRegistrationFields').hidden, false);
+  assert.equal(s.element('accountPassword').autocomplete, 'new-password');
+  assert.equal(s.element('accountConfirmation').required, true);
+  s.element('accountPassword').value = s.element('accountConfirmation').value = 'synthetic';
+  s.element('accountRegisterCancel').fire('click');
+  assert.equal(s.element('accountRegistrationFields').hidden, true);
+  assert.equal(s.element('accountConfirmation').disabled, true);
+  assert.equal(s.element('accountConfirmation').required, false);
+  assert.equal(s.element('accountPassword').autocomplete, 'current-password');
+  assert.equal(s.element('accountConfirmation').value, '');
+  assert.equal(s.document.activeElement, s.element('accountRegister'));
+});
+
+test('registration empty/mismatched values do not submit and focus the affected field', () => {
+  const s = fixture({ register: () => assert.fail('invalid registration must not send') });
+  s.element('openAccount').fire('click'); s.element('accountRegister').fire('click');
+  s.element('accountForm').fire('submit');
+  assert.equal(s.document.activeElement, s.element('accountPassword'));
+  s.element('accountPassword').value = 'synthetic first';
+  s.element('accountConfirmation').value = 'synthetic second';
+  s.element('accountForm').fire('submit');
+  assert.equal(s.document.activeElement, s.element('accountConfirmation'));
+  assert.equal(s.element('accountConfirmation').attributes['aria-invalid'], 'true');
+  assert.match(s.element('accountPasswordError').textContent, /non coincidono/);
+  assert.doesNotMatch(s.element('accountStatus').textContent, /synthetic/);
+});
+
+test('weak registration password is sanitized, associated with the field and allows a new attempt', async () => {
+  let calls = 0;
+  const s = fixture({ register: async () => { calls++; return { ok: false, code: 'weak-password', message: 'private server detail' }; } });
+  s.element('openAccount').fire('click'); s.element('accountRegister').fire('click');
+  s.element('accountPassword').value = s.element('accountConfirmation').value = 'synthetic';
+  s.element('accountForm').fire('submit');
+  await settle();
+  assert.equal(calls, 1);
+  assert.equal(s.element('accountPassword').value, '');
+  assert.equal(s.element('accountConfirmation').value, '');
+  assert.equal(s.document.activeElement, s.element('accountPassword'));
+  assert.match(s.element('accountPasswordError').textContent, /troppo debole/);
+  assert.doesNotMatch(s.element('accountPasswordError').textContent, /private server/);
+  assert.equal(s.element('accountSubmit').disabled, false);
+});
+
+test('generic server errors and synchronous registration failures clear both password fields', async () => {
+  for (const register of [async () => ({ ok: false, code: 'request-failed', message: 'private' }),
+    () => { throw new Error('private'); }]) {
+    const s = fixture({ register });
+    s.element('openAccount').fire('click'); s.element('accountRegister').fire('click');
+    s.element('accountPassword').value = s.element('accountConfirmation').value = 'synthetic';
+    s.element('accountForm').fire('submit');
+    await settle();
+    assert.equal(s.element('accountPassword').value + s.element('accountConfirmation').value, '');
+    assert.match(s.element('accountStatus').textContent, /Registrazione non riuscita/);
+    assert.doesNotMatch(s.element('accountStatus').textContent, /private/);
+    assert.equal(s.element('accountSubmit').disabled, false);
+  }
+});
+
+test('cancel/context change during registration clears fields and ignores late replies', async () => {
+  for (const action of ['cancel', 'escape', 'close', 'context']) {
+    let release, signal;
+    const s = fixture({ register: (_email, _password, requestSignal) => {
+      signal = requestSignal; return new Promise(resolve => { release = resolve; });
+    } });
+    s.element('openAccount').fire('click'); s.element('accountRegister').fire('click');
+    s.element('accountPassword').value = s.element('accountConfirmation').value = 'synthetic';
+    s.element('accountForm').fire('submit');
+    if (action === 'context') s.ui.contextChanged();
+    else if (action === 'escape') s.element('accountPanel').fire('keydown', { key: 'Escape' });
+    else s.element(action === 'cancel' ? 'accountRegisterCancel' : 'accountClose').fire('click');
+    assert.equal(signal.aborted, true);
+    const message = s.element('accountStatus').textContent;
+    release({ ok: true }); await settle();
+    assert.equal(s.element('accountStatus').textContent, message);
+    assert.equal(s.element('accountPassword').value + s.element('accountConfirmation').value, '');
+  }
+});
+
+test('registration forwards a long pasted password unchanged and a stale result cannot clear a new attempt', async () => {
+  let oldResolve, newResolve;
+  let calls = 0;
+  const long = 'synthetic long phrase '.repeat(100);
+  const s = fixture({ register: (_email, password) => {
+    assert.equal(password, long);
+    return new Promise(resolve => { if (++calls === 1) oldResolve = resolve; else newResolve = resolve; });
+  } });
+  const send = () => {
+    s.element('accountRegister').fire('click');
+    s.element('accountPassword').value = s.element('accountConfirmation').value = long;
+    s.element('accountForm').fire('submit');
+  };
+  s.element('openAccount').fire('click'); send();
+  s.element('accountRegisterCancel').fire('click'); send();
+  oldResolve({ ok: false, code: 'weak-password' }); await settle();
+  assert.equal(s.element('accountSubmit').disabled, true);
+  assert.equal(s.element('accountPanel').attributes['aria-busy'], 'true');
+  newResolve({ ok: true }); await settle();
+  assert.match(s.element('accountStatus').textContent, /Richiesta ricevuta/);
 });
 
 test('recovery is reachable but send remains blocked without explicit callback configuration', async () => {

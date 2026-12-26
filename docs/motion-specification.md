@@ -1,5 +1,7 @@
 # TURNI — Specifica normativa di adozione del Material Motion System
 
+**Aggiornamento tecnico v66:** conferma e indicazioni testuali della password nei soli flussi Crea account e recupero (piano cloud §25). Disclosure statica della modalità, supporting text/errori immediati e live region per categoria, nessuna nuova animazione o parametro; Fade Through Account e tutte le coreografie approvate invariati. Cache v66, 55 risorse. Verifiche automatiche e reali non eseguite dall'assistente per questa revisione.
+
 **Aggiornamento tecnico v65:** invio PKCE consentito soltanto sull'origine cloud di sviluppo fissata nel piano cloud §24. Cache v65, 54 risorse; nessuna animazione, curva, durata o gestione motion modificata. I riferimenti sottostanti all'invio bloccato sono storici; resta bloccato sulle altre origini. Nessuna nuova verifica automatica o reale eseguita dall'assistente.
 
 **Checkpoint applicativo attuale:** cache v63, 54 risorse (piano cloud §21), dopo il callback autonomo `/recovery/`. Navigazione nativa fra documenti, disclosure e feedback statici; nessuna nuova coreografia o variazione dei parametri. Il Fade Through Account/calendario resta invariato e l'invio email resta bloccato. Suite eseguita dall'utente: 1010/1010 superati, zero fallimenti, cancellazioni e test saltati. L'esito precedente 986/986 riguarda la preparazione UI v62; indicazioni delle fasi precedenti storiche. Le prove visive, browser/PWA e di accessibilità reale restano aperte.

@@ -1,4 +1,5 @@
 import { consumeRecoveryCallback } from '../services/recovery-callback.js';
+import { createPasswordFields } from '../services/password-fields.js';
 
 const verificationMessage = code => code === 'recovery-verifier-missing'
   ? 'Verifier mancante, scaduto o già usato. Il recupero deve continuare nella scheda e nel browser che lo hanno richiesto. Richiedi un nuovo link da questo dispositivo.'
@@ -17,15 +18,15 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
   const cancelButton = document.getElementById('recoveryCancel');
   const returnLink = document.getElementById('recoveryReturn');
   const status = document.getElementById('accountStatus');
+  const fields = createPasswordFields({ password, confirmation, status,
+    guidance: document.getElementById('recoveryPasswordGuidance'), error: document.getElementById('recoveryPasswordError') });
   let phase = 'initial';
   let generation = 0;
   let operation = null;
   let startTask;
 
   function clearPasswords() {
-    password.value = confirmation.value = '';
-    password.type = confirmation.type = 'password';
-    confirmation.setCustomValidity('');
+    fields.reset();
   }
   function ownsFocus() {
     return [title, password, confirmation, submit, cancelButton].includes(document.activeElement);
@@ -87,6 +88,7 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
         return;
       }
       phase = 'ready';
+      fields.refresh();
       form.hidden = false;
       password.disabled = confirmation.disabled = submit.disabled = false;
       status.textContent = 'Link verificato. Inserisci e conferma la nuova password.';
@@ -101,19 +103,7 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
 
   async function update() {
     if (phase !== 'ready') return;
-    confirmation.setCustomValidity('');
-    if (!form.reportValidity()) return;
-    if (!password.value.trim()) {
-      status.textContent = 'Inserisci una nuova password valida.';
-      password.focus();
-      return;
-    }
-    if (password.value !== confirmation.value) {
-      confirmation.setCustomValidity('Le password non coincidono.');
-      status.textContent = 'Le password non coincidono. Correggi la conferma.';
-      confirmation.focus();
-      return;
-    }
+    if (!fields.validate() || !form.reportValidity()) return;
     checkSession();
     if (phase !== 'ready') return;
     const attempt = ++generation;
@@ -135,6 +125,8 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
       if (result?.ok) {
         finish('Password aggiornata. Torna al client di sviluppo ed effettua un nuovo accesso.'
           + (result.revocation?.ok === true ? '' : ' La revoca remota non è confermata; la sessione temporanea su questo dispositivo è stata chiusa.'));
+      } else if (result?.code === 'weak-password') {
+        finish('Il servizio ha rifiutato la password perché troppo debole o non conforme ai suoi requisiti. La sessione temporanea è chiusa: richiedi un nuovo link e scegli una password diversa.');
       } else {
         finish('Aggiornamento non riuscito o non confermato. Prova ad accedere con la nuova password; se necessario richiedi un nuovo link.'
           + (result?.revocation?.ok === false ? ' La revoca remota non è confermata.' : ''));
@@ -152,9 +144,6 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
     }
   }
 
-  for (const input of [password, confirmation]) {
-    input.addEventListener('input', () => confirmation.setCustomValidity(''));
-  }
   form.addEventListener('submit', event => { event.preventDefault(); void update(); });
   cancelButton.addEventListener('click', () => cancel());
   returnLink.addEventListener('click', () => cancel(false));

@@ -166,7 +166,7 @@ export function createRecoverySession({ transport, now = Date.now } = {}) {
     controller.signal.addEventListener('abort', onAbort, { once: true });
     const normalize = result => {
       if (result?.ok === true) return { ok: true };
-      const allowed = ['invalid-input', 'aborted', 'unauthorized', 'rate-limited',
+      const allowed = ['invalid-input', 'aborted', 'unauthorized', 'rate-limited', 'weak-password',
         'request-failed', 'network-error', 'invalid-response'];
       return failure(allowed.includes(result?.code) ? result.code : 'invalid-response');
     };

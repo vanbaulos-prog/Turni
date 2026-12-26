@@ -17,13 +17,15 @@
     <form id="recoveryForm" hidden>
       <div class="field">
         <label for="recoveryPassword">Nuova password</label>
-        <input id="recoveryPassword" type="password" autocomplete="new-password" required aria-describedby="recoveryPasswordHelp">
+        <input id="recoveryPassword" type="password" autocomplete="new-password" required aria-describedby="recoveryPasswordHelp recoveryPasswordError">
       </div>
       <div class="field">
-        <label for="recoveryConfirmation">Conferma nuova password</label>
-        <input id="recoveryConfirmation" type="password" autocomplete="new-password" required aria-describedby="recoveryPasswordHelp">
+        <label for="recoveryConfirmation">Ripeti password</label>
+        <input id="recoveryConfirmation" type="password" autocomplete="new-password" required aria-describedby="recoveryPasswordHelp recoveryPasswordError">
       </div>
-      <p id="recoveryPasswordHelp">Le password devono coincidere. I requisiti della password sono verificati dal servizio. Dopo un tentativo occorre un nuovo link per riprovare.</p>
+      <p id="recoveryPasswordHelp">Consigli, non requisiti server: preferisci almeno 15 caratteri e una password unica. Il servizio verifica i requisiti effettivi. Dopo un tentativo occorre un nuovo link per riprovare.</p>
+      <p id="recoveryPasswordGuidance" role="status" aria-live="polite" aria-atomic="true"></p>
+      <p id="recoveryPasswordError"></p>
       <button id="recoverySubmit" class="primary-btn" type="submit">Aggiorna password</button>
     </form>
     <p id="accountStatus" role="status" aria-live="polite" aria-atomic="true">Preparazione della verifica del link…</p>

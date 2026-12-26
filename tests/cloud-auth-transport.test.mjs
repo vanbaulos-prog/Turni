@@ -87,6 +87,33 @@ test('registration errors do not expose response details', async () => {
   assert.deepEqual(await auth.register('a@example.invalid', 'synthetic'), { ok: false, code: 'rate-limited', retryable: true });
 });
 
+test('only signup and password update recognize sanitized server weak_password errors', async () => {
+  for (const status of [400, 422]) {
+    for (const field of ['code', 'error_code']) {
+      const auth = createCloudAuthTransport({ ...config, fetch: async () => json({
+        [field]: 'weak_password', message: 'synthetic secret detail',
+        weak_password: { reasons: ['private detail'] }
+      }, status) });
+      const expected = { ok: false, code: 'weak-password', retryable: false };
+      assert.deepEqual(await auth.register('a@example.invalid', 'synthetic'), expected);
+      assert.deepEqual(await auth.updateRecoveryPassword('synthetic-access', 'synthetic'), expected);
+      assert.deepEqual(await auth.signIn('a@example.invalid', 'synthetic'), {
+        ok: false, code: 'request-failed', retryable: false
+      });
+    }
+  }
+});
+
+test('invalid error JSON or unknown server codes remain generic for password writes', async () => {
+  for (const response of [() => new Response('not json', { status: 422 }),
+    () => json({ code: 'unknown', message: 'private' }, 422)]) {
+    const auth = createCloudAuthTransport({ ...config, fetch: async () => response() });
+    assert.deepEqual(await auth.register('a@example.invalid', 'synthetic'), {
+      ok: false, code: 'request-failed', retryable: false
+    });
+  }
+});
+
 test('recovery sends S256 challenge and encoded HTTPS redirect without returning response data', async () => {
   const challenge = 'A'.repeat(43);
   const redirect = 'https://example.invalid/recovery/';

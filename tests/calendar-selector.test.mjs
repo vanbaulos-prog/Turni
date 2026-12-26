@@ -96,6 +96,7 @@ class Element {
   }
 
   setAttribute(name, value) { this.attributes.set(name, value); }
+  setCustomValidity(message) { this.customError = message; }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) { this.attributes.delete(name); }
   appendChild(item) {
