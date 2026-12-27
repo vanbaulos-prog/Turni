@@ -14,7 +14,10 @@ const diagnosticMessage = (code, snapshot) => {
   return 'Verifier mancante in questo contesto. Richiedi un nuovo link nella stessa scheda e attendi la conferma dell’invio prima di aprirlo.';
 };
 
-const verificationMessage = code => code === 'recovery-verifier-missing'
+const verificationMessage = code => code === 'callback-empty'
+  ? 'Questa pagina è stata aperta senza un codice di recupero. Nessuna verifica avviata: l’eventuale richiesta locale è stata conservata. Torna al client per gestire il recupero; un link già usato può richiedere un nuovo invio.'
+  : code === 'invalid-callback' ? 'Il link non contiene un codice di recupero valido. Nessuna verifica avviata: l’eventuale richiesta locale è stata conservata. Torna al client per gestire il recupero.'
+    : code === 'recovery-verifier-missing'
   ? 'Verifier mancante, scaduto o già usato. Il recupero deve continuare nella scheda e nel browser che lo hanno richiesto. Richiedi un nuovo link da questo dispositivo.'
   : code === 'recovery-storage-failed' ? 'Il browser non consente di leggere o cancellare il recupero. Nessuna verifica completata: richiedi un nuovo link dopo aver ripristinato lo storage.'
     : code === 'callback-cleanup-failed' ? 'Impossibile ripulire il link. Nessuna verifica avviata. Chiudi questa pagina e richiedi un nuovo link.'
@@ -38,6 +41,7 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
   let operation = null;
   let startTask;
   let evidence;
+  let rejectedBeforeConsumption = false;
   function noteDiagnostic(code) {
     try { verifierStore.noteCallback?.(code); } catch { /* Optional, never controls Auth. */ }
     let snapshot;
@@ -72,7 +76,9 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
     operation = null;
     session.invalidate();
     let cleanupFailed = false;
-    try { verifierStore.clear(); } catch { cleanupFailed = true; }
+    if (!rejectedBeforeConsumption) {
+      try { verifierStore.clear(); } catch { cleanupFailed = true; }
+    }
     clearPasswords();
     if (wasDone) return;
     noteDiagnostic('callback-cancelled');
@@ -99,11 +105,13 @@ export function createRecoveryPage({ document, session, verifierStore, href, red
     // Drop the URL from this controller once the one-time callback has been read.
     href = null;
     if (!callback.ok) {
+      rejectedBeforeConsumption = callback.code === 'callback-empty' || callback.code === 'invalid-callback';
       let snapshot;
       try { snapshot = verifierStore.inspect?.(); } catch { /* No raw errors. */ }
       if (callback.diagnostic) evidence = { ...snapshot, storage: callback.storage, verifier: callback.diagnostic };
       noteDiagnostic(callback.code === 'callback-cleanup-failed' ? 'callback-cleanup-failed'
-        : callback.code === 'invalid-callback' ? 'callback-invalid' : 'callback-verifier-rejected');
+        : callback.code === 'callback-empty' ? 'callback-empty'
+          : callback.code === 'invalid-callback' ? 'callback-invalid' : 'callback-verifier-rejected');
       session.invalidate();
       finish(callback.diagnostic ? diagnosticMessage(callback.diagnostic, evidence) : verificationMessage(callback.code));
       return;

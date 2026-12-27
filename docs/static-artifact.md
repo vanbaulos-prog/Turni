@@ -2,6 +2,8 @@
 
 ## Stato e perimetro
 
+Revisione corrente **v68**, 55 risorse precache: correzione del callback rifiutato e allowlist callback-empty, stesse dipendenze. Output non rigenerato e nessun test/build eseguito dall'assistente; contratto nel piano cloud §27.
+
 Revisione corrente **v67**, 55 risorse precache: diagnostica recupero nel codice già incluso nei due grafi, nessuna risorsa aggiunta. Il riepilogo sessionStorage non viene copiato: l'artefatto contiene solo sorgenti e risorse pubbliche. Output non rigenerato, nessun test/build eseguito dall'assistente. Procedura della prossima singola email nel piano cloud §26.
 
 Revisione sorgenti corrente **v66**, 55 risorse precache: il nuovo `src/services/password-fields.js` è condiviso dai grafi principale e callback, senza aggiungere il callback al precache. La build continua a copiare solo risorse raggiungibili. Output non rigenerato in questo incarico; nessun test o build eseguito dall'assistente. Contratto password e prove senza email nel piano cloud §25.
@@ -91,7 +93,7 @@ node --test
 3. Un percorso inesistente restituisce **HTTP 404** con il documento dedicato, non HTTP 200 con la home. Verificare che il link di ritorno resti sulla nuova origine.
 4. Moduli e CSS rispondono con MIME corretti, senza fallback HTML. Verificare anche le dipendenze dinamiche dell'app e del callback su hosting Linux, sensibile alle maiuscole.
 5. Controllare gli header effettivi del callback e dei redirect. Le regole `_headers` non certificano la risposta finale del CDN e i redirect possono avere precedenza sugli header.
-6. Manifest e registrazione del worker risolvono `/`; confrontare le 55 risorse del precache v67 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
+6. Manifest e registrazione del worker risolvono `/`; confrontare le 55 risorse del precache v68 e verificare aggiornamento differito e fallback offline della sola shell. Online prevale la rete senza riscrivere la shell installata (piano cloud §23). Callback e Auth non devono essere intercettati o memorizzati come risposte private. Il recupero richiede rete.
 7. Eseguire la prova reale con account sintetico descritta nel piano cloud §24. Restano da provare browser/Android/PWA installata, storage per scheda, link su altri dispositivi, focus e screen reader. L'origine e lo scope corretti non garantiscono che il client email riapra il contesto con il verifier.
 
 Nessun test di questa procedura locale certifica questi risultati HTTP, PWA o Supabase reali.

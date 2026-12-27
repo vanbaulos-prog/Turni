@@ -3,7 +3,7 @@ const key = 'turni.recovery.pkce.v1';
 const diagnosticKey = 'turni.recovery.status.v1';
 const requestCodes = new Set(['request-unobserved', 'send-pending', 'send-succeeded', 'send-failed', 'send-rate-limited', 'request-invalidated']);
 const verifierCodes = new Set(['verifier-absent', 'verifier-valid', 'verifier-expired', 'verifier-malformed', 'verifier-consumed', 'verifier-invalidated', 'recovery-storage-failed']);
-const callbackCodes = new Set(['callback-unobserved', 'callback-invalid', 'callback-cleanup-failed', 'callback-load-failed', 'callback-verifier-rejected', 'exchange-pending', 'exchange-failed', 'session-ready', 'callback-cancelled', 'password-update-pending', 'password-update-failed', 'password-updated']);
+const callbackCodes = new Set(['callback-unobserved', 'callback-empty', 'callback-invalid', 'callback-cleanup-failed', 'callback-load-failed', 'callback-verifier-rejected', 'exchange-pending', 'exchange-failed', 'session-ready', 'callback-cancelled', 'password-update-pending', 'password-update-failed', 'password-updated']);
 const storageCodes = new Set(['storage-context-known', 'storage-context-unconfirmed', 'storage-unavailable']);
 
 // Render only allowlisted status codes, even when storage or callers are malformed.

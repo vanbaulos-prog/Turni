@@ -32,12 +32,20 @@ test('wrong origin or path does not consume recovery state', () => {
     assert.deepEqual(calls, []);
   }
 });
-test('ambiguous and malformed callbacks scrub URL and discard verifier', () => {
-  for (const suffix of ['?code=a&code=b', '?code=', '?code=a&access_token=x', '#access_token=x', '?error=expired', '?code=%20', '?code=a#x', '']) {
+test('ambiguous and malformed callbacks scrub URL without touching an unrelated pending verifier', () => {
+  for (const suffix of ['?code=a&code=b', '?code=', '?code=a&access_token=x', '#access_token=x', '?error=expired', '?code=%20', '?code=a#x']) {
     const { calls, options } = fixture(redirectTo + suffix);
     assert.deepEqual(consumeRecoveryCallback(options), { ok: false, code: 'invalid-callback' });
-    assert.deepEqual(calls, [['replace', redirectTo], ['clear']]);
+    assert.deepEqual(calls, [['replace', redirectTo]]);
+    assert.equal(consumeRecoveryCallback({ ...options, href: redirectTo + '?code=synthetic-code' }).ok, true);
   }
+});
+
+test('bare callback is not a recovery attempt and does not consume or invalidate the pending verifier', () => {
+  const { calls, options } = fixture(redirectTo);
+  assert.deepEqual(consumeRecoveryCallback(options), { ok: false, code: 'callback-empty' });
+  assert.deepEqual(calls, [['replace', redirectTo]]);
+  assert.equal(consumeRecoveryCallback({ ...options, href: redirectTo + '?code=synthetic-code' }).ok, true);
 });
 test('URL cleanup failure prevents release of verifier', () => {
   const { calls, options } = fixture();

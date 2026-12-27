@@ -17,9 +17,11 @@ export function consumeRecoveryCallback({ href, redirectTo, replaceUrl, verifier
     replaceUrl(expected.href);
   } catch { return fail('callback-cleanup-failed'); }
   if (!valid) {
-    try { verifierStore.clear(); } catch { return fail('recovery-storage-failed'); }
-    try { verifierStore.noteCallback?.('callback-invalid'); } catch { /* Optional diagnostics. */ }
-    return fail('invalid-callback');
+    // Rejected input does not own the pending request in this storage context.
+    // In particular a reload of the scrubbed URL must not cancel that request.
+    const empty = !url.search && !url.hash;
+    try { verifierStore.noteCallback?.(empty ? 'callback-empty' : 'callback-invalid'); } catch { /* Optional diagnostics. */ }
+    return fail(empty ? 'callback-empty' : 'invalid-callback');
   }
   try {
     const detail = verifierStore.consumeDetailed?.();

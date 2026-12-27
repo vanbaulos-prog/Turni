@@ -100,6 +100,63 @@ test('another empty storage context is unconfirmed, not falsely identified as a 
   assert.equal(source.callback().ok, true);
 });
 
+test('email in isolated context cannot invalidate the original; a code-less return there must preserve its request', async () => {
+  const source = fixture(), other = fixture();
+  await source.request.request('synthetic@example.invalid', redirectTo);
+  const sent = { request: 'send-succeeded', verifier: 'verifier-valid',
+    storage: 'storage-context-known', callback: 'callback-unobserved' };
+  assert.deepEqual(source.store.inspect(), sent);
+
+  // The actual callback in the second context cannot find the first context's verifier.
+  const rejected = other.callback();
+  assert.equal(rejected.diagnostic, 'verifier-absent');
+  assert.equal(rejected.storage, 'storage-context-unconfirmed');
+  other.store.noteCallback('callback-verifier-rejected');
+  assert.equal(other.store.inspect().callback, 'callback-verifier-rejected');
+  assert.deepEqual(source.store.inspect(), sent);
+
+  // Before the fix, this bare URL hit clear() and produced exactly:
+  // send-succeeded / verifier-invalidated / storage-context-known / callback-invalid.
+  // A return/reload of a scrubbed URL is not cancellation of the pending request.
+  const empty = consumeRecoveryCallback({ href: redirectTo, redirectTo, replaceUrl() {}, verifierStore: source.store });
+  assert.equal(empty.code, 'callback-empty');
+  assert.equal(source.values.has(key), true);
+  assert.deepEqual(source.store.inspect(), { ...sent, callback: 'callback-empty' });
+  assert.equal(other.store.inspect().verifier, 'verifier-absent');
+  assert.equal(source.callback().ok, true);
+  assert.equal(source.callback().diagnostic, 'verifier-consumed');
+});
+
+test('a malformed callback in the original context is rejected without deleting its unrelated pending verifier', async () => {
+  const source = fixture();
+  await source.request.request('synthetic@example.invalid', redirectTo);
+  const result = consumeRecoveryCallback({ href: redirectTo + '?code=a&code=b', redirectTo,
+    replaceUrl() {}, verifierStore: source.store });
+  assert.equal(result.code, 'invalid-callback');
+  assert.equal(source.store.inspect().request, 'send-succeeded');
+  assert.equal(source.store.inspect().verifier, 'verifier-valid');
+  assert.equal(source.store.inspect().callback, 'callback-invalid');
+  assert.equal(source.values.has(key), true);
+});
+
+test('preserving a request on an empty callback never bypasses explicit cancellation, expiry or a new send', async () => {
+  const s = fixture();
+  await s.lifecycle.requestPasswordRecovery('synthetic@example.invalid', redirectTo);
+  consumeRecoveryCallback({ href: redirectTo, redirectTo, replaceUrl() {}, verifierStore: s.store });
+  assert.equal(s.store.inspect().verifier, 'verifier-valid');
+  s.lifecycle.cancelPasswordRecovery();
+  assert.equal(s.store.inspect().request, 'request-invalidated');
+  assert.equal(s.values.has(key), false);
+  await s.lifecycle.requestPasswordRecovery('synthetic@example.invalid', redirectTo);
+  assert.equal(s.store.inspect().request, 'send-succeeded');
+  assert.equal(s.store.inspect().callback, 'callback-unobserved');
+  assert.equal(s.store.inspect().verifier, 'verifier-valid');
+  consumeRecoveryCallback({ href: redirectTo, redirectTo, replaceUrl() {}, verifierStore: s.store });
+  s.advance(100);
+  assert.equal(s.callback().diagnostic, 'verifier-expired');
+  assert.equal(s.values.has(key), false);
+});
+
 test('late failure cannot overwrite the diagnostic state of a newer accepted attempt', async () => {
   const entered = deferred(), network = deferred();
   const s = fixture({ send(email) {

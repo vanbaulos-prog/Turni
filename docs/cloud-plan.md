@@ -814,3 +814,44 @@ Procedura da eseguire dopo test e deploy autorizzato della v67, senza leggere st
 4. Copiare il link dell'email ricevuta senza cliccarlo, navigarlo nella barra della **stessa scheda** entro i 15 minuti, senza altro invio/cambio account. Non copiare il link in chat o log. Non ricaricare il callback. Il link attraversa Supabase; i dettagli tecnici della pagina finale sono sufficienti per questa diagnosi, senza HAR/Network con credenziali.
 5. Aprire Dettagli tecnici nel callback e riportare solo codici e messaggio utente. `callback-verifier-rejected` insieme al codice verifier individua lo stop locale prima di `/token`; `exchange-failed` con `verifier-consumed` indica che il verifier era stato trovato e lo scambio/verifica successivi sono falliti; `session-ready` indica verifica riuscita e form disponibile. Un passaggio da contesto noto prima del link a non confermato nel callback individua perdita di evidenza fra i due documenti, senza dimostrare da solo se fosse una scheda diversa o una cancellazione esterna.
 6. Se il form è disponibile, completare un solo aggiornamento e verificare `password-updated`, nuovo accesso e vecchia password rifiutata. Se c'è un errore, fermarsi: niente refresh, altri invii, recupero manuale del verifier o trasferimenti fra schede. Screen reader, focus nativo, PWA e percorso email restano prove reali da svolgere, non risultati già ottenuti.
+
+## 27. Invalidazione da callback rifiutato — v68, verifiche pendenti
+
+Incarico limitato al percorso errato. Branch `5.-feature/sviluppo-cloud`, HEAD iniziale `62875e14c2a06c2846857636c657a74cc111cac1`, working tree inizialmente pulito. Prova reale riferita dall'utente, non eseguita dall'assistente: nella scheda Account `send-succeeded · verifier-valid · storage-context-known · callback-unobserved`; callback in un altro contesto `verifier-absent · storage-context-unconfirmed · callback-verifier-rejected`; tornando all'originale `send-succeeded · verifier-invalidated · storage-context-known · callback-invalid`.
+
+### Causa locale e limite dell'evidenza
+
+Nella v67 il ramo `!valid` di `consumeRecoveryCallback()` chiamava `verifierStore.clear()` **prima** di restituire invalid-callback e registrava callback-invalid. Vi entravano sia un link malformato sia la sola pagina canonica `/recovery/`, senza query/hash: una visita o ricarica dell'indirizzo già ripulito da replaceState diventava quindi una cancellazione della richiesta locale. Queste operazioni lasciavano invariato send-succeeded, producendo la combinazione osservata. In aggiunta `createRecoveryPage.cancel()` cancellava il verifier anche a pagina già terminata: pagehide o il link di ritorno ripetevano quella pulizia senza verificare se il callback avesse acquisito il tentativo.
+
+Questo è un percorso concreto del codice individuato prima della correzione, non un risultato di test eseguiti. La traccia identifica il callback rifiutato come origine locale dell'invalidazione; **non distingue quale URL non valido abbia realmente aperto la scheda originale**. Il caso canonico senza codice è un riproduttore minimo, non un'affermazione sulla navigazione fisica dell'utente. Lo storage separato dell'altra scheda non cancella quello originale; due storage isolati sono modellati esplicitamente nei test. Il fatto che il link passi da un altro contesto può aver già consumato il link lato Supabase, distinto dalla successiva cancellazione del verifier originale: non si dichiara che quel link sia riutilizzabile.
+
+### Censimento delle invalidazioni
+
+| Percorso | Operazione e diagnostica | Esito dell'analisi |
+| --- | --- | --- |
+| Coordinatore invio | Nuovo invio accettato cancella il vecchio verifier prima della generazione; errore/rate limit cancellano e registrano send-failed/send-rate-limited; invalidate cancella e registra request-invalidated. | Conservato, non corrisponde da solo a callback-invalid con send-succeeded. |
+| Lifecycle Auth | run per login/refresh/logout/scadenza, cancellazione refresh, uscita durante refresh, ramo scadenza con lettura pendente ed eccezione del coordinatore invalidano tramite l'API esistente. | Conservato, traccia request-invalidated. |
+| Account | Annulla recupero/Esc invalidano anche l'invio concluso; chiusura/locale/show interrompono un invio ancora pendente; cambio contesto e risposta non più pertinente invalidano. La chiusura normale dopo invio concluso conserva il verifier. | Conservato. contextHooks.suspend chiama Account.contextChanged; nessun nuovo hook aggiunto. |
+| Store PKCE | clear elimina; consumeDetailed elimina prima del rilascio, valida forma e TTL e registra consumed/expired/malformed/absent. inspect non muta. | Conservato, nessun restore o estensione TTL. |
+| Callback rifiutato | La v67 eliminava il verifier per input mancante/malformato; pagehide/ritorno potevano eliminarlo nuovamente dopo il rifiuto. | **Unico comportamento corretto in questo intervento.** |
+| Callback valido | Consuma prima dello scambio, revoca/invalida la sessione temporanea su annullamento/uscita e dopo l'aggiornamento. | Conservato, nessuna sessione ordinaria. |
+| Boot callback | pagehide impedisce avvio tardivo del modulo; replaceState ripulisce URL ma non cancella lo storage. | Conservato. |
+| Visibilità/focus | Nel callback controllano solo la scadenza della sessione già verificata. Nell'app il ritorno visibile controlla lo scheduler Auth, che può passare dal lifecycle; nei servizi motion cancella solo effetti visivi. | Nessuna cancellazione incondizionata del verifier sulla semplice visibilità. |
+| Service Worker/update | Allowlist shell, callback/API non intercettati; update alla ripresa non forza attivazione o reload e non accede al sessionStorage. | Nessuna causa diretta; modificata solo la versione cache. |
+
+### Correzione circoscritta
+
+Un callback senza codice è ora `callback-empty`; input ambiguo/malformato resta rifiutato con callback-invalid. Rimangono controllo di origine/percorso, scrub, form nascosto e **nessuno scambio Auth** per entrambi. La richiesta locale preesistente non viene più cancellata da questi input non accettati. Il controller ricorda il rifiuto prima del consumo e non cancella quel verifier tramite pagehide, ritorno o una successiva pulizia della pagina terminata. Il nuovo testo comunica che nessuna verifica è iniziata e che l'eventuale richiesta locale è conservata.
+
+La regola precedente di eliminazione del verifier anche su input non valido è superata soltanto per questo ramo: conservare una richiesta in corso non autorizza il link respinto, non aggira la verifica Supabase, non ne prolunga la scadenza e non rimette in uso un verifier consumato. Annullamento esplicito in Account, cancellazione prima dell'avvio e durante un callback valido, nuovo invio, errori invio, scadenza/malformazione del record e consumo monouso restano quelli esistenti. Nessuna modifica a Account/lifecycle, trasferimento fra schede, localStorage o persistenza ampliata.
+
+Cache **v68, 55 risorse**, stesse dipendenze/strategia di aggiornamento. Modificati parser callback, sola guardia di pulizia nel controller, allowlist diagnostica per callback-empty, test e documenti. Fonte motion consultata; nessun movimento o parametro cambiato.
+
+### Riproduttori e regressioni predisposti, non eseguiti
+
+- Due storage: invio riuscito nell'originale, codice respinto nell'altro senza alterare l'originale, ritorno senza codice nell'originale ora non distruttivo. Un test separato copre il link ambiguo nell'originale.
+- Parser: callback vuoto/malformato ripulito e rifiutato, verifier non rilasciato né cancellato; callback valido successivo ancora monouso. Le vecchie asserzioni di cancellazione su input invalido sono aggiornate al contratto corretto.
+- Controller: pagehide, ritorno e cleanup ripetuti dopo il rifiuto non eliminano la richiesta; due pagine separate non cancellano a vicenda. Entry reale composta con DOM/trasporto controllati copre i binding focus, visibilitychange e pagehide senza richieste Auth per il callback vuoto.
+- Regressioni su esplicito cancel dal lifecycle dopo il ritorno, nuovo invio e reset della diagnostica, scadenza e consumo monouso. Conservati i casi già presenti su annullamento di sessioni valide/pendenti e risposte tardive.
+
+**Nessun test, build, controllo sintattico, server o browser eseguito; nessuna email inviata; nessun commit/push.** I riproduttori sono codice di test da eseguire a cura dell'utente, non una riproduzione già verificata. Output dist-pages non rigenerato. La correzione non risolve l'apertura del link in un contesto privo del verifier e non recupera il valore già cancellato dalla v67. Dopo verifica automatica e futuro deploy, provare senza nuove email l'apertura diretta/ritorno dalla pagina recovery: una richiesta ancora valida deve restare tale, con callback-empty. Un recupero reale completo richiede successivamente un link nuovo e il contesto corretto, senza bypass/reload forzati.

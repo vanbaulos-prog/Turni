@@ -83,19 +83,60 @@ test('missing verifier, expired verifier and reload without code never call Auth
     assert.deepEqual(s.events, ['scrub']);
     assert.equal(s.session.getContext(), null);
     assert.equal(s.element('recoveryForm').hidden, true);
-    assert.match(s.element('accountStatus').textContent, /nuovo link/);
+    assert.match(s.element('accountStatus').textContent, reason === 'reload' ? /senza un codice/ : /nuovo link/);
+    if (reason === 'reload') assert.equal(s.values.has('turni.recovery.pkce.v1'), true);
   }
 });
 
-test('ambiguous callback scrubs all parameters, discards verifier and never exchanges', async () => {
+test('ambiguous callback scrubs all parameters, preserves unrelated verifier and never exchanges', async () => {
   for (const suffix of ['?code=a&code=b', '?code=a&access_token=synthetic', '#access_token=synthetic', '?error=expired']) {
     const s = fixture({ href: redirectTo + suffix });
     await s.page.start();
     assert.equal(s.cleanUrl, redirectTo);
-    assert.equal(s.values.size, 0);
+    assert.equal(s.values.has('turni.recovery.pkce.v1'), true);
     assert.deepEqual(s.events, ['scrub']);
     assert.doesNotMatch(s.element('accountStatus').textContent, /synthetic/);
   }
+});
+
+test('rejected callback never clears a pending request on pagehide, return or a second cleanup', async () => {
+  for (const suffix of ['', '?code=a&code=b', '?error=synthetic']) {
+    for (const action of ['pagehide', 'return']) {
+      const s = fixture({ diagnostics: true, href: redirectTo + suffix });
+      s.store.noteRequest('send-succeeded');
+      await s.page.start();
+      const callback = suffix ? 'callback-invalid' : 'callback-empty';
+      assert.equal(s.store.inspect().verifier, 'verifier-valid');
+      assert.equal(s.store.inspect().callback, callback);
+      if (action === 'pagehide') s.page.leave();
+      else s.element('recoveryReturn').fire('click');
+      s.page.leave();
+      assert.equal(s.values.has('turni.recovery.pkce.v1'), true);
+      assert.equal(s.store.inspect().request, 'send-succeeded');
+      assert.equal(s.store.inspect().verifier, 'verifier-valid');
+      assert.equal(s.store.inspect().callback, callback);
+      assert.deepEqual(s.events, ['scrub']);
+      assert.equal(s.session.getContext(), null);
+    }
+  }
+});
+
+test('two isolated callback pages keep their invalidations local', async () => {
+  const original = fixture({ diagnostics: true, href: redirectTo });
+  const other = fixture({ diagnostics: true, stored: false });
+  original.store.noteRequest('send-succeeded');
+  await other.page.start();
+  assert.match(other.element('recoveryDiagnosticCodes').textContent, /storage-context-unconfirmed/);
+  assert.match(other.element('recoveryDiagnosticCodes').textContent, /callback-verifier-rejected/);
+  assert.equal(original.store.inspect().callback, 'callback-unobserved');
+  assert.equal(original.store.inspect().verifier, 'verifier-valid');
+  other.page.leave();
+  assert.equal(original.store.inspect().verifier, 'verifier-valid');
+  await original.page.start();
+  original.page.leave();
+  assert.equal(original.store.inspect().callback, 'callback-empty');
+  assert.equal(original.store.inspect().verifier, 'verifier-valid');
+  assert.equal(original.updates.length + other.updates.length, 0);
 });
 
 test('URL cleanup failure prevents consumption and exchange', async () => {

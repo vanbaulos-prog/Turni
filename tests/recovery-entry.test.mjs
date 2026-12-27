@@ -7,6 +7,35 @@ import { startRecoveryPage } from '../src/recovery-page.js';
 const root = new URL('../', import.meta.url);
 const redirectTo = 'https://example.invalid/recovery/';
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('bare callback entry preserves pending verifier across visibility, focus and actual pagehide wiring', async () => {
+  const elements = new Map(), handlers = {};
+  const key = 'turni.recovery.pkce.v1';
+  const values = new Map([[key, JSON.stringify({ verifier: 'A'.repeat(43), issuedAt: Date.now() })],
+    ['turni.recovery.status.v1', JSON.stringify({ request: 'send-succeeded', verifier: 'verifier-valid', callback: 'callback-unobserved' })]]);
+  const original = values.get(key);
+  const document = { activeElement: null, visibilityState: 'visible',
+    addEventListener(name, callback) { handlers['document:' + name] = callback; },
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { value: '', handlers: {},
+        addEventListener(name, callback) { this.handlers[name] = callback; },
+        setAttribute() {}, setCustomValidity() {}, focus() { document.activeElement = this; } });
+      return elements.get(id);
+    } };
+  const window = { addEventListener(name, callback) { handlers[name] = callback; }, sessionStorage: {
+    getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key)
+  } };
+  await startRecoveryPage({ document, window, href: redirectTo, redirectTo, replaceUrl() {},
+    fetch: () => assert.fail('an empty callback cannot start Auth') });
+  assert.equal(values.get(key), original);
+  handlers['document:visibilitychange']();
+  handlers.focus();
+  handlers.pagehide();
+  assert.equal(values.get(key), original);
+  assert.equal(JSON.parse(values.get('turni.recovery.status.v1')).callback, 'callback-empty');
+  assert.equal(elements.get('recoveryForm').hidden, true);
+});
 const bootSource = readFileSync(new URL('recovery/boot.js', root), 'utf8');
 
 function boot({ cleanupFails = false, load } = {}) {
