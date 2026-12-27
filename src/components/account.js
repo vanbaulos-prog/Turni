@@ -1,7 +1,9 @@
 import { createPasswordFields } from '../services/password-fields.js';
+import { recoveryDiagnosticText } from '../services/recovery-pkce.js';
 
 export function createAccountInterface({ document, getCloudContext, getPersistenceContext, isSuspended, canOpen, signIn, signOut, register, motion, cancelCalendarMotion = () => {},
-  recoveryAvailable = () => false, requestRecovery, cancelRecovery = () => ({ ok: true }), isPersistenceContextCurrent = () => true }) {
+  recoveryAvailable = () => false, requestRecovery, cancelRecovery = () => ({ ok: true }), isPersistenceContextCurrent = () => true,
+  recoveryDiagnostic = () => null }) {
   const panel = document.getElementById('accountPanel');
   const opener = document.getElementById('openAccount');
   if (!panel || !opener) return;
@@ -23,9 +25,17 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   let registrationMode = false;
   let registrationAttempt = null;
   let recoveryAttempt = null;
+  function showRecoveryDiagnostic() {
+    let snapshot;
+    try { snapshot = recoveryDiagnostic(); } catch { /* No raw diagnostics. */ }
+    document.getElementById('accountRecoveryDiagnosticCodes').textContent = recoveryDiagnosticText(snapshot);
+  }
+  document.getElementById('accountRecoveryDiagnosticRefresh').addEventListener('click', showRecoveryDiagnostic);
   const fields = createPasswordFields({ password, confirmation, status,
     guidance: document.getElementById('accountPasswordGuidance'), error: document.getElementById('accountPasswordError') });
   function renderMode() {
+    document.getElementById('accountRecoveryDiagnostic').hidden = !recoveryMode || !recoveryAvailable();
+    if (recoveryMode) showRecoveryDiagnostic();
     form.hidden = !!getCloudContext();
     document.getElementById('accountDescription').textContent = recoveryMode ? 'Richiedi un link per recuperare l’accesso.'
       : registrationMode ? 'Crea un account con email e password. Nessun invio finché non confermi.'
@@ -190,6 +200,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
       const result = await requestRecovery(email.value.trim(), attempt.controller.signal);
       if (!current()) return;
       if (!sameContext()) { stopRecovery(true); status.textContent = ''; renderMode(); return; }
+      showRecoveryDiagnostic();
       status.textContent = result?.ok ? 'Richiesta ricevuta. Se l’account esiste, riceverai un link per il recupero. Aprilo nello stesso browser e nella stessa scheda.'
         : result?.code === 'rate-limited' ? 'Troppe richieste. Attendi prima di riprovare.'
           : result?.code === 'recovery-storage-failed' ? 'Il browser non consente di conservare il recupero. Nessun nuovo invio disponibile: verifica lo storage e riprova.'

@@ -97,7 +97,7 @@ test('callback document and import graph remain independent of main application 
   assert.match(mainHtml, /name="turni-recovery-redirect" content="https:\/\/turni-cloud-dev\.pages\.dev\/recovery\/"/);
 });
 
-test('entry with missing verifier scrubs the callback without network, ordinary provider or persistent writes', async () => {
+test('entry with missing verifier scrubs the callback without network, ordinary provider or credential writes', async () => {
   const handlers = {};
   const elements = new Map();
   const events = [];
@@ -109,14 +109,18 @@ test('entry with missing verifier scrubs the callback without network, ordinary 
       return elements.get(id);
     }, addEventListener(name, handler) { handlers['document:' + name] = handler; } };
   const window = { sessionStorage: {
-    getItem() { events.push('get'); return null; },
+    getItem(key) { if (key === 'turni.recovery.pkce.v1') events.push('get'); return null; },
     removeItem() { events.push('consume'); },
-    setItem() { assert.fail('must not persist credentials'); }
+    setItem(key, value) {
+      assert.equal(key, 'turni.recovery.status.v1');
+      assert.deepEqual(Object.keys(JSON.parse(value)).sort(), ['callback', 'request', 'verifier']);
+      assert.doesNotMatch(value, /synthetic-code|access_token|code_verifier|@/);
+    }
   }, addEventListener(name, handler) { handlers[name] = handler; } };
   await startRecoveryPage({ document, window, href: redirectTo + '?code=synthetic-code', redirectTo,
     fetch: () => assert.fail('missing verifier must not invoke Auth'),
     replaceUrl(url) { assert.equal(url, redirectTo); events.push('scrub'); } });
-  assert.deepEqual(events, ['scrub', 'get', 'consume']);
+  assert.deepEqual(events, ['scrub', 'get', 'consume', 'get', 'get']);
   assert.match(elements.get('accountStatus').textContent, /Verifier mancante/);
   assert.equal(elements.get('recoveryForm').hidden, true);
   handlers.pagehide();
@@ -138,7 +142,11 @@ test('entry composes REST, verification, password update and local-scope revocat
   const window = { addEventListener() {}, sessionStorage: {
     getItem: key => values.get(key) ?? null,
     removeItem: key => values.delete(key),
-    setItem() { assert.fail('must not persist tokens or password'); }
+    setItem(key, value) {
+      assert.equal(key, 'turni.recovery.status.v1');
+      assert.doesNotMatch(value, /synthetic-temporary|synthetic new password/);
+      values.set(key, value);
+    }
   } };
   await startRecoveryPage({ document, window, href: redirectTo + '?code=synthetic-code', redirectTo,
     replaceUrl() {}, fetch: async (url, options) => {
@@ -160,6 +168,6 @@ test('entry composes REST, verification, password update and local-scope revocat
   assert.deepEqual(requests, ['POST /auth/v1/token?grant_type=pkce', 'GET /auth/v1/user',
     'PUT /auth/v1/user', 'POST /auth/v1/logout?scope=local']);
   assert.match(elements.get('accountStatus').textContent, /^Password aggiornata/);
-  assert.equal(values.size, 0);
+  assert.equal(values.has('turni.recovery.pkce.v1'), false);
   assert.equal(elements.get('recoveryPassword').value, '');
 });

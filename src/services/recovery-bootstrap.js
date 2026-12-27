@@ -16,7 +16,7 @@ export function createRecoveryBootstrap({ transport, origin, redirectTo, getStor
       || typeof getStorage !== 'function') return unavailable;
   } catch { return unavailable; }
   // Resolve browser storage only on use; denial must not prevent local startup.
-  const verifierStore = createRecoveryVerifierStore({ storage: {
+  const verifierStore = createRecoveryVerifierStore({ diagnostics: true, storage: {
     getItem: key => getStorage().getItem(key),
     setItem: (key, value) => getStorage().setItem(key, value),
     removeItem: key => getStorage().removeItem(key)
@@ -27,7 +27,8 @@ export function createRecoveryBootstrap({ transport, origin, redirectTo, getStor
       if (target !== RECOVERY_REDIRECT) return Promise.resolve({ ok: false, code: 'invalid-input', retryable: false });
       return coordinator.request(email, RECOVERY_REDIRECT, signal);
     },
-    invalidate: coordinator.invalidate
+    invalidate: coordinator.invalidate,
+    getDiagnostic: verifierStore.inspect
   });
   return Object.freeze({ available: true, redirectTo: redirect.href, recoveryRequest });
 }

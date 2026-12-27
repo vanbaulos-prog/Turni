@@ -84,6 +84,11 @@
       </div>
     </form>
     <p id="accountStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+    <details id="accountRecoveryDiagnostic" hidden>
+      <summary>Dettagli tecnici del recupero</summary>
+      <p id="accountRecoveryDiagnosticCodes"></p>
+      <button id="accountRecoveryDiagnosticRefresh" class="secondary-btn" type="button">Aggiorna stato locale</button>
+    </details>
     <button class="outline-btn" type="button" id="accountLocal">Continua in locale</button>
     <button class="secondary-btn" type="button" id="accountClose">Indietro</button>
   </section>

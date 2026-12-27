@@ -15,8 +15,9 @@ export function createRecoveryRequest({ transport, verifierStore, createPkce = c
   let generation = 0;
   let activeOperation = null;
 
-  function clearVerifier() {
-    try { verifierStore.clear(); return { ok: true }; }
+  const note = code => { try { verifierStore.noteRequest?.(code); } catch { /* Optional diagnostics. */ } };
+  function clearVerifier(reason) {
+    try { verifierStore.clear(reason); return { ok: true }; }
     catch { return failure('recovery-storage-failed'); }
   }
 
@@ -25,6 +26,7 @@ export function createRecoveryRequest({ transport, verifierStore, createPkce = c
     generation += 1;
     activeOperation = null;
     const cleared = clearVerifier();
+    note('request-invalidated');
     operation?.controller.abort();
     operation?.settleAbort(cleared.ok ? failure('aborted') : cleared);
     return cleared;
@@ -37,8 +39,9 @@ export function createRecoveryRequest({ transport, verifierStore, createPkce = c
       || redirect.username || redirect.password || redirect.search || redirect.hash) return failure('invalid-input');
     if (signal?.aborted) return failure('aborted');
     if (activeOperation) return failure('busy');
-    const cleared = clearVerifier();
+    const cleared = clearVerifier('verifier-absent');
     if (!cleared.ok) return cleared;
+    note('send-pending');
 
     const operation = { generation: ++generation, controller: new AbortController() };
     activeOperation = operation;
@@ -50,6 +53,7 @@ export function createRecoveryRequest({ transport, verifierStore, createPkce = c
     const failCurrent = error => {
       if (!current()) return failure('aborted');
       const cleanup = clearVerifier();
+      note(error.code === 'rate-limited' ? 'send-rate-limited' : 'send-failed');
       return cleanup.ok ? error : cleanup;
     };
     const perform = async () => {
@@ -70,7 +74,7 @@ export function createRecoveryRequest({ transport, verifierStore, createPkce = c
           operation.controller.signal);
       } catch { return failCurrent(failure('network-error', true)); }
       if (!current()) return failure('aborted');
-      if (result?.ok === true) return { ok: true };
+      if (result?.ok === true) { note('send-succeeded'); return { ok: true }; }
       const allowed = ['invalid-input', 'aborted', 'unauthorized', 'rate-limited',
         'request-failed', 'network-error', 'invalid-response'];
       const code = allowed.includes(result?.code) ? result.code : 'request-failed';

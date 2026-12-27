@@ -65,7 +65,7 @@ test('configured coordinator cannot override the exact callback or erase an exis
   assert.equal((await bootstrap.recoveryRequest.request('a@example.invalid', origin + '/other/')).code, 'invalid-input');
   assert.equal(calls.length, 1);
   assert.equal(calls[0][2], redirectTo);
-  assert.equal(values.size, 1);
+  assert.equal(values.has('turni.recovery.pkce.v1'), true);
 });
 
 test('allowed deployment uses lifecycle cancellation; late replies cannot replace a newer verifier', async () => {
@@ -90,14 +90,14 @@ test('allowed deployment uses lifecycle cancellation; late replies cannot replac
     await sending;
     lifecycle.cancelPasswordRecovery();
     assert.equal(signals[0].aborted, true);
-    assert.equal(values.size, 0);
+    assert.equal(values.has('turni.recovery.pkce.v1'), false);
     assert.equal((await old).code, 'aborted');
     assert.equal((await lifecycle.requestPasswordRecovery('new@example.invalid', redirectTo)).ok, true);
     if (outcome === 'exception') reject(new Error('synthetic late error'));
     else release(outcome === 'success' ? { ok: true } : { ok: false, code: 'network-error' });
     await pending.catch(() => {});
     await Promise.resolve();
-    assert.equal(JSON.parse([...values.values()][0]).verifier, 'B'.repeat(43));
+    assert.equal(JSON.parse(values.get('turni.recovery.pkce.v1')).verifier, 'B'.repeat(43));
   }
 });
 
@@ -106,8 +106,8 @@ test('configured bootstrap reuses PKCE store and saves verifier before invoking 
   const calls = [];
   const bootstrap = createRecoveryBootstrap({ origin, redirectTo, getStorage: () => storage,
     createPkce: async () => pair, transport: { async requestPasswordRecovery(...args) {
-      assert.equal(values.size, 1);
-      assert.equal(JSON.parse([...values.values()][0]).verifier, pair.verifier);
+      assert.equal(values.has('turni.recovery.pkce.v1'), true);
+      assert.equal(JSON.parse(values.get('turni.recovery.pkce.v1')).verifier, pair.verifier);
       calls.push(args);
       return { ok: true };
     } } });
@@ -116,7 +116,7 @@ test('configured bootstrap reuses PKCE store and saves verifier before invoking 
   assert.deepEqual(await bootstrap.recoveryRequest.request('a@example.invalid', bootstrap.redirectTo), { ok: true });
   assert.deepEqual(calls[0].slice(0, 3), ['a@example.invalid', pair.challenge, redirectTo]);
   bootstrap.recoveryRequest.invalidate();
-  assert.equal(values.size, 0);
+  assert.equal(values.has('turni.recovery.pkce.v1'), false);
 });
 
 test('storage denial does not break construction and prevents a send', async () => {

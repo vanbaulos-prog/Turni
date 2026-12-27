@@ -18,10 +18,13 @@ export function consumeRecoveryCallback({ href, redirectTo, replaceUrl, verifier
   } catch { return fail('callback-cleanup-failed'); }
   if (!valid) {
     try { verifierStore.clear(); } catch { return fail('recovery-storage-failed'); }
+    try { verifierStore.noteCallback?.('callback-invalid'); } catch { /* Optional diagnostics. */ }
     return fail('invalid-callback');
   }
   try {
-    const verifier = verifierStore.consume();
+    const detail = verifierStore.consumeDetailed?.();
+    if (detail && !detail.ok) return { ...fail('recovery-verifier-missing'), diagnostic: detail.code, storage: detail.storage };
+    const verifier = detail ? detail.verifier : verifierStore.consume();
     if (typeof verifier !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(verifier)) return fail('recovery-verifier-missing');
     return { ok: true, code: codes[0], verifier };
   } catch { return fail('recovery-storage-failed'); }

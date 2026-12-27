@@ -32,6 +32,26 @@ function fixture(overrides = {}) {
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('local recovery details refresh during a pending send without another request or secret output', async () => {
+  let release, sends = 0;
+  let state = { request: 'send-pending', verifier: 'verifier-valid', storage: 'storage-context-known', callback: 'callback-unobserved' };
+  const s = fixture({ recoveryAvailable: () => true, recoveryDiagnostic: () => state,
+    requestRecovery: () => { sends++; return new Promise(resolve => { release = resolve; }); } });
+  s.element('openAccount').fire('click'); s.element('accountRecovery').fire('click');
+  assert.equal(s.element('accountRecoveryDiagnostic').hidden, false);
+  s.element('accountForm').fire('submit');
+  s.element('accountRecoveryDiagnosticRefresh').fire('click');
+  assert.match(s.element('accountRecoveryDiagnosticCodes').textContent, /send-pending/);
+  assert.equal(sends, 1);
+  state = { request: 'private-email', verifier: 'private-verifier', storage: 'private-url', callback: 'private-token' };
+  s.element('accountRecoveryDiagnosticRefresh').fire('click');
+  assert.doesNotMatch(s.element('accountRecoveryDiagnosticCodes').textContent, /private/);
+  state = { request: 'send-succeeded', verifier: 'verifier-valid', storage: 'storage-context-known', callback: 'callback-unobserved' };
+  release({ ok: true }); await settle();
+  assert.match(s.element('accountRecoveryDiagnosticCodes').textContent, /send-succeeded/);
+  assert.equal(sends, 1);
+});
+
 test('account opens with focus and delegates destination motion', () => {
   const { element, events } = fixture();
   element('openAccount').fire('click');

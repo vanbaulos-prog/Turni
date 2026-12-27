@@ -52,6 +52,7 @@ function initializeAccountInterface(recovery) {
     recoveryAvailable: () => recovery.available,
     requestRecovery: (email, signal) => authenticationLifecycle.requestPasswordRecovery(email, recovery.redirectTo, signal),
     cancelRecovery: () => authenticationLifecycle.cancelPasswordRecovery(),
+    recoveryDiagnostic: () => recovery.recoveryRequest?.getDiagnostic(),
     isPersistenceContextCurrent,
     motion: viewport ? createFadeThroughTransition(viewport) : null,
     cancelCalendarMotion: () => { panelMotion?.cancel(); calendarViewMotion?.cancel(); }

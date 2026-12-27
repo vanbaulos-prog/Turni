@@ -14,7 +14,7 @@ function deferred() {
   const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
-function fixture({ stored = true, href = redirectTo + '?code=synthetic-code', exchange, user,
+function fixture({ stored = true, diagnostics = false, href = redirectTo + '?code=synthetic-code', exchange, user,
   update, revoke, replaceUrl } = {}) {
   const values = new Map();
   const events = [];
@@ -22,7 +22,7 @@ function fixture({ stored = true, href = redirectTo + '?code=synthetic-code', ex
   const revoked = [];
   let clock = 1900000000000;
   let cleanUrl = href;
-  const store = createRecoveryVerifierStore({ now: () => clock, storage: {
+  const store = createRecoveryVerifierStore({ diagnostics, now: () => clock, storage: {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: key => values.delete(key)
@@ -141,6 +141,34 @@ test('verification does not steal focus from the return link already in use', as
   s.element('recoveryReturn').focus();
   await s.page.start();
   assert.equal(s.document.activeElement, s.element('recoveryReturn'));
+});
+
+test('callback messages distinguish missing context, expiry, malformed and consumed local state', async () => {
+  for (const kind of ['absent', 'expired', 'malformed', 'consumed']) {
+    const s = fixture({ diagnostics: true, stored: kind !== 'absent' });
+    if (kind === 'expired') s.advance(15 * 60 * 1000);
+    if (kind === 'malformed') s.values.set('turni.recovery.pkce.v1', '{');
+    if (kind === 'consumed') s.store.consume();
+    await s.page.start();
+    const text = s.element('accountStatus').textContent;
+    assert.match(text, kind === 'absent' ? /contesto non risulta|in questo contesto/ : kind === 'expired' ? /scaduto/ : kind === 'malformed' ? /non sono validi/ : /già stato consumato/);
+    assert.match(s.element('recoveryDiagnosticCodes').textContent, new RegExp('verifier-' + kind));
+    if (kind === 'absent') assert.match(s.element('recoveryDiagnosticCodes').textContent, /storage-context-unconfirmed/);
+    assert.deepEqual(s.events, ['scrub']);
+    assert.equal(s.element('recoveryForm').hidden, true);
+  }
+});
+
+test('callback without verifier explains pending, failed, rate-limited and explicitly cancelled sends', async () => {
+  for (const [request, expected] of [['send-pending', /ancora pendente/], ['send-failed', /non è stato confermato/],
+    ['send-rate-limited', /è stato limitato/], ['request-invalidated', /annullato o invalidato/]]) {
+    const s = fixture({ diagnostics: true, stored: false });
+    s.store.noteRequest(request);
+    await s.page.start();
+    assert.match(s.element('accountStatus').textContent, expected);
+    assert.match(s.element('recoveryDiagnosticCodes').textContent, new RegExp(request));
+    assert.deepEqual(s.events, ['scrub']);
+  }
 });
 
 test('password mismatch and empty input retain the verified session without a mutation', async () => {

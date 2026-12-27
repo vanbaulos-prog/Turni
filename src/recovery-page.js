@@ -8,7 +8,7 @@ import { createRecoveryPage } from './components/recovery.js';
 export function startRecoveryPage({ document, window, href, redirectTo, replaceUrl, fetch: fetchRequest = globalThis.fetch }) {
   const transport = createCloudAuthTransport({ ...cloudPublicConfig, fetch: fetchRequest });
   const session = createRecoverySession({ transport });
-  const verifierStore = createRecoveryVerifierStore({ storage: {
+  const verifierStore = createRecoveryVerifierStore({ diagnostics: true, storage: {
     getItem: key => window.sessionStorage.getItem(key),
     setItem: (key, value) => window.sessionStorage.setItem(key, value),
     removeItem: key => window.sessionStorage.removeItem(key)

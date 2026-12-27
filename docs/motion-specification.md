@@ -1,5 +1,7 @@
 # TURNI — Specifica normativa di adozione del Material Motion System
 
+**Aggiornamento tecnico v67:** diagnostica recupero del piano cloud §26, con dettagli HTML nativi e testo statico a codici. Nessuna nuova coreografia o parametro: focus e live region esistenti conservati, aggiornamento dei dettagli senza animazione o movimento del focus. Cache v67, 55 risorse. Verifiche automatiche/reali non eseguite dall'assistente.
+
 **Aggiornamento tecnico v66:** conferma e indicazioni testuali della password nei soli flussi Crea account e recupero (piano cloud §25). Disclosure statica della modalità, supporting text/errori immediati e live region per categoria, nessuna nuova animazione o parametro; Fade Through Account e tutte le coreografie approvate invariati. Cache v66, 55 risorse. Verifiche automatiche e reali non eseguite dall'assistente per questa revisione.
 
 **Aggiornamento tecnico v65:** invio PKCE consentito soltanto sull'origine cloud di sviluppo fissata nel piano cloud §24. Cache v65, 54 risorse; nessuna animazione, curva, durata o gestione motion modificata. I riferimenti sottostanti all'invio bloccato sono storici; resta bloccato sulle altre origini. Nessuna nuova verifica automatica o reale eseguita dall'assistente.
