@@ -1,5 +1,9 @@
 # TURNI — Schema cloud, passo 2
 
+## Correzione v78 — selezione applicativa del calendario
+
+Il blocco di Modifica segnalato sulla v77 dipendeva dal mancato collegamento del calendario/ruolo al contesto applicativo dopo la lettura, non dai dati sintetici o dai privilegi SQL. Login/refresh e cambio calendario ora associano il catalogo letto al contesto prima della pubblicazione. Owner/editor mantengono soltanto Modifica turno; viewer e scritture generiche restano bloccati. Nessuna migrazione o operazione remota; conservare la fixture del §47 del piano cloud. Cache v78/57 risorse, test predisposti senza eseguirli. Sessione ordinaria ancora solo in memoria: reload richiede nuovo login; proposta di persistenza con BFF da approvare nel piano cloud §48, nessun token persistito in questo intervento.
+
 ## Stato corrente v77 — Modifica turno cloud abilitabile, da verificare
 
 Esiti comunicati v76: **416 test mirati e 1183 complessivi superati**. Salva è ora collegato al writer esistente soltanto per modificare un turno cloud esistente come owner/editor del calendario attivo. Gli altri comandi cloud e il lettore restano bloccati. Nessun aggiornamento ottimistico: ricevuta confermata, replay originale per incertezza, riallineamento esplicito per conflitto. Nessuna modifica SQL/IndexedDB, nuova migrazione o operazione remota. Cache v77/57 risorse; test scritti senza eseguirli. Le sezioni precedenti che descrivono Salva disabilitato sono storiche. Contratto, comandi e procedura con una fixture sintetica (predisposizione/rimozione a cura dell'utente, non eseguite qui) nel piano cloud §47. Nessuna nuova prova JWT reale, browser o PWA dichiarata.

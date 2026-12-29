@@ -17,7 +17,7 @@ import { createAuthenticationLifecycle } from './services/authentication-lifecyc
 import { createRecoveryBootstrap } from './services/recovery-bootstrap.js';
 import { createContextTransition } from './services/context-transition.js';
 import { loadContextData } from './services/context-data.js';
-import { clearContextData, publishContextData } from './services/context-publication.js';
+import { clearContextData, publishContextData, selectCalendarForPublication, activateCloudCalendar } from './services/context-publication.js';
 import { createOperationCoordinator } from './services/operation-coordinator.js';
 import { createFadeThroughTransition, createSelectionIndicator } from './services/motion.js';
 import { diagnoseTypeData } from './services/type-diagnostics.js';
@@ -668,7 +668,9 @@ async function confirmPendingCalendarChange(controllers, options) {
 
 async function activateCalendar(calendarId, calendars, controllers) {
   try {
-    await switchActiveCalendar(state, calendarId);
+    if (capturePersistenceContext()?.backend === 'supabase') {
+      await activateCloudCalendar({ state, catalog: calendars, boundary: applicationPersistence, calendarId });
+    } else await switchActiveCalendar(state, calendarId);
   } catch (error) {
     return { loadError: error };
   }
@@ -1364,6 +1366,9 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
 
   syncCalendarPermissions();
   const contextHooks = {
+    select(context, data) {
+      return selectCalendarForPublication(applicationPersistence.applicationContext, context, data);
+    },
     suspend() {
       accountUi?.contextChanged();
       if (!suspendCalendarInterface()) throw new Error('Interfaccia non disponibile.');

@@ -106,3 +106,26 @@ test('invalid backend has no side effects', async () => {
   assert.equal((await createContextTransition(f.hooks).change('unknown')).code, 'invalid-backend');
   assert.deepEqual(f.calls, []);
 });
+
+test('v78: publish and resume receive the selected generation, not the pre-selection context', async () => {
+  const f = fixture();
+  const selected = { backend: 'supabase', calendarId: 'calendar', role: 'owner', generation: 99 };
+  const wasCurrent = f.boundary.applicationContext.isCurrent;
+  let selectedCurrent = false;
+  f.boundary.applicationContext.isCurrent = captured => selectedCurrent ? captured === selected : wasCurrent(captured);
+  f.hooks.select = (captured, data) => {
+    assert.equal(wasCurrent(captured), true); assert.equal(data, 'supabase'); selectedCurrent = true; return selected;
+  };
+  f.hooks.publish = (data, context) => { assert.equal(context, selected); assert.equal(data, 'supabase'); };
+  f.hooks.resume = context => assert.equal(context, selected);
+  const result = await createContextTransition(f.hooks).change('supabase');
+  assert.equal(result.ok, true); assert.equal(result.context, selected);
+});
+
+test('v78: failed selection never publishes or resumes', async () => {
+  const f = fixture();
+  f.hooks.select = () => { throw Object.assign(new Error('Invalid role'), { code: 'invalid-selection' }); };
+  const result = await createContextTransition(f.hooks).change('supabase');
+  assert.equal(result.code, 'invalid-selection'); assert.equal(f.suspended(), true);
+  assert.equal(f.calls.includes('publish'), false); assert.equal(f.calls.includes('resume'), false);
+});

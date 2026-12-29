@@ -23,6 +23,16 @@ test('login verifies identity and exposes current context without tokens', async
   assert.deepEqual(Object.keys(result.context).sort(), ['expiresAt','generation','userId']);
   assert.equal(auth.getVerifiedAccess().accessToken, 'access-' + A);
 });
+
+test('v78: a fresh page/session instance does not restore credentials or refresh the old instance', async () => {
+  const first = create(normal);
+  assert.equal((await first.signIn('a@example.invalid', 'password')).ok, true);
+  let requests = 0;
+  const afterReload = create(async () => { requests++; assert.fail('No implicit Auth request on startup'); });
+  assert.equal(afterReload.getContext(), null); assert.equal(afterReload.getVerifiedAccess(), null);
+  assert.equal((await afterReload.refresh()).code, 'session-required'); assert.equal(requests, 0);
+  assert.notEqual(first.getContext(), null, 'Creating a fresh instance does not revoke the existing server session');
+});
 test('rejects mismatched identity and unauthenticated role', async () => {
   for (const user of [{ id: B, role: 'authenticated', email_confirmed_at: '2026-01-01T00:00:00Z' }, { id: A, role: 'anon' }]) {
     const auth = create(async url => url.includes('/token?') ? json(tokens()) : json(user));

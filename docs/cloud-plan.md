@@ -1935,3 +1935,54 @@ Atteso: tutti i conteggi zero. Nessuna fixture è stata creata né rimossa dall'
 node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/persistence-router-save.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
 node --test
 ```
+
+## 48. v78 — Selezione cloud effettiva e analisi della sessione al reload
+
+### Segnalazione e causa concreta di Modifica
+
+L'utente riferisce che sulla v77 pubblicata vede il turno sintetico come proprietario ma non riesce ad aprire Modifica. La v77 aveva superato, secondo il suo resoconto, **430 test mirati e 1197 complessivi**, con build riuscita (66 file, 57 precache); ciò non aveva verificato il percorso reale di pubblicazione/selezione nel bootstrap.
+
+La causa nel codice è una selezione incompleta: `loadContextData` legge catalogo e snapshot; `publishContextData` installa `state.activeCalendarId`, ma nessun percorso applicativo chiamava `applicationContext.selectCalendar`. `useCloud` conserva per contratto `calendarId:null` e `role:null`. Di conseguenza `canEditCloudShift` fallisce, `state.canEditExistingShifts` resta falso e il dettaglio non propone Modifica; anche guardia evento e router del writer rifiuterebbero il comando. I test precedenti del writer selezionavano invece manualmente calendario e ruolo, saltando proprio il collegamento mancante. Non è un problema della fixture o della RPC 014.
+
+### Correzione circoscritta
+
+`selectCalendarForPublication` associa ID e ruolo del catalogo validato allo snapshot letto, prima della presentazione. `createContextTransition` accetta un hook sincrono di selezione e usa la generazione risultante per pubblicazione, controllo finale, resume e risultato. Il bootstrap collega esplicitamente l'hook: vale per accesso iniziale e refresh esplicito, senza autorizzare il generico `canWrite` cloud.
+
+Per Apri nelle Impostazioni, `activateCloudCalendar` rilegge catalogo/ruolo e snapshot prima di selezionare e pubblicare. Un ID richiesto non più accessibile non attiva di nascosto il primo calendario del catalogo. Cambio sessione durante le attese impedisce selezione/pubblicazione; cambio calendario invalida il vecchio contesto e i suoi tentativi. Ruolo viewer resta senza Modifica e senza preparazione del writer; owner/editor ottengono solo il flusso già autorizzato. Catalogo vuoto resta senza selezione; percorso locale precedente e IndexedDB invariati. Nessuna modifica a SQL, fixture, bozze, recovery o profili motion.
+
+### Contratto attuale della sessione: nessuna correzione nascosta
+
+Il logout apparente dopo reload è conseguenza del contratto attuale, distinto dal difetto di Modifica:
+
+- `cloud-auth-session.js` inizializza `session=null` e `refreshCandidate=null`; access e refresh token sono variabili private in memoria, non in Web Storage/IndexedDB/cookie.
+- `application-cloud.js` configura un nuovo provider senza ripristinare credenziali; `application-context.js` parte locale e `loadInitialApplicationData` carica IndexedDB. Il bootstrap non effettua login/refresh implicito da credenziali persistenti.
+- Un reload ricrea moduli e variabili, quindi perde la sessione client; non è una prova di revoca della sessione remota e non invia automaticamente logout a Supabase. Il refresh periodico funziona soltanto finché esiste il contesto in memoria.
+- Il sessionStorage PKCE di recupero è un contratto separato: non è una sessione ordinaria, non va promosso o riutilizzato per conservare il login.
+
+In questa revisione **non viene introdotta alcuna persistenza Auth**. Dopo reload occorre ancora accedere di nuovo. La fixture remota rimane intatta e ricompare dopo login e lettura.
+
+### Proposta da approvare per la persistenza Auth
+
+Riferimenti consultati: [Supabase — User sessions](https://supabase.com/docs/guides/auth/sessions), [OWASP — Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html). Il progetto usa un trasporto REST vanilla proprio: non eredita automaticamente il persistSession del client supabase-js. La sessione Supabase comprende token di accesso e refresh; la rotazione richiede coordinamento e non può essere trattata come una stringa statica.
+
+**Scelta consigliata per ridurre l'esposizione delle credenziali persistenti al JavaScript:** progettare un BFF sull'origine cloud di sviluppo (Pages Functions/Worker), con cookie di sessione opaco `HttpOnly`, `Secure`, `SameSite` appropriato, senza Domain condiviso e scadenza esplicita; access/refresh Supabase restano sul server. Il BFF usa JWT ordinari dell'utente per RLS, mai privilegi amministrativi per le operazioni applicative. Proxy di Auth/Data API, record di sessione protetto, rotazione serializzata, controlli Origin/CSRF, logout/revoca e ripristino verificato diventano un incarico distinto: non basta aggiungere un cookie dal client. Tutte le risposte Auth/API devono essere no-store ed escluse da Service Worker/CDN; recovery resta autonomo e separato.
+
+Vantaggio: nessun refresh token persistente leggibile dagli script della pagina; un cookie HttpOnly non elimina però XSS/CSRF né impedisce a codice malevolo attivo di compiere azioni nella sessione. Rischi e dipendenze: nuova componente server, archivio/sessioni e segreti gestiti fuori dal repository, concorrenza fra schede/rotazioni, indisponibilità e costi operativi da valutare. Occorre approvare durata assoluta e inattività, comportamento alla chiusura/PWA, eventuale Ricordami e logout fra istanze. Non promettere che chiudere una scheda elimini sempre una sessione ripristinabile dal browser.
+
+**Alternativa solo statica, non implementata né presentata come equivalente in sicurezza:** opt-in esplicito alla conservazione nel browser, con limiti e reset definiti. Anche sessionStorage, pur limitando il contesto rispetto a localStorage, è accessibile agli script e non è una cassaforte per token; XSS e profili browser condivisi restano un rischio. Non raccomando di attivarla implicitamente come correzione del reload. Cifratura con chiave disponibile allo stesso JavaScript non risolve questo rischio. Mantenere la sessione solo in memoria resta l'opzione attuale finché non viene scelta una strategia.
+
+Prima del successivo intervento occorre scegliere tra mantenere il client statico con riaccesso esplicito e introdurre il BFF. L'eventuale persistenza non deve recuperare automaticamente bozze/operazioni incerte: dopo reload rileggere il calendario e invalidare contesti obsoleti. Test futuri: ripristino valido/scaduto/revocato, rotazione concorrente, risposta persa, logout/altro account, cookie/CSRF, più schede e PWA; nessuno di questi è dichiarato eseguito qui.
+
+### Test predisposti e distribuzione
+
+Nuovo `tests/cloud-calendar-activation.test.mjs`: pubblicazione iniziale senza select manuale per owner/editor/viewer, capacità limitata, preparazione e conferma del custode attraverso il router, cambio calendario con ruolo aggiornato e invalidazione del vecchio tentativo, revoca/ID assente, risposta tardiva, catalogo vuoto, contesto locale e collegamento effettivo dei hook nel bootstrap. Test di transizione per generazione selezionata e fallimento prima della pubblicazione; test Auth che documenta una nuova istanza priva delle credenziali della precedente, senza ripristino o richieste implicite.
+
+Cache **turni-gloria-v78**, stesse **57 risorse**; nessun nuovo modulo applicativo, strategia SW/attivazione differita invariata. Test scritti ma non eseguiti. Nessun server/browser, build, operazione remota, account/fixture creati o rimossi, deploy, commit o push.
+
+Dopo esito positivo dei test, ricostruire l'artefatto per distribuire la v78; le prove reali non sono ancora concluse. Riutilizzare la fixture del §47: effettuare login, selezionare il calendario, aprire il 1 dicembre e Modifica, controllando ID/ruolo e salvataggio; ripetere cambio calendario e viewer. Non cancellare la fixture durante questa correzione. Il reload continuerà intenzionalmente a richiedere il login finché non sarà approvato un contratto di persistenza.
+
+```powershell
+node --test tests/cloud-calendar-activation.test.mjs tests/context-transition.test.mjs tests/context-publication.test.mjs tests/cloud-lifecycle-integration.test.mjs tests/cloud-auth-session.test.mjs tests/calendar-permissions.test.mjs tests/calendar-selector.test.mjs tests/manual-types.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/service-worker.test.mjs
+node --test
+node scripts/build-static.mjs
+```
