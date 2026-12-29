@@ -43,15 +43,19 @@ import { createPersistenceRouter } from './persistence-router.js';
  * cloudSave is a separate capability: legacy saveCalendarState and UI guards
  * remain read-only in cloud mode. Confirmed results require cloudSave.isCurrent
  * immediately before a future controller publishes data or advances revision.
+ * cloudCreateAdapter is the optional ordinary-session creation capability.
+ * cloudCreate.prepareCreateAttempt is asynchronous (lazy identity verification).
+ * Its results never activate a calendar; check cloudCreate.isCurrent and refresh.
  */
-export function createApplicationPersistence({ cloudProvider, local = localPersistence, cloudSaveAdapter = null } = {}) {
+export function createApplicationPersistence({ cloudProvider, local = localPersistence, cloudSaveAdapter = null, cloudCreateAdapter = null } = {}) {
   const applicationContext = createApplicationContext({ cloudProvider });
   const cloud = createCloudPersistence({ provider: cloudProvider, applicationContext });
-  const router = createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter });
+  const router = createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter, cloudCreateAdapter });
   return Object.freeze({
     persistence: router.persistence,
     // Explicit route only; existing UI/legacy mutations stay guarded.
     cloudSave: router.cloudSave,
+    cloudCreate: router.cloudCreate,
     applicationContext,
     transition: router.transition,
     get busy() { return router.busy; }
@@ -60,7 +64,7 @@ export function createApplicationPersistence({ cloudProvider, local = localPersi
 
 // One stable boundary for all existing consumers. No cloud session is configured.
 export const applicationPersistence = createApplicationPersistence({
-  cloudProvider: applicationCloud, cloudSaveAdapter: applicationCloud
+  cloudProvider: applicationCloud, cloudSaveAdapter: applicationCloud, cloudCreateAdapter: applicationCloud
 });
 export const persistence = applicationPersistence.persistence;
 

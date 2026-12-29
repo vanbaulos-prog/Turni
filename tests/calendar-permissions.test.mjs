@@ -47,8 +47,9 @@ test('permission presentation follows local, cloud and explicit local recovery',
     sync();
     assert.equal(state.canWrite, mode === 'local');
     assert.equal(controls.saveEdit.disabled, mode !== 'local');
-    for (const id of ['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings', 'backupCard'])
+    for (const id of ['openConfig', 'calendarActionsSlot', 'backupCard'])
       assert.equal(controls[id].hidden, mode === 'supabase');
+    assert.equal(controls.createCalendarFromSettings.hidden, false);
     assert.equal(controls.openCalendar.hidden, false);
     assert.equal(controls.openSettings.hidden, false);
   }

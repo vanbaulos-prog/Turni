@@ -57,3 +57,7 @@ begin;
 \ir support/fixtures.sql
 \ir 014_calendar_snapshot_save.sql
 rollback;
+begin;
+\ir support/fixtures.sql
+\ir 015_calendar_create.sql
+rollback;

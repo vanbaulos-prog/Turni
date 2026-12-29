@@ -1,5 +1,82 @@
 # TURNI — Schema cloud, passo 2
 
+## Creazione cloud dalla UI — v81 predisposta, da verificare
+
+Esiti comunicati v80: **170 test mirati e 1296 complessivi superati**; 015 applicata e adattatore già collaudato con JWT reali. La UI ora offre Crea calendario agli autenticati tramite il solo cloudCreate: prompt del nome, tipologie standard, calendario privato vuoto e catalogo aggiornato dopo ricevuta. Non cambia automaticamente calendario; preserva bozze e Modifica. Verifica esito usa ID/payload originali; Riprova caricamento invia soltanto letture dopo conferma. Nessuna modifica SQL, Auth o IndexedDB, nessuna nuova operazione remota eseguita qui. Cache v81/60 risorse. Piano cloud §54: contratto, comandi locali e procedura browser con pulizia circoscritta al solo calendario sintetico. Nuovi test scritti senza eseguirli; nessuna build/server/browser/commit/push.
+
+## Bootstrap/router della creazione — v80 predisposta, UI bloccata
+
+L'utente comunica **46 test locali mirati, 1277 applicativi complessivi, 141 Data API mirati e 580 complessivi superati**, con cleanupComplete:true. La 015 resta applicata; nessun nuovo SQL o collaudo remoto richiesto da questo blocco.
+
+Il provider e il router espongono la capability esplicita `cloudCreate`: preparazione asincrona con verifica ordinaria lazy, invio, replay dello stesso tentativo e rilettura senza nuova creazione dopo ricevuta. I risultati restano separati dalla selezione/pubblicazione applicativa. Crea cloud nella UI e il metodo legacy restano bloccati. Cache v80/59 risorse per l'import del modulo; strategia SW invariata. Nuovi test di integrazione scritti senza eseguirli, contratto e limiti nel piano cloud §53. Nessun comando remoto, build, server/browser, commit o push eseguito.
+
+## Collaudo Data API dell'adattatore di creazione — predisposto, non eseguito
+
+Esiti comunicati dall'utente per il blocco precedente: **36 test mirati dell'adattatore e 1272 applicativi complessivi superati**; RPC 015 applicata su turni-dev con **108 Data API mirati e 506 complessivi superati**. Il nuovo collaudo del client effettivo non è ancora eseguito.
+
+`support/cloud-create-adapter-api-cases.mjs` usa il vero `createCloudCreateAdapter` con JWT ordinari verificati da Auth. Copre creazione privata, tipologie iniziali attive/archiviate e ordine, revisione zero, catalogo e snapshot reali, omonimi fra proprietari, nome duplicato, ID riutilizzato con payload diverso, cambio account e risposta tardiva. Un utente lettore di un calendario altrui può creare un calendario proprio; non può leggere quello privato di un altro proprietario. Scritture dirette e anonimo restano controlli negativi distinti.
+
+Il probe condiviso ammette un solo endpoint di scrittura scelto fra salvataggio e creazione, più Auth/letture previste. Scarta o trattiene una **risposta di successo realmente ricevuta dopo il commit**: è una simulazione controllata della consegna persa/tardiva, non un guasto fisico di rete. Il replay deve conservare ID e corpo identici. Una rilettura fallita dopo conferma non deve ripetere la RPC. Il probe conserva in memoria soltanto i corpi sintetici per confronto, mai header/JWT; li cancella alla chiusura.
+
+Il runner mantiene preflight sul progetto `duksuhxqrdbzqojnbjku`, 15 migrazioni e privilegi attesi. Setup e pulizia amministrativi non sono prove di autorizzazione: le operazioni verificate usano JWT ordinari. I calendari da eliminare sono ricavati dalle ricevute del run e dalla proprietà sintetica, non autorizzati dal solo ID della risposta HTTP. Il runner verifica poi l'assenza di fixture e account; richiedere `cleanupComplete:true` prima di considerare concluso il collaudo. Nessuna modifica ad applicazione, SQL, cache o UI: Crea resta bloccato. Dettagli nel piano cloud §52.
+
+Comandi a cura dell'utente, prima locali:
+
+```powershell
+node --test tests/cloud-create-adapter-probe.test.mjs tests/cloud-save-adapter-probe.test.mjs tests/cloud-create-adapter.test.mjs
+node --test
+```
+
+Poi collaudo remoto mirato e regressione completa, con la CLI già configurata esternamente al repository:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --create-adapter-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+`--create-only` resta il collaudo della sola RPC; `--create-adapter-only` verifica la composizione client effettiva oltre ai preflight comuni. Senza selettore vengono eseguiti entrambi e le regressioni precedenti. Nessuna nuova migrazione da applicare. Nessun test, build, controllo sintattico, server/browser o comando remoto eseguito dall'assistente; nessun commit/push.
+
+## Adattatore client di creazione isolato — verifiche da eseguire
+
+La 015 è applicata su turni-dev: l'utente comunica **1236 test applicativi, 1135 controlli SQL locali, 108 Data API mirati e 506 complessivi superati**, fixture rimosse. Questi esiti aggiornano lo stato storico della sezione seguente, non verificano il nuovo adattatore.
+
+Nuovi `src/services/cloud-create-adapter.js` e `tests/cloud-create-adapter.test.mjs`. Tentativo con ID/corpo immutabili, JWT ordinario verificato, replay esplicito dopo incertezza; ricevuta confermata conservata prima della rilettura. Un fallimento di catalogo/snapshot produce creazione confirmed con refresh fallito, mai una seconda RPC automatica. `readCreatedCalendar` ritenta soltanto le letture; logout/cambio account invalidano handle e pubblicazioni tardive. Nessuno storage per tentativi o dati cloud, nessuna integrazione nel singleton/provider applicativo, router o UI. Crea cloud resta bloccato; cache v79/58 risorse e SQL/IndexedDB invariati. Contratto completo e limite dopo reload nel piano cloud §51.
+
+```powershell
+node --test tests/cloud-create-adapter.test.mjs tests/cloud-read-adapter.test.mjs tests/cloud-save-adapter.test.mjs tests/cloud-session-provider.test.mjs tests/persistence-contract.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server/browser, comando remoto o nuova fixture eseguiti dall'assistente. Nessun commit o push.
+
+## Creazione cloud — migrazione 015 predisposta, non applicata né verificata
+
+Esiti comunicati dall'utente: **1236 test applicativi superati**, collaudo browser positivo di Modifica cloud e persistenza della sessione; fixture sintetica rimossa con conteggi zero. Non attribuiti questi esiti ai nuovi test SQL/Data API, a screen reader o a PWA specifiche non confermate.
+
+Nuova `20261222001500_calendar_create.sql`: `public.create_calendar(p_operation_id uuid, p_name text, p_shift_types jsonb default '[]')` crea un calendario privato del chiamante con UUID/origine server, revisione zero, tipologie iniziali validate e nessun turno. Ricevuta atomica minima `{ok:true,calendarId,revision:0}`, replay autore/ID/impronta, nomi univoci per proprietario e omonimi fra proprietari diversi. EXECUTE soltanto authenticated; scritture dirette e altre RLS invariate. Nessun collegamento ad adattatore, router o UI: Crea cloud resta bloccato; sessione, Modifica e IndexedDB invariati, cache ancora v79/58 risorse.
+
+Nuovi test `015_calendar_create.sql` e `support/create-api-cases.mjs`, inclusa contesa HTTP, perdita di risposta simulata lato chiamante, rollback su ricevuta e pulizia limitata al run. Il segnaposto della fixture SQL comune usa ora `change-members`, non una ricevuta create-calendar incompleta. Nessuna modifica alle migrazioni applicate 001–014. `run-local.mjs` scopre già la 015; `run.sql` la include. `run-api.mjs` aggiunge `--create-only` e richiede 15 migrazioni/grant coerenti prima di creare account o fixture.
+
+Prima eseguire localmente, a cura dell'utente:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+node supabase/tests/run-local.mjs $sqlTools 015_calendar_create.sql
+node supabase/tests/run-local.mjs $sqlTools
+node --test
+```
+
+Solo dopo risultati locali e applicazione remota **separatamente autorizzata** della 015, i comandi futuri del collaudo reale sono:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --create-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Il runner crea e rimuove account e calendari sintetici; JWT ordinari per i permessi, nessuna credenziale da riportare. Non avviato qui, nessuna migrazione/fixture remota eseguita, nessun test/build/server/browser/commit/push. Censimento, contratto, errori, lock e limiti nel piano cloud §50.
+
 ## Stato corrente v79 — sessione ordinaria persistente, verifiche aperte
 
 La sessione può ora essere conservata e ripristinata sul solo client `https://turni-cloud-dev.pages.dev`, con refresh/Auth `/user` prima di pubblicare catalogo e calendario. Storage separato dal recupero temporaneo, nessuna password, bozza o operazione incerta persistita; rotazione con Web Locks, invalidazione account/logout e revoca locale Supabase con esito remoto dichiarato. Il compromesso localStorage/XSS è esplicito e non sostituisce un futuro BFF HttpOnly. Nessuna modifica al progetto remoto, SQL, dati sintetici o IndexedDB. Cache v79/58 risorse, test scritti ma non eseguiti; contratto e prove manuali nel piano cloud §49. La conferma dell'utente su Modifica e dati dopo reload riguarda il client precedente, non questa revisione Auth. Non inviare email o creare nuove fixture per il collaudo.

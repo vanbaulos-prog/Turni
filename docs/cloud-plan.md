@@ -2069,3 +2069,374 @@ node --test tests/cloud-session-persistence.test.mjs tests/cloud-auth-session.te
 node --test
 node scripts/build-static.mjs
 ```
+
+## 50. Creazione cloud — primo blocco atomico isolato (migrazione 015)
+
+### Stato confermato dall'utente
+
+L'utente comunica **1236 test applicativi superati** e collaudo browser positivo di Modifica cloud e persistenza della sessione. La fixture sintetica di prova è stata rimossa con tutti i conteggi a zero. Si registra soltanto quanto confermato: screen reader, prestazioni misurate e prove PWA/dispositivi specifici non citati restano aperti. Questi esiti precedono il nuovo blocco SQL e non lo verificano.
+
+Avvio di questo intervento su `5.-feature/sviluppo-cloud`, HEAD `0e219c1a7192dbc2a3eca713531bbed3dc0b3462`, working tree pulito. Letti AGENTS, piano, schema/RLS 001–002, catalogo 005, ricevute/rinomina 006, validatori e salvataggio fino alla 014, router e creazione locale. Nessuna migrazione già applicata viene modificata.
+
+### Censimento del contratto necessario
+
+| Aspetto | Stato/decisione del blocco |
+| --- | --- |
+| Creazione locale | `storage.createCalendar({name,shifts={},shiftTypes=[]})` crea metadati/snapshot in una transazione, revisione 0 e origine ICS nuova. La UI locale passa `createDefaultShiftTypes()` esplicitamente; non è il backend a scegliere le tipologie |
+| Nome cloud | Decisione già approvata: unicità fra calendari attivi dello stesso proprietario; omonimi fra proprietari diversi ammessi. Trim JavaScript-equivalente, 1–60 caratteri Unicode, NFC/collation ICU esistenti per l'unicità, come rinomina 006 |
+| Identità e proprietà | Nuovi ID calendario e origine ICS generati dal server; proprietario derivato esclusivamente da auth.uid(). Nessun parametro per scegliere un altro proprietario |
+| Ruoli | Ogni utente authenticated con identità valida può creare nel proprio catalogo. Essere editor/viewer/estraneo rispetto a un altro calendario non impedisce di diventare proprietario del proprio; non conferisce accesso ai calendari altrui |
+| Stato iniziale | revision=0, access_revision=0, nessun turno/membro/invito. Catalogo iniziale delle tipologie fornito esplicitamente, default vuoto. Il futuro client potrà passare i default locali; non vengono duplicati/hardcoded nel SQL |
+| Tipologie | Riutilizzo del validatore privato 007 con mappa turni vuota, rifiuto campi non mappati, ordine dell'array persistito in position. Nessun recupero o normalizzazione silenziosa dei record. Stato archived valido ammesso come nel catalogo; non è un import di turni |
+| Revisione attesa | Non applicabile a un oggetto nuovo: il chiamante non può scegliere revisione iniziale o simulare un aggiornamento. Il successivo salvataggio usa la revisione letta dal calendario |
+| Ricevuta | Minima `{ok:true,calendarId,revision:0}`, collegata ad autore/ID operazione/impronta server e calendario. Nessun nome, snapshot, origine o catalogo corrente nel replay |
+| Risposta persa | Ritentare stesso ID e identico payload canonico. Nessuna nuova operazione automatica; ricaricare il catalogo è un'azione separata e non prova da sola che un esito HTTP incerto sia fallito |
+| Catalogo e selezione | Dopo conferma/replay il futuro adattatore dovrà leggere catalogo e snapshot con JWT corrente; nessuna selezione UI implicita. Catalogo/ruoli/revisione possono essere cambiati nel frattempo |
+| Cambio account | I futuri tentativi client devono essere legati a utente e generazione; una vecchia risposta non può attivare il calendario nel nuovo account. La RPC impedisce lettura di ricevute di un altro autore, ma non sostituisce le guardie client; il blocco corrente non collega adattatore/router/UI |
+
+### RPC e transazione
+
+Nuovo file `supabase/migrations/20261222001500_calendar_create.sql`:
+
+```text
+public.create_calendar(p_operation_id uuid, p_name text,
+                       p_shift_types jsonb default '[]') -> jsonb
+```
+
+SECURITY DEFINER posseduta da postgres, search_path vuoto, auth.uid e claim role authenticated controllati esplicitamente. EXECUTE soltanto authenticated; PUBLIC, anon e service_role esclusi. Le scritture dirette e le RLS esistenti non vengono ampliate; il calendario nuovo è privato del creatore, senza membri impliciti.
+
+Nome sottoposto al medesimo trim/limite della 006. L'impronta SHA-256 è calcolata sul server da versione del contratto, kind, nome pulito e JSONB delle tipologie: ordine degli array e valori esatti contano; ordine delle chiavi JSON non conta. Omissione/default dell'intero array equivale ad array vuoto; dentro un record omissione di archived e false esplicito restano payload differenti per l'idempotenza, pur mappandosi entrambi al valore SQL false.
+
+Lock di operazione `(autore, ID)` e poi lock del catalogo del proprietario, con lo stesso ordine della rinomina 006. L'indice univoco esistente è comunque l'autorità finale per i nomi. Creazione dei metadati, inserimento tipologie, revisione iniziale e ricevuta avvengono nella stessa transazione. La FK del proprietario impedisce creazioni per un account inesistente/eliminato; nessun profilo viene creato di nascosto. Il catalogo 005 supporta già display name del proprietario nullo.
+
+Replay di autore/ID/impronta identici restituisce la ricevuta prima di leggere dati correnti; nessuna ricreazione, incremento, rinomina o resurrezione di tombstone. Stesso ID con altro kind o payload produce PT409 `operation-id-reused`. Duplicato del nome dello stesso proprietario produce PT409 `calendar-name-conflict`; una rara collisione di identità generata dal server produce 40001 `calendar-identity-conflict` e rollback, non un falso conflitto del nome. Input invalido produce 22023; assenza di sessione/proprietario valido produce 42501. Nessuna ricevuta per i fallimenti: dopo rollback certo lo stesso tentativo può essere ritentato senza un nuovo ID.
+
+Il nuovo CHECK `create_receipt_minimal` vincola i risultati create-calendar a ID stringa corrispondente alla FK e revisione numerica zero, senza campi extra. Eventuali vecchie ricevute create-calendar incompatibili fanno fallire la migrazione: nessuna riscrittura o pulizia remota automatica. La fixture SQL comune usava un segnaposto create-calendar senza calendario: ora usa `change-members` come ID riservato generico per i test RLS/collisione fra kind, senza fingere una ricevuta reale di creazione. Nessuna modifica alle migrazioni 001–014.
+
+### Test predisposti e runner
+
+- `015_calendar_create.sql`: autorizzazione/grant effettivi, metadati server e origine ICS, tipi/ordine/archiviazione, snapshot/catalogo, nomi limite/duplicati/NFC, input malformati e campi non mappati, ricevute e collisioni, stesso ID per altro autore, owner/editor/viewer, negazione diretta/anon/service, rollback tramite errore sulla ricevuta, retry e replay storico dopo rinomina/tombstone, CHECK anche contro identità JSON null.
+- `support/create-api-cases.mjs`: Auth/JWT ordinari del runner esistente; creazione e catalogo/snapshot, ruoli e privato, omonimi, simulazione lato chiamante di prima risposta ignorata e replay, origine/revisione stabili, richieste HTTP parallele, rollback mirato e retry, tentativo di owner arbitrario, anonimo, scritture dirette negate, storico/tombstone. SQL amministrativo solo per fixture, metadati, fault injection e pulizia, mai come prova dei permessi.
+- `run.sql` include il nuovo file; `run-local.mjs` lo scopre già automaticamente, senza modifiche superflue. `run-api.mjs` aggiunge `--create-only`, richiede 15 migrazioni e controlla i privilegi prima di creare account/fixture. Le selezioni precedenti mantengono il proprio perimetro di casi, ma il runner aggiornato richiede comunque la 015 applicata.
+
+Il runner remoto usa soltanto dati sintetici e rimuove i calendari creati e le ricevute prima delle altre suite, preservando i conteggi delle fixture comuni. Rintraccia gli ID anche da ricevute di operazioni del run se una risposta non arriva; la pulizia è limitata a UUID del run e utenti sintetici. Il controllo finale comprende assenza di calendari, turni, tipologie, membri e ricevute; il runner principale rimuove poi gli account e verifica tutte le tabelle. Nessun dato/credenziale del progetto viene riportato nei file o nei risultati condivisi.
+
+**Nessun test eseguito**, nemmeno mirato o sintattico. Nessuna build, server, browser, comando remoto, account o fixture avviati. I test SQL sequenziali PGlite non provano contesa fra connessioni: i casi HTTP paralleli scritti devono ancora essere collaudati sul server reale, inclusi tempi/lock e gestione delle condizioni concorrenti. Nessuna certificazione di prestazioni o concorrenza esaustiva.
+
+### Passi successivi e limiti
+
+Questo intervento termina sulla RPC e il suo collaudo predisposto. Ancora da autorizzare separatamente: adattatore di creazione con tentativo immutabile e identità di account, percorso esplicito nel router, sincronizzazione catalogo/selezione e UI con esito incerto/conflitto. **Crea calendario cloud resta bloccato**; Modifica cloud, sessione ordinaria, recupero, IndexedDB e cache v79/58 risorse restano invariati. Nessun nuovo asset applicativo richiede cache aggiornata.
+
+Prima del collegamento UI occorre decidere il testo/percorso per conflitto nome e confermare quali tipologie iniziali inviare (il contratto permette i default locali, senza sceglierli al posto del prodotto). Ricevute senza scadenza fisica come da decisione precedente; pulizia, trasferimento proprietà e tombstone restano fuori perimetro. La creazione non accetta un originId scelto dal client e non sostituisce il futuro import cloud rigoroso.
+
+### Comandi, esclusivamente a cura dell'utente
+
+Prima i controlli locali:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+node supabase/tests/run-local.mjs $sqlTools 015_calendar_create.sql
+node supabase/tests/run-local.mjs $sqlTools
+node --test
+```
+
+Solo dopo esame dei risultati locali ed eventuale applicazione separatamente autorizzata della 015 a turni-dev, collaudo Data API futuro (non eseguito qui, crea/rimuove account sintetici):
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --create-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Nessun commit o push effettuato; fermarsi per la valutazione prima del collegamento al client.
+
+## 51. Adattatore isolato di creazione cloud — tentativo e rilettura separati
+
+### Stato precedente confermato dall'utente
+
+La migrazione 015 è applicata su turni-dev. Esiti comunicati: **1236 test applicativi, 1135 controlli SQL locali, 108 Data API mirati e 506 Data API complessivi superati**, fixture rimosse. Questi esiti verificano il blocco precedente, non il nuovo adattatore client. La descrizione della 015 come non applicata al §50 e nei resoconti originari è storica.
+
+Avvio sul branch `5.-feature/sviluppo-cloud`, HEAD `0e219c1a7192dbc2a3eca713531bbed3dc0b3462`. Preservate le modifiche locali preesistenti di migrazione/runner/test/documentazione. Letti AGENTS, RPC 015, catalogo/lettore, provider di sessione e adattatore di salvataggio. Nessuna modifica a SQL, IndexedDB, sessione ordinaria, bootstrap, router o UI.
+
+### Perimetro e composizione
+
+Nuovo `src/services/cloud-create-adapter.js`, fabbrica `createCloudCreateAdapter(options)`, non registrata nell'app. Compone `createCloudReadAdapter` per verificare il JWT e validare catalogo/snapshot, e riusa i validatori puri delle tipologie. Non importa il provider singleton e non legge credenziali dallo storage Auth ordinario o da recovery. La futura composizione con il provider è un incarico distinto: qui il JWT ordinario viene fornito esplicitamente tramite setSession, come nell'adattatore isolato di salvataggio.
+
+Nessuna nuova dipendenza, UI o modalità di autenticazione; il salvataggio esistente non viene rifattorizzato. La piccola mappatura delle tipologie riguarda il DTO della creazione, non un nuovo sistema di persistenza. Il file non è importato dal grafo distribuito: cache **v79/58 risorse** e artefatto applicativo conservati, nessun aggiornamento Service Worker necessario.
+
+### API e contratto
+
+- `setSession({accessToken,userId})`: verifica Auth `/user`; solo JWT ordinari e configurazione HTTPS/chiave pubblica consentiti dal lettore esistente. Nessun dato pubblicato prima della verifica. `setSession(null)` e `invalidate()` sono confini forti e distruggono tutti gli handle. Un account diverso, anche se la verifica non riesce, invalida gli handle del precedente quando il cambio è esplicito; un'identità diversa rilevata dal server li distrugge prima di essere installata.
+- `prepareCreateAttempt({name,shiftTypes=[]})`: prepara ma non invia. Restituisce `{ok:true,outcome:'prepared',context,attempt}`. L'handle è opaco/frozen e contiene solo operationId; nome, catalogo canonico e corpo JSON sono privati e detached. Nessun ID calendario/origine scelto dal client; la RPC li genera.
+- `createCalendar(attempt)`: invio iniziale esplicito. Un handle già inviato senza conferma richiede `replayCreateAttempt`, non un altro invio implicito; chiamate concorrenti allo stesso handle condividono il task. Se la ricevuta è già nota non chiama più la RPC, ma passa soltanto alla rilettura.
+- `replayCreateAttempt(attempt)`: solo dopo un invio; usa stesso operationId e identico corpo. Può ritentare anche un rifiuto con rollback certo, su scelta esplicita, senza nuova operazione. Nessun retry automatico né variazione di payload. Un rifiuto di un replay non trasforma in fallimento certo un commit precedente ancora incerto.
+- `readCreatedCalendar(attempt)`: richiede ricevuta confermata, rilegge soltanto catalogo e snapshot; è il percorso dopo un errore di rilettura. Non chiama create_calendar e non alloca un ID nuovo.
+- `getContext()` e `isCurrent(result)`: controllo immediato prima di pubblicare. isCurrent riconosce solo risultati emessi da questa istanza, con la sessione corrente; copie/oggetti fabbricati non sono conferme. Una rilettura nuova rende obsoleto il risultato di catalogo precedente. Nessuna installazione di stato applicativo avviene nell'adattatore.
+
+### Payload canonico e ricevuta
+
+Nome trim secondo JavaScript, 1–60 code point, come 015/006; nessuna conversione di maiuscole, accenti o normalizzazione NFC sul valore visualizzato. Il server rimane autorità finale per unicità e collation. Il catalogo iniziale deve essere un array denso di record semplici, con soli id/code/description/color/archived: rifiutati getter, proprietà extra, ID duplicati, codici attivi ambigui e record malformati. Confronti delle sigle riusano normalizeTypeCode; ordine, valori, colore, ID e omissione di archived restano quelli inviati. Le tipologie archiviate valide sono ammesse come dalla 015. Non vengono iniettate tipologie predefinite, turni o metadati utente.
+
+UUID operazione generato una volta dopo validazione, controllato e non riutilizzato nell'istanza. Il corpo `{p_operation_id,p_name,p_shift_types}` è serializzato una sola volta e non viene ricostruito dai campi mutabili al replay. Access token e credenziali restano soltanto in memoria; richieste con credentials omit, cache no-store, redirect error e header JWT dell'utente verificato, mai chiavi amministrative.
+
+Una risposta 2xx conferma soltanto se è esattamente `{ok:true,calendarId:<uuid>,revision:0}` e la sessione è ancora corrente. La ricevuta privata viene salvata **prima di qualsiasi attesa della rilettura**. Doppio clic o replay di un successo non riscrivono il calendario. La revisione zero restituita è storica di creazione, non la revisione corrente del futuro snapshot.
+
+### Risultati, errori e incertezza
+
+Successo: `{ok:true,outcome:'confirmed',operationId,calendarId,revision:0,receipt,context,refresh}`. Se `refresh.ok:true`, `data` contiene catalogo e snapshot validati e detached. Se la rilettura fallisce con sessione ancora verificata, il risultato resta confirmed e isCurrent può essere true, ma `refresh.ok:false` contiene solo un codice recuperabile e **data è assente**. Il controller futuro deve distinguere queste due condizioni e non mostrare il calendario come caricato solo perché la creazione è confermata.
+
+Catalogo privo del calendario o snapshot nullo: `calendar-unavailable`, senza smentire la ricevuta storica. Revisione/nome cambiati tra le due letture: `catalog-snapshot-changed`, nessuna coppia incoerente esposta. I due RPC di lettura non sono una singola transazione: il controllo non promette atomicità complessiva né elimina cambi ACL/metadati successivi. La RLS e l'autorizzazione server restano sempre autorevoli.
+
+Primo invio con PT409 calendar-name-conflict o operation-id-reused: rifiuto certo con conflict=true, nessuna ricevuta/data. Permesso negato o errori noti 22023/P0001: rifiuto, nessuna falsa conferma. Rete/timeout/429/5xx, body illeggibile o risposta non conforme: outcome uncertain, replayRequired=true. Un solo tentativo in corso/incerto blocca preparazione o invio di un altro, anche se si cambia nome; nessun nuovo operationId viene generato per recuperare l'incertezza. Il server può avere effettuato il commit anche se fetch è stato abortito.
+
+Le deadline coprono fetch e parsing della risposta anche quando AbortSignal viene ignorato. Letture e verifica Auth hanno a loro volta un esito limitato nel tempo; una risposta tardiva non cambia il risultato già consegnato. Nessun errore include corpo Auth/SQL grezzo, token o payload sensibili.
+
+### Account, generazioni e durata in memoria
+
+Logout, invalidate e cambio account eliminano gli handle. Le vecchie risposte non espongono receipt, calendarId, catalogo o snapshot al nuovo contesto. Un rinnovo verificato dello stesso utente può conservare il tentativo e consentire replay **esplicito** con il nuovo JWT; i risultati della generazione precedente non tornano correnti. Una verifica fallita non espone dati e può conservare privatamente il tentativo per una successiva verifica dello stesso utente; non installa una sessione né permette l'invio senza Auth valida.
+
+Se Auth scade durante la rilettura, nessuna vecchia ricevuta è pubblicata nel contesto invalido. La conferma privata può essere riletta dopo verifica dello stesso utente, senza ripetere la creazione. Logout/account diverso cancellano comunque tale memoria.
+
+Reload/chiusura/processo terminato perdono handle, payload e ricevuta in memoria. Lo storage della sessione ordinaria non viene esteso a questi tentativi. Dopo reload occorre rileggere il catalogo e lo stato corrente; non creare automaticamente una sostituzione, né considerare il solo nome come ricevuta della vecchia operazione. Una nuova istanza rifiuta handle provenienti dalla precedente. Persistenza/recupero duraturo dei tentativi richiederebbero un altro contratto, non autorizzato qui.
+
+### Test scritti e stato effettivo
+
+Nuovo `tests/cloud-create-adapter.test.mjs`, trasporto controllato: preparazione/copia/campi non mappati, limiti Unicode, catalogo vuoto e archiviati, ID riutilizzati/getter/sparse array, doppio clic, risposta persa, replay identico, rollback certo, conflitti, risposta malformata, rilettura fallita e solo retry delle letture, tombstone, omonimi fra proprietari, revisione concorrente, account/logout/invalidate, token rinnovato/verifica fallita, Auth scaduta dopo commit, cataloghi obsoleti, mutazione del risultato dal chiamante, reload e timeout con fetch/body che ignorano abort.
+
+Test scritti ma **non eseguiti**, neppure mirati o sintattici. Nessuna build, server/browser, prova JWT reale o comando remoto avviati. Nessun account o fixture creati. Nessun commit/push. I nuovi casi controllati non certificano la composizione futura con lifecycle, UI, PWA o concorrenza reale; il collaudo Data API già comunicato riguarda la 015, non l'adattatore appena scritto.
+
+Modificati in questo intervento soltanto il nuovo adattatore, il nuovo file test, questo piano e README Supabase. Migrazioni/test SQL e runner locali preesistenti preservati. La UI continua a permettere soltanto Modifica cloud; Crea resta bloccato. Prima di abilitarlo serviranno composizione nel provider, confine/router esplicito, controller con gestione di esito incerto e stato 'creato ma non ancora caricato'.
+
+```powershell
+node --test tests/cloud-create-adapter.test.mjs tests/cloud-read-adapter.test.mjs tests/cloud-save-adapter.test.mjs tests/cloud-session-provider.test.mjs tests/persistence-contract.test.mjs
+node --test
+```
+
+## 52. Collaudo Data API del client di creazione isolato
+
+### Stato e perimetro
+
+Esiti comunicati dall'utente: **36 test mirati e 1272 applicativi complessivi superati** per l'adattatore del §51. La RPC 015 è applicata su turni-dev con **108 Data API mirati e 506 complessivi superati**. Questi risultati non vengono attribuiti al nuovo collaudo del client effettivo.
+
+Verificati branch `5.-feature/sviluppo-cloud`, HEAD `0e219c1a7192dbc2a3eca713531bbed3dc0b3462` e stato Git; conservate le modifiche locali di migrazione 015, adattatore e relativo collaudo precedente. Letti AGENTS, piano, adattatore e runner Data API. Nessuna modifica al modulo applicativo dell'adattatore: dalla revisione del codice non è emerso un difetto concreto da correggere, ma il nuovo collaudo rimane da eseguire.
+
+### Composizione del collaudo
+
+Nuovo `supabase/tests/support/cloud-create-adapter-api-cases.mjs`: importa il vero `createCloudCreateAdapter`, senza duplicarne la logica. Ogni sessione viene verificata con Auth `/user`; richieste di creazione e riletture usano la chiave pubblicabile e il JWT ordinario dell'account sintetico. Nessuna chiave amministrativa fornita all'adattatore. Setup di Auth/condivisione e pulizia riusano invece il runner amministrativo esistente e non sono presentati come prove dei permessi.
+
+Il probe già usato per il salvataggio accetta ora un'opzione limitata ai due endpoint ufficiali di scrittura: per ogni istanza ammette soltanto quello selezionato, oltre ad Auth, catalogo e snapshot. Nel profilo creazione riconosce la ricevuta esatta con UUID calendario e revisione zero; il default del profilo salvataggio rimane invariato. Endpoint amministrativi, altra origine, query e credenziali nell'URL sono esclusi. Non registra header/JWT; i corpi sintetici sono conservati soltanto in memoria per confronto e cancellati alla chiusura.
+
+### Casi predisposti
+
+- Creazione privata confermata, nome preparato detached dai campi mutabili, tipologie iniziali attive/archiviate con campi e ordine intatti, origine ICS server, nessun turno e revisione zero. Catalogo e snapshot sono riletti attraverso il vero adattatore e confrontati.
+- Nome duplicato per proprietario e riuso dello stesso ID operazione con payload diverso da una seconda istanza: rifiuto certo senza falsa ricevuta né alterazione di quella originale.
+- Editor, lettore ed estraneo rispetto al calendario iniziale possono creare calendari propri, inclusi omonimi fra proprietari; non possono leggere il nuovo calendario privato altrui. Condivisione sintetica successiva verifica un catalogo con omonimi distinti per ID e proprietario. Scritture dirette negate e anonimo privo di EXECUTE verificati separatamente con Data API.
+- Perdita **simulata**: il trasporto riceve e valida una risposta reale di successo dopo il commit, poi la scarta. Una lettura con JWT ordinario conferma ricevuta e snapshot già presenti prima del replay. Il client deve restare incerto, bloccare nuovi ID e richiedere replay esplicito dello stesso corpo. Nessuna seconda creazione automatica; ulteriori recuperi dopo conferma sono soltanto letture.
+- Rilettura del catalogo scartata dopo il commit: la creazione resta confermata, senza dati caricati; `readCreatedCalendar` rilegge senza invocare ancora create_calendar.
+- Risposta reale di successo trattenuta durante un cambio account verificato: il risultato precedente non espone ricevuta, ID o dati nel nuovo contesto. L'handle non è riutilizzabile neppure tornando al primo account; il calendario remoto può comunque esistere ed è leggibile dal proprietario originale.
+
+La perdita/consegna tardiva è un'iniezione controllata **dopo una risposta realmente ricevuta**, non una prova di disconnessione fisica, rete mobile, proxy o comportamento di una PWA installata. Non certifica la futura integrazione nel provider, router o interfaccia.
+
+### Fixture e pulizia
+
+Usati soltanto i quattro account sintetici del runner. Gli ID operazione sono UUID generati per il run. Nel finally vengono sbloccate le risposte trattenute, invalidate le sessioni degli adattatori e attesi i task prima della pulizia. Gli ID calendario da rimuovere derivano da ricevute limitate ad autore/operazioni del run con ulteriore verifica del proprietario sintetico: una risposta HTTP da sola non autorizza cancellazioni. Gli ID verificati sono registrati anche nella pulizia generale del runner.
+
+Eliminati e contati calendari, tipologie, turni, membri, inviti e ricevute del blocco; la pulizia generale rimuove account Auth/profili e ricontrolla tutte le tabelle delle fixture. Esaminare `cleanupComplete:true`: un errore di pulizia non costituisce collaudo riuscito. Nessuna fixture creata o rimossa durante questo incarico, perché il runner non è stato avviato.
+
+### Test locali e comandi
+
+Nuovo `tests/cloud-create-adapter-probe.test.mjs`: perdita monouso, revisione zero, ricevute malformate/rifiutate non trasformate in successi, gate di consegna/fallimento, rilascio alla chiusura, cancellazione dei corpi, endpoint vietati e composizione con il vero adattatore su trasporto controllato. Riutilizzata la regressione del probe di salvataggio. Test scritti **senza eseguirli**; nessuna build, controllo sintattico, server, browser o comando remoto avviati.
+
+Prima locali, a cura dell'utente:
+
+```powershell
+node --test tests/cloud-create-adapter-probe.test.mjs tests/cloud-save-adapter-probe.test.mjs tests/cloud-create-adapter.test.mjs
+node --test
+```
+
+Poi collaudo reale mirato e regressione completa, sempre a cura dell'utente e con configurazione CLI esterna già esistente:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --create-adapter-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Il nuovo selettore conserva i preflight comuni su target `duksuhxqrdbzqojnbjku`, 15 migrazioni e privilegi attesi; `--create-only` resta distinto e verifica la RPC senza questo adattatore. Senza selettore vengono eseguiti entrambi insieme alle regressioni precedenti. Nessuna nuova migrazione o push SQL richiesti.
+
+Modificati in questo intervento runner, helper di collaudo creazione, probe condiviso, nuovo test locale e documentazione. Applicazione, router, UI, SQL, IndexedDB, recupero password e cache **v79/58 risorse** invariati; Crea cloud ancora bloccato. Nessun commit o push. Attendere gli esiti prima di dichiarare verificato il nuovo collaudo o avviare altre integrazioni.
+
+## 53. Bootstrap e percorso esplicito di creazione cloud — v80
+
+### Stato precedente e perimetro
+
+Esiti comunicati dall'utente per il blocco precedente: **46 test locali mirati, 1277 applicativi complessivi, 141 controlli Data API mirati e 580 complessivi superati**, con cleanupComplete:true. RPC 015 applicata su turni-dev. Questi esiti aggiornano il precedente §52, non verificano il collegamento nuovo.
+
+Verificati branch `5.-feature/sviluppo-cloud`, HEAD `0e219c1a7192dbc2a3eca713531bbed3dc0b3462` e stato Git. Modifiche locali preesistenti di migrazione, adattatore, test e runner conservate. Letti AGENTS, piano, adattatore di creazione, provider Auth, bootstrap, contratto/router, catalogo e guardie della UI. Nessuna modifica SQL, IndexedDB o flusso editor.
+
+Il contratto mancante era la composizione fra sessione ordinaria, tentativo opaco e contesto applicativo. È implementata soltanto la capability tecnica: **Crea cloud non è abilitato nell'interfaccia**. Nessun controllo, percorso visivo o animazione aggiunti. Il metodo legacy persistence.createCalendar continua a restituire read-only nel cloud e ad usare IndexedDB in locale. Modifica turno mantiene il proprio writer e i propri permessi.
+
+### Provider e bootstrap
+
+`cloud-session-provider.js` compone anche createCloudCreateAdapter con le stesse opzioni pubbliche, senza nuova Auth session e senza leggere token dalla UI o dal recovery. Il collegamento usa soltanto l'accesso ordinario già verificato da Auth. La verifica `/user` dell'adattatore è **lazy**, alla prima prepareCreateAttempt esplicita; le preparazioni concorrenti condividono la verifica. Login, restore, letture e salvataggio Modifica non aggiungono richieste per la creazione se questa capability non è usata.
+
+Provider e facade applicationCloud espongono prepareCreateAttempt, createCalendar, replayCreateAttempt, readCreatedCalendar e invalidateCreateAttempts. La preparazione è asincrona a questo livello, mentre il contratto dell'adattatore isolato resta sincrono. Le conferme conservano la provenienza dell'adattatore per isCurrent: una copia del risultato non è una conferma valida. L'invalidazione della sola creazione non tocca il writer Modifica o la persistenza Auth.
+
+SignIn, restore, refresh, signOut e invalidate restano confini di generazione del provider come per il writer esistente: distruggono handle e conferme di creazione. Anche un refresh dello stesso account cambia il contesto applicativo, quindi questo blocco non promette recupero dell'handle attraverso un refresh. L'adattatore isolato supporta contratti più ampi di rinnovo, ma il bootstrap li restringe al contesto corrente. Non introdotta alcuna persistenza dei tentativi.
+
+### Capability del router
+
+`createApplicationPersistence` accetta cloudCreateAdapter opzionale; il singleton inietta applicationCloud. Il router espone separatamente `cloudCreate`:
+
+```javascript
+const prepared = await boundary.cloudCreate.prepareCreateAttempt({ name, shiftTypes });
+// Solo se prepared.ok; conservare questo handle nello stesso contesto.
+const result = await boundary.cloudCreate.createCalendar(prepared.attempt);
+// Dopo esito incerto: replay esplicito del medesimo handle.
+const recovered = await boundary.cloudCreate.replayCreateAttempt(prepared.attempt);
+// Dopo conferma con refresh fallito: solo letture.
+const loaded = await boundary.cloudCreate.readCreatedCalendar(prepared.attempt);
+```
+
+Le righe illustrano percorsi alternativi: non costituiscono una sequenza automatica né autorizzano un controller UI. Il chiamante deve valutare l'esito prima di scegliere il passo seguente. Il router non aggiorna stato, catalogo visualizzato, revisione o calendario attivo.
+
+Preparazione consentita solo in backend supabase con account verificato coerente. Non richiede un calendario selezionato o ruolo owner su un calendario altrui: ogni autenticato può creare un calendario di proprietà secondo la 015, anche se è viewer di un altro. Questo non abilita alcun altro comando cloud.
+
+L'handle esterno contiene solo operationId ed è associato in WeakMap all'handle originario, account, generazione, backend e calendario selezionato al momento della preparazione. Il payload canonico rimane privato nell'adattatore. Chiamate concorrenti allo stesso handle condividono il task; il contatore busy comprende preparazione e invio/riletture e conserva la guardia operation-pending sulle transizioni coordinate.
+
+Un cambio diretto di calendario/sessione/provider rende non correnti preparazioni e risultati. Il router ricontrolla dopo ogni attesa prima di esporre una ricevuta/dati; sul risultato obsoleto o al successivo accesso alla capability invalida lo scope precedente senza annullare un eventuale commit remoto. Un handle di un'altra istanza non è adottabile. La preparazione in un nuovo scope è esplicita, non un retry automatico del vecchio tentativo; il futuro controller dovrà prima rileggere il catalogo quando perde un esito incerto.
+
+### Ricevuta, incertezza e riletture
+
+Nessun successo prima della ricevuta minima valida nel contesto corrente. Dopo conferma, il vero adattatore rilegge catalogo e snapshot; ID e payload non vengono ricostruiti dal router. Il risultato contiene outcome confirmed, receipt, revisione storica zero e refresh. Se refresh.ok è false la creazione resta confermata, senza data: readCreatedCalendar ripete soltanto le letture, conservando l'esito già noto. Anche replay dopo conferma non invia nuovamente create_calendar.
+
+Esito incerto: nessuna ricevuta pubblicata, nessuna nuova operazione sostitutiva nello stesso scope; l'adattatore richiede replayCreateAttempt con handle/ID/corpo identici. Nome duplicato e ID riutilizzato con payload diverso restano rifiuti certi. Non si può dedurre un fallimento certo da una risposta persa. Il chiamante futuro deve verificare immediatamente cloudCreate.isCurrent(result) e, per usare catalogo/snapshot, anche refresh.ok. Riletture nuove rendono obsolete quelle precedenti; il catalogo letto dalla creazione è isolato dalle normali letture del writer.
+
+Logout, altro account, calendario/provider diverso, generazione cambiata o reload possono perdere l'handle: nessuna promessa di cancellazione del commit né recupero duraturo. Dopo la perdita occorrerà rileggere il catalogo prima di proporre altre creazioni. Questa UI di recupero non è implementata qui: è una condizione del successivo intervento prima di rendere Crea utilizzabile.
+
+### Risorse e verifiche da eseguire
+
+Il modulo cloud-create-adapter.js entra ora nel grafo distribuito tramite il provider. Cache **turni-gloria-v80**, **59 risorse precache**; aggiunto solo quel modulo, senza modificare rete-prima/fallback, attivazione differita o esclusioni Auth/API/recovery. Aggiornata l'aspettativa del test SW. Nessuna modifica all'adattatore isolato o al contratto SQL.
+
+Nuovo tests/cloud-create-bootstrap.test.mjs con provider/facade/router reali e trasporto controllato: lazy verification, payload detached, ricevuta e riletture, risposta incerta/replay identico, doppio clic/busy, errori catalogo e snapshot, recupero solo letture, cambio account/logout/calendario/backend/refresh, Auth tardiva e risposta dopo commit, handle fra provider, conflitto e ricevuta malformata, guardie Crea per tutti i ruoli e regressione di Modifica/local persistence. Questi casi non sono prove di rete fisica, JWT reali di questa composizione o PWA installata.
+
+Test scritti **senza eseguirli**, nessun controllo sintattico, build, server, browser o comando remoto. Nessun commit/push. Comandi per l'utente:
+
+```powershell
+node --test tests/cloud-create-bootstrap.test.mjs tests/cloud-create-adapter.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/cloud-session-provider.test.mjs tests/cloud-session-persistence.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Restano da confermare gli esiti tecnici di questa integrazione. La successiva attivazione di Crea richiederà un incarico distinto per controller e percorso di recupero; nessuna prova manuale di creazione dalla UI è possibile né dichiarata in questo blocco.
+
+## 54. Crea calendario cloud dalla UI — v81, da verificare
+
+### Stato e perimetro
+
+L'utente comunica **170 test mirati e 1296 complessivi superati** per il collegamento v80. La RPC 015 è applicata su turni-dev e l'adattatore isolato ha già superato il collaudo con JWT reali. Questi esiti non verificano il nuovo flusso UI.
+
+Verificati branch `5.-feature/sviluppo-cloud`, HEAD `0e219c1a7192dbc2a3eca713531bbed3dc0b3462` e stato Git; conservate le modifiche locali precedenti. Consultati AGENTS, piano, Design System, specifica motion, percorso locale di creazione, bootstrap/provider/router, catalogo, dialoghi e guardie delle bozze. Nessuna modifica a SQL, IndexedDB, recupero password o al writer Modifica.
+
+**Crea calendario cloud è ora utilizzabile nelle Impostazioni da un account autenticato**, anche con catalogo vuoto o ruolo viewer in un calendario altrui. È creazione di un calendario privato proprio; non estende canWrite né abilita Inserimento, Tipologie, rinomina/eliminazioni o altre mutazioni cloud. Il metodo legacy persistence.createCalendar resta read-only nel cloud e invariato in locale.
+
+### Scelte del flusso e contratto
+
+Nuovo `src/components/cloud-calendar-create.js`, fabbrica createCloudCalendarInterface con dipendenze iniettate. Il nome usa il prompt esistente e la sua validazione 1–60 code point; errori di nome duplicato/malformato sono riproposti come feedback del campo alla successiva apertura. Le tipologie iniziali sono quelle standard restituite dalla funzione pura createDefaultShiftTypes, come nel percorso locale: M2, M4, M4C, N e RP, con ID, descrizioni e colori esistenti. Questa UI non offre un editor di tipologie iniziali e non invia turni o metadati aggiuntivi. Il testo del prompt dichiara tale scelta prima dell'invio; la validazione server resta autorevole.
+
+Il calendario corrente **non cambia automaticamente**: la creazione aggiorna soltanto il catalogo visualizzato, dopo ricevuta e riletture valide. Lo snapshot viene letto e validato dal percorso cloudCreate, ma non installato sul calendario attivo. Le proposte degli editor non sono resettate. Per aprire il nuovo calendario si usa Apri nell'elenco, attraversando le guardie delle bozze già esistenti. Nessuna nuova logica di pubblicazione dello stato o salvataggio ottimistico.
+
+Stati distinti:
+
+- Preparazione/invio: controllo disabilitato, aria-busy e supporting text; prompt chiuso prima del commit. Doppio clic o recuperi concorrenti non inviano un'altra operazione. Le attività usano il coordinatore applicativo esistente.
+- Ricevuta confermata nel contesto corrente e refresh riuscito: annuncio di creazione e catalogo aggiornato; è disponibile l'apertura esplicita. Nessun successo prima della ricevuta valida.
+- Ricevuta confermata, letture fallite: «Calendario creato», comando **Riprova caricamento**; chiama soltanto readCreatedCalendar, mai una seconda create_calendar. Un errore di aggiornamento dell'interfaccia dopo ricevuta conserva anch'esso il recupero delle letture.
+- Risposta incerta: nessun successo, **Verifica esito** usa esclusivamente replayCreateAttempt con handle/ID/payload originali. Una nuova creazione resta bloccata. **Aggiorna elenco** può leggere il catalogo ma non risolve l'incertezza né sostituisce la ricevuta: Verifica esito rimane necessaria.
+- Nome già usato: messaggio specifico e possibilità di riaprire il prompt con il nome precedente. Un rifiuto certo permette un nuovo tentativo esplicito, con un nuovo ID per un payload diverso. Altri rifiuti certi sono distinti da esito incerto; nessun retry automatico.
+
+Tutti i risultati vengono ricontrollati contro il contesto applicativo e cloudCreate.isCurrent prima della pubblicazione. Cambi calendario/account/backend, logout, scadenza e risposte tardive non pubblicano il risultato precedente. I dettagli interni non mostrano token, ID operazione, payload o errori Auth/SQL grezzi. Nome e handle restano soltanto in memoria del contesto.
+
+### Uscita, sessione e perdita degli handle
+
+Una navigazione via dai pannelli lascia in memoria il tentativo e avverte che si può tornare nelle Impostazioni per verificarlo. Cambiare calendario o account/logout richiede una conferma che spiega la possibile creazione già avvenuta e la perdita della verifica al cambio contesto. Annullare la conferma preserva il tentativo. La richiesta già inviata non viene dichiarata cancellata. Il refresh di sessione in background viene rinviato durante tentativi attivi/incerti o creazioni confermate ancora da caricare; la scadenza reale rimane un confine forte.
+
+Prima di reload/chiusura il controller richiede la conferma nativa del browser per un tentativo attivo, incerto o confermato non letto. Il browser può mostrare soltanto il proprio testo e può non mostrare il prompt in ogni circostanza; il messaggio esplicativo è quindi sempre presente anche nella pagina. Non si aggiunge alcuna persistenza dell'handle. Un ritorno in memoria mantiene la verifica finché il contesto è valido; una nuova pagina la perde.
+
+Dopo una perdita rilevata del contesto, Crea resta bloccato fino a un **Aggiorna elenco** riuscito; la lettura fallita mantiene il blocco. Dopo un reload completo, il login/restore rilegge già il catalogo prima della pubblicazione e resta disponibile Aggiorna elenco. Leggere il catalogo non prova che una vecchia richiesta sia fallita: una creazione in volo può completarsi dopo quella lettura. Non si promette riconciliazione duratura né si deduce un esito dal solo nome; controllare i calendari esistenti prima di un nuovo invio esplicito. Non vengono creati calendari sostitutivi automaticamente.
+
+### Accessibilità, motion e risorse
+
+Supporting text statico con role status/live polite, comandi nativi e focus su un controllo ancora visibile (oppure sul riepilogo). Se il focus è passato a un altro controllo, non viene spostato al completamento. Contesto cambiato: nessun ritorno del focus al vecchio account. Il prompt mantiene errore associato al campo, Esc, backdrop e semantica del dialogo esistente. Nessuna nuova coreografia: si riusa W-D al pin Material Web `86a9ab8b346eb38c333f1fa81d870ef52587fc12` della specifica §8.11; nessuna modifica a parametri, blur, Shared Axis X, Fade Through o reduced motion.
+
+Nuovo modulo nel grafo: cache **turni-gloria-v81**, **60 risorse precache**. Nessuna variazione alla strategia rete-prima/fallback, attivazione differita, esclusioni Auth/API/recovery. Aggiornata l'aspettativa del test SW.
+
+### Test scritti, da eseguire esclusivamente dall'utente
+
+Esteso tests/cloud-create-bootstrap.test.mjs per integrare il controller UI con provider/router/adattatore reali e trasporto controllato: tipologie standard, catalogo e revisione zero, nessuna selezione automatica, annullamento, duplicato/nome corretto, errore certo, risposta malformata/incerta, replay identico, doppio clic, recupero sole letture, uscita/annullamento, beforeunload, cambio account/logout/calendario/provider, risposta tardiva, refresh catalogo fallito e focus non sottratto ad altri controlli. Aggiornati tests/calendar-permissions.test.mjs e il precedente caso di sola lettura della UI: resta negato il percorso legacy, mentre è ammessa la sola creazione propria. Le regressioni IndexedDB e Modifica restano nelle suite esistenti.
+
+```powershell
+node --test tests/cloud-create-bootstrap.test.mjs tests/cloud-create-adapter.test.mjs tests/calendar-permissions.test.mjs tests/calendar-selector.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/cloud-session-persistence.test.mjs tests/dialog.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun dato/account remoto creato. Nessun commit, push o deploy. Restano da confermare le nuove verifiche automatiche e le prove reali sotto.
+
+### Prova browser con soli dati sintetici, a cura dell'utente
+
+1. Dopo test e distribuzione separatamente gestiti dall'utente, aprire il client cloud di sviluppo con un account sintetico già esistente. Non usare dati personali, non richiedere email aggiuntive per questo collaudo. Annotare soltanto l'ID pubblico dell'account e un nome univoco come `Collaudo creazione UI v81 001`.
+2. Entrare in Impostazioni → Crea calendario. Verificare che il prompt descriva calendario privato, tipologie standard e nessun cambio automatico. Annullare con Esc: nessun calendario deve essere creato; il focus deve tornare al comando.
+3. Riaprire e confermare il nome sintetico. Atteso: stato occupato, una sola creazione anche con doppio clic, poi conferma e riga nell'elenco; calendario attivo invariato. Usare Apri e verificare calendario vuoto. Le cinque tipologie standard e revisione zero sono verificabili nel solo corpo JSON della risposta read_calendar_snapshot: la gestione Tipologie cloud resta bloccata. Non copiare header o token da Network. L'apertura attraversa le guardie delle bozze; Modifica cloud del calendario precedente resta operativa.
+4. Riprovare deliberatamente lo stesso nome: errore specifico, nessun secondo calendario. Annullare il prompt successivo invece di consumare altri nomi sintetici.
+5. Se viene osservato naturalmente un esito incerto, non ricreare: usare Verifica esito e controllare che rimanga un solo calendario. Dopo conferma ma caricamento fallito usare Riprova caricamento. Offline o bloccare una richiesta prima dell'invio non dimostra perdita della risposta dopo commit: i test controllati simulano precisamente quel caso, il browser non lo certifica automaticamente.
+6. In uno stato di recupero verificare Resta qui/Continua, ritorno alle Impostazioni, avviso prima del reload e nessuna pubblicazione dopo logout/account diverso. Non dichiarare questi casi provati se lo stato non è stato effettivamente ottenuto. Controllare Tab, focus, annunci con screen reader solo se disponibile, temi, smartphone e PWA installata separatamente.
+7. Aggiornare l'elenco dopo un reload: nessun nuovo invio automatico. Recuperare l'ID del **solo** calendario sintetico dalla riga DOM data-calendar-id o dall'esito RPC; non copiare header, token o schermate Network contenenti credenziali.
+
+### Pulizia manuale circoscritta su turni-dev
+
+L'eliminazione cloud nella UI resta bloccata. Per rimuovere soltanto il calendario di questa prova, usare SQL Editor del progetto `turni-dev` (`duksuhxqrdbzqojnbjku`), con privilegi amministrativi esclusivamente per pulizia. Non è una prova dei permessi ordinari. Sostituire gli UUID segnaposto con calendario e proprietario sintetici annotati e il nome con quello esatto scelto; se qualcosa non corrisponde, fermarsi. Non eliminare l'account sintetico preesistente.
+
+```sql
+begin;
+do $$
+declare
+  test_calendar uuid := '00000000-0000-0000-0000-000000000000'; -- sostituire
+  test_owner uuid := '00000000-0000-0000-0000-000000000000'; -- sostituire
+  test_name text := 'Collaudo creazione UI v81 001'; -- nome esatto
+begin
+  if test_calendar = '00000000-0000-0000-0000-000000000000'::uuid
+    or test_owner = '00000000-0000-0000-0000-000000000000'::uuid then
+    raise exception 'Sostituire i segnaposto';
+  end if;
+  perform 1 from public.calendars where id=test_calendar and owner_id=test_owner
+    and name=test_name and name like 'Collaudo creazione UI v81 %' and revision=0 for update;
+  if not found then raise exception 'Calendario sintetico non corrispondente'; end if;
+  if exists(select 1 from public.shifts where calendar_id=test_calendar)
+    or exists(select 1 from public.calendar_members where calendar_id=test_calendar)
+    or exists(select 1 from public.calendar_invitations where calendar_id=test_calendar)
+    or (select count(*) from public.operation_receipts where calendar_id=test_calendar) <> 1
+    or not exists(select 1 from public.operation_receipts where calendar_id=test_calendar
+      and actor_id=test_owner and operation_kind='create-calendar') then
+    raise exception 'Fixture modificata o condivisa: fermarsi e riesaminare';
+  end if;
+  delete from public.operation_receipts where calendar_id=test_calendar and actor_id=test_owner and operation_kind='create-calendar';
+  delete from public.shift_types where calendar_id=test_calendar;
+  delete from public.calendars where id=test_calendar and owner_id=test_owner;
+  if exists(select 1 from public.calendars where id=test_calendar)
+    or exists(select 1 from public.shift_types where calendar_id=test_calendar)
+    or exists(select 1 from public.shifts where calendar_id=test_calendar)
+    or exists(select 1 from public.calendar_members where calendar_id=test_calendar)
+    or exists(select 1 from public.calendar_invitations where calendar_id=test_calendar)
+    or exists(select 1 from public.operation_receipts where calendar_id=test_calendar) then
+    raise exception 'Pulizia non completa';
+  end if;
+end;
+$$;
+commit;
+```
+
+Se si crea intenzionalmente una seconda fixture, ripetere soltanto con i suoi identificativi/nome verificati; nessuna cancellazione per prefisso globale. Un errore abortisce la transazione: non togliere le guardie per aggirarlo. Al termine Aggiorna elenco/login e verificare l'assenza del calendario, mantenendo gli altri calendari e l'account. Non attribuire cleanupComplete:true a questa procedura manuale prima di averla eseguita e verificata.
+
+### Correzione del test editor mobile dipendente dalla data
+
+L'utente ha segnalato il timeout nel caso `9.8.2c: uscita protetta dall’editor mobile e riapertura della modifica esistente` di tests/calendar-selector.test.mjs, in attesa di «Uscire senza salvare?». Dalla lettura del percorso e dalla data locale rilevata, **30 dicembre 2026**, il test partiva dal penultimo giorno del mese: il primo Avanti raggiungeva il 31, il secondo eseguiva completeManual e salvava la bozza. L'uscita successiva non aveva più modifiche pendenti. Nessuna prova del fallimento o del fix eseguita dall'assistente.
+
+Il solo caso test ora usa esplicitamente il 1° gennaio dell'anno successivo a quello della fixture, evitando sia il confine del mese dopo due avanzamenti sia la collisione con il turno già presente. Aggiunte asserzioni su Avanti, permanenza nell'editor e snapshot ancora invariato **prima** dell'uscita; conservate quelle su annullamento, scarto, riapertura Modifica e dati finali. Nessuna modifica applicativa, cache o aspettativa indebolita. Rilanciare prima `node --test tests/calendar-selector.test.mjs`, poi `node --test`. Test non eseguiti; nessun commit/push.

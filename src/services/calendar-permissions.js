@@ -12,8 +12,10 @@ export function applyCalendarPermissions(state, context, document) {
   state.canEditExistingShifts = canEditCloudShift(state, context);
   const saveEdit = document.getElementById('saveEdit');
   if (saveEdit) saveEdit.disabled = !writable;
-  for (const id of ['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings', 'backupCard']) {
+  for (const id of ['openConfig', 'calendarActionsSlot', 'backupCard']) {
     const control = document.getElementById(id);
     if (control) control.hidden = !writable;
   }
+  const create = document.getElementById('createCalendarFromSettings');
+  if (create) create.hidden = !writable && !(context?.backend === 'supabase' && !!context.userId);
 }

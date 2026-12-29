@@ -7,9 +7,12 @@ const mutations = ['createCalendar', 'renameCalendar', 'deleteCalendar', 'saveCa
  * pending local transactions cannot overlap a context change.
  * Direct context changes are detected but cannot undo committed writes.
  */
-export function createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter = null }) {
+export function createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter = null, cloudCreateAdapter = null }) {
   if (cloudSaveAdapter !== null && ['getContext', 'isCurrent', 'prepareSaveAttempt', 'saveCalendarState', 'replaySaveAttempt']
     .some(method => typeof cloudSaveAdapter?.[method] !== 'function')) throw new TypeError('invalid-cloud-save-adapter');
+  if (cloudCreateAdapter !== null && ['getContext', 'isCurrent', 'prepareCreateAttempt', 'createCalendar',
+    'replayCreateAttempt', 'readCreatedCalendar', 'invalidateCreateAttempts']
+    .some(method => typeof cloudCreateAdapter?.[method] !== 'function')) throw new TypeError('invalid-cloud-create-adapter');
   let pending = 0;
   const error = code => Object.assign(new Error('Persistenza: ' + code), { code });
   // Explicit capability, deliberately separate from the legacy/UI mutation path.
@@ -81,6 +84,96 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
     }
   });
 
+  // Account-owned creation does not require an existing/selected owner calendar.
+  // This route is not used by legacy mutations or UI controls.
+  const createAttempts = new WeakMap(), createResults = new WeakMap();
+  let createScope = null;
+  const createMatching = scope => applicationContext.isCurrent(scope.context)
+    && cloudCreateAdapter?.getContext()?.userId === scope.context.userId
+    && cloudCreateAdapter.isCurrent({ ok: true, context: scope.adapterContext });
+  function abandonCreateScope(scope) {
+    if (scope && createScope === scope) {
+      createScope = null;
+      cloudCreateAdapter.invalidateCreateAttempts();
+    }
+  }
+  async function prepareCreateAttempt(input) {
+    const context = applicationContext.getContext();
+    if (!cloudCreateAdapter) return failure('cloud-create-unavailable');
+    if (!context || context.backend !== 'supabase') return failure('cloud-create-not-allowed');
+    if (cloudCreateAdapter.getContext()?.userId !== context.userId) return failure('session-context-mismatch');
+    if (createScope && !createMatching(createScope)) abandonCreateScope(createScope);
+    if (!createScope) createScope = { context, adapterContext: cloudCreateAdapter.getContext() };
+    const scope = createScope;
+    pending++;
+    try {
+      const result = await cloudCreateAdapter.prepareCreateAttempt(input);
+      if (!createMatching(scope) || createScope !== scope) {
+        abandonCreateScope(scope); return failure('stale-request');
+      }
+      if (!result?.ok) return result ?? failure('create-prepare-failed');
+      const attempt = Object.freeze({ operationId: result.attempt.operationId });
+      createAttempts.set(attempt, { scope, handle: result.attempt, inFlight: null, sent: false });
+      return { ok: true, backend: 'supabase', outcome: 'prepared', context, attempt };
+    } catch {
+      if (!createMatching(scope) || createScope !== scope) {
+        abandonCreateScope(scope); return failure('stale-request');
+      }
+      return failure('create-prepare-failed');
+    }
+    finally { pending--; }
+  }
+  function createOperation(attempt, method) {
+    const entry = attempt && createAttempts.get(attempt);
+    if (!entry) return Promise.resolve(failure('invalid-create-attempt'));
+    if (entry.scope !== createScope || !createMatching(entry.scope)) {
+      abandonCreateScope(entry.scope);
+      return Promise.resolve({ ...failure('stale-request', entry.sent ? 'uncertain' : 'not-sent'),
+        ...(entry.sent ? { replayRequired: true } : {}) });
+    }
+    if (entry.inFlight) return entry.inFlight;
+    pending++;
+    const task = (async () => {
+      let result;
+      try {
+        if (method !== 'readCreatedCalendar') entry.sent = true;
+        result = await cloudCreateAdapter[method](entry.handle);
+      } catch {
+        if (entry.scope !== createScope || !createMatching(entry.scope)) {
+          abandonCreateScope(entry.scope);
+          return { ...failure('stale-request', 'uncertain'), replayRequired: true };
+        }
+        return { ...failure('create-response-unknown', 'uncertain'), replayRequired: true };
+      }
+      if (entry.scope !== createScope || !createMatching(entry.scope)) {
+        abandonCreateScope(entry.scope);
+        return { ...failure('stale-request', 'uncertain'), replayRequired: true };
+      }
+      if (result?.ok === false) return result;
+      if (result?.ok !== true || result.outcome !== 'confirmed' || !cloudCreateAdapter.isCurrent(result)
+        || result.operationId !== attempt.operationId || result.revision !== 0
+        || result.receipt?.ok !== true || result.receipt.revision !== 0 || result.receipt.calendarId !== result.calendarId) {
+        return { ...failure('create-response-unknown', 'uncertain'), replayRequired: true };
+      }
+      const confirmed = Object.freeze({ ...result, context: entry.scope.context });
+      createResults.set(confirmed, { entry, result });
+      return confirmed;
+    })().finally(() => { pending--; entry.inFlight = null; });
+    entry.inFlight = task;
+    return task;
+  }
+  const cloudCreate = Object.freeze({
+    prepareCreateAttempt,
+    createCalendar: attempt => createOperation(attempt, 'createCalendar'),
+    replayCreateAttempt: attempt => createOperation(attempt, 'replayCreateAttempt'),
+    readCreatedCalendar: attempt => createOperation(attempt, 'readCreatedCalendar'),
+    isCurrent(result) {
+      const known = result && createResults.get(result);
+      return !!known && known.entry.scope === createScope && createMatching(known.entry.scope)
+        && cloudCreateAdapter.isCurrent(known.result);
+    }
+  });
+
   async function invoke(method, args) {
     const captured = applicationContext.getContext();
     if (!captured) throw error('session-required');
@@ -114,5 +207,5 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
   const persistence = Object.freeze(Object.fromEntries(
     [...reads, ...mutations].map(method => [method, (...args) => invoke(method, args)])
   ));
-  return Object.freeze({ persistence, cloudSave, transition, get busy() { return pending !== 0; } });
+  return Object.freeze({ persistence, cloudSave, cloudCreate, transition, get busy() { return pending !== 0; } });
 }

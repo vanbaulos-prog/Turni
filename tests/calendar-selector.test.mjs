@@ -3655,12 +3655,19 @@ test('9.8.2c: uscita protetta dall’editor mobile e riapertura della modifica e
   const mobile = Object.assign(new EventTarget(), { matches: true });
   const { element, modal, actions, waitForDialog, localId, before } = await setupCalendarCreation(t, 'mobile-editor-exit', { mobile });
   await detailAdd(element).dispatch('click');
+  // Two advances must leave a draft, not reach the end-of-month save path.
+  // Use January of the year after the fixture, also avoiding its existing shift.
+  const fixtureYear = parseKey(Object.keys(before.shifts)[0]).getFullYear();
+  element('startDate').value = keyOf(new Date(fixtureYear + 1, 0, 1));
   await element('startManual').dispatch('click');
   assert.equal(element('manualPanel').classList.contains('editing-day'), true);
   assert.equal(element('finishManual').parent, element('manualHeaderActions'));
   await element('manualNext').dispatch('click');
   await element('manualChoices').children[0].dispatch('click');
+  assert.equal(element('manualNext').textContent, 'Avanti', 'La giornata scelta non deve completare il mese');
   await element('manualNext').dispatch('click');
+  assert.equal(element('manualEntry').style.display, 'block', 'La bozza deve restare nell’editor');
+  assert.deepEqual(await loadCalendarState(localId), before, 'La bozza non deve essere già stata salvata');
   const announcement = element('manualDateAnnouncement').textContent;
   let leaving = element('exitManual').dispatch('click');
   await waitForDialog('Uscire senza salvare?');

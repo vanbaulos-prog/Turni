@@ -7,9 +7,16 @@ function deferred() { let resolve; const promise = new Promise(done => { resolve
 
 // Test-only faults AFTER receiving the real RPC reply. Store bodies in memory for
 // equality checks, never request headers/JWTs and never emit payloads to logs.
-export function createSaveAdapterProbeTransport({ origin, fetch: fetchRequest = globalThis.fetch }) {
+export function createSaveAdapterProbeTransport({ origin, fetch: fetchRequest = globalThis.fetch,
+  rpcPath = '/rest/v1/rpc/save_calendar_snapshot' }) {
+  if (!['/rest/v1/rpc/save_calendar_snapshot','/rest/v1/rpc/create_calendar'].includes(rpcPath)) {
+    throw new TypeError('Unexpected probe operation');
+  }
+  const acceptsReceipt = rpcPath.endsWith('/create_calendar') ? data => data?.ok === true && data.revision === 0
+    && typeof data.calendarId === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.calendarId)
+    && Object.keys(data).sort().join(',') === 'calendarId,ok,revision' : receipt;
   const allowed = new Set(['/auth/v1/user', '/rest/v1/rpc/read_calendar_catalog',
-    '/rest/v1/rpc/read_calendar_snapshot', '/rest/v1/rpc/save_calendar_snapshot']);
+    '/rest/v1/rpc/read_calendar_snapshot', rpcPath]);
   const bodies = new Map(), losses = new Map(), gates = new Map();
   let closed = false;
   async function send(url, options) {
@@ -19,7 +26,7 @@ export function createSaveAdapterProbeTransport({ origin, fetch: fetchRequest = 
       || !allowed.has(parsed.pathname) || parsed.search || parsed.hash) {
       throw new TypeError('Unexpected probe endpoint');
     }
-    const saving = parsed.pathname.endsWith('/save_calendar_snapshot');
+    const saving = parsed.pathname === rpcPath;
     let op;
     if (saving) {
       try { op = JSON.parse(options.body).p_operation_id; } catch { throw new TypeError('Invalid probe body'); }
@@ -33,7 +40,7 @@ export function createSaveAdapterProbeTransport({ origin, fetch: fetchRequest = 
       const response = await fetchRequest(url, options);
       if (!losses.has(op) && !gate) return response;
       const data = await response.clone().json().catch(() => null);
-      const success = response.ok && receipt(data);
+      const success = response.ok && acceptsReceipt(data);
       if (gate) {
         gate.ready.resolve(success ? { ok: true, revision: data.revision } : { ok: false });
         if (success) await gate.release.promise;

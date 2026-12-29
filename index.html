@@ -367,6 +367,13 @@
         <p class="panel-intro">Crea calendari separati per organizzare i tuoi turni come preferisci. Ogni calendario ha i propri turni e le proprie tipologie. Puoi passare da un calendario all’altro senza perdere le informazioni salvate.</p>
         <div id="calendarManagementList" class="calendar-management-list" aria-live="polite"></div>
         <button id="createCalendarFromSettings" class="primary-btn" type="button" aria-haspopup="dialog" disabled>+ Crea calendario</button>
+        <div id="cloudCreateOutcome" role="group" hidden tabindex="-1" aria-label="Creazione calendario cloud">
+          <p id="cloudCreateMessage" role="status" aria-live="polite"></p>
+          <button id="cloudCreateVerify" class="outline-btn" type="button" hidden>Verifica esito</button>
+          <button id="cloudCreateRead" class="outline-btn" type="button" hidden>Riprova caricamento</button>
+          <button id="cloudCreateRefresh" class="outline-btn" type="button">Aggiorna elenco</button>
+          <p class="panel-intro">Dopo una ricarica o un cambio account, rileggi l’elenco prima di ripetere una creazione non confermata: il calendario potrebbe già esistere. Una richiesta inviata non può essere annullata chiudendo la pagina.</p>
+        </div>
       </div>
       <div id="backupCard" class="card" aria-labelledby="backupTitle">
         <h3 id="backupTitle">Backup e ripristino</h3>

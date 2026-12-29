@@ -1,5 +1,6 @@
 import { createCloudAuthSession } from './cloud-auth-session.js';
 import { createCloudSaveAdapter } from './cloud-save-adapter.js';
+import { createCloudCreateAdapter } from './cloud-create-adapter.js';
 
 const failure = (code, retryable = false) => ({ ok: false, backend: 'supabase', code, retryable });
 
@@ -8,6 +9,14 @@ export function createCloudSessionProvider(options) {
   const auth = createCloudAuthSession(options);
   // One verified adapter for reads and the explicit writer; no second Auth session.
   const reader = createCloudSaveAdapter(options);
+  const creator = createCloudCreateAdapter(options);
+  let createEpoch = 0, creatorReady = null, creatorLink = null;
+  let createAttempts = new WeakMap(), createConfirmations = new WeakMap();
+  function invalidateCreateAttempts() {
+    createEpoch++; creatorReady = null; creatorLink = null;
+    createAttempts = new WeakMap(); createConfirmations = new WeakMap();
+    creator.invalidate();
+  }
   let generation = 0;
   let ready = null;
   let refreshing = null;
@@ -16,6 +25,7 @@ export function createCloudSessionProvider(options) {
   let confirmations = new WeakMap();
 
   function clearReader() {
+    invalidateCreateAttempts();
     generation++;
     ready = null;
     refreshing = null;
@@ -53,7 +63,8 @@ export function createCloudSessionProvider(options) {
     const context = getContext();
     return result?.ok === true && context !== null
       && result.context?.generation === context.generation && result.context?.userId === context.userId
-      && (!result.operationId || (confirmations.has(result) && reader.isCurrent(confirmations.get(result))));
+      && (!result.operationId || (confirmations.has(result) && reader.isCurrent(confirmations.get(result)))
+        || (createConfirmations.has(result) && creator.isCurrent(createConfirmations.get(result))));
   }
 
   async function signIn(email, password) {
@@ -140,6 +151,55 @@ export function createCloudSessionProvider(options) {
     return confirmed;
   }
 
+  async function connectCreator(context) {
+    if (creatorReady === createEpoch && creator.getContext()?.userId === context.userId) return { ok: true };
+    if (creatorLink) return creatorLink;
+    const ticket = createEpoch, access = auth.getVerifiedAccess();
+    if (!access || !isCurrent({ ok: true, context })) return failure('session-required');
+    const task = (async () => {
+      const linked = await creator.setSession({ accessToken: access.accessToken, userId: access.userId });
+      if (ticket !== createEpoch || !isCurrent({ ok: true, context })) return failure('stale-request');
+      if (!linked.ok || !creator.isCurrent(linked)) return linked.ok ? failure('session-invalid') : linked;
+      creatorReady = ticket;
+      return { ok: true };
+    })();
+    creatorLink = task;
+    try { return await task; } finally { if (creatorLink === task) creatorLink = null; }
+  }
+
+  // Lazy linking leaves the established login/read/save request paths unchanged.
+  async function prepareCreateAttempt(input) {
+    const context = getContext(), ticket = createEpoch;
+    if (!context) return { ...failure('session-required'), outcome: 'not-sent' };
+    const linked = await connectCreator(context);
+    if (ticket !== createEpoch || !isCurrent({ ok: true, context })) return failure('stale-request');
+    if (!linked.ok) return linked;
+    const result = creator.prepareCreateAttempt(input);
+    if (!result.ok) return result;
+    createAttempts.set(result.attempt, { context, ticket });
+    return { ...result, context };
+  }
+
+  async function createOperation(attempt, method) {
+    const entry = attempt && createAttempts.get(attempt);
+    if (!entry || entry.ticket !== createEpoch || !isCurrent({ ok: true, context: entry.context })) {
+      return { ...failure('invalid-create-attempt'), outcome: 'not-sent' };
+    }
+    const result = await creator[method](attempt);
+    if (entry.ticket !== createEpoch || !isCurrent({ ok: true, context: entry.context })) {
+      return { ...failure('stale-request'), outcome: 'uncertain', replayRequired: true };
+    }
+    if (result.code === 'session-invalid' || !creator.getContext()) {
+      invalidate();
+      return { ...failure('session-invalid'), outcome: result.outcome ?? 'uncertain' };
+    }
+    if (!result.ok) return result;
+    if (!creator.isCurrent(result)) return { ...failure('stale-request'), outcome: 'uncertain', replayRequired: true };
+    const confirmed = Object.freeze({ ...result, context: entry.context });
+    createConfirmations.set(confirmed, result);
+    return confirmed;
+  }
+
   return Object.freeze({
     signIn, restore, refresh, signOut, invalidate, getContext, isCurrent,
     hasStoredSession: auth.hasStoredSession,
@@ -148,6 +208,10 @@ export function createCloudSessionProvider(options) {
     prepareSaveAttempt,
     saveCalendarState: attempt => saveAttempt(attempt, false),
     replaySaveAttempt: attempt => saveAttempt(attempt, true),
+    prepareCreateAttempt, invalidateCreateAttempts,
+    createCalendar: attempt => createOperation(attempt, 'createCalendar'),
+    replayCreateAttempt: attempt => createOperation(attempt, 'replayCreateAttempt'),
+    readCreatedCalendar: attempt => createOperation(attempt, 'readCreatedCalendar'),
     listCalendars: () => read(() => reader.listCalendars()),
     loadCalendarState: id => read(() => reader.loadCalendarState(id))
   });

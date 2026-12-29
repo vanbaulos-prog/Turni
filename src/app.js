@@ -1,4 +1,5 @@
 import { createAccountInterface } from './components/account.js';
+import { createCloudCalendarInterface } from './components/cloud-calendar-create.js';
 import { applyCalendarPermissions, canEditCloudShift } from './services/calendar-permissions.js';
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
 import { applicationPersistence, persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
@@ -39,6 +40,7 @@ let contextTransition;
 let authenticationLifecycle;
 let sessionScheduler;
 let editRecoveryController;
+let cloudCreateUi;
 
 let accountUi;
 function initializeAccountInterface(recovery) {
@@ -66,6 +68,7 @@ function authenticationAvailable() {
 
 export async function authenticateCloud(email, password) {
   if (!authenticationAvailable() || authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy) return { ok: false, code: 'operation-pending' };
+  if (cloudCreateUi && !await cloudCreateUi.confirmExit()) return { ok: false, code: 'aborted' };
   if (editRecoveryController && !await editRecoveryController.cloudEdit.confirmExit()) return { ok: false, code: 'aborted' };
   sessionScheduler.stop();
   const result = await authenticationLifecycle.signIn(email, password);
@@ -74,19 +77,20 @@ export async function authenticateCloud(email, password) {
 }
 export async function refreshCloudSession() {
   // Background refresh must not silently discard a cloud draft or its replay context.
-  if (editRecoveryController?.cloudEdit.hasUncertainOutcome() || editRecoveryController?.cloudEdit.needsExitConfirmation()) return { ok: false, code: 'operation-pending' };
+  if (cloudCreateUi?.needsExit() || editRecoveryController?.cloudEdit.hasUncertainOutcome() || editRecoveryController?.cloudEdit.needsExitConfirmation()) return { ok: false, code: 'operation-pending' };
   return authenticationAvailable() ? authenticationLifecycle.refresh() : { ok: false, code: 'operation-pending' };
 }
 export async function logoutCloud() {
   if (!authenticationAvailable()) return { ok: false, code: 'operation-pending' };
   if (!authenticationLifecycle.refreshing && (authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy)) return { ok: false, code: 'operation-pending' };
+  if (cloudCreateUi && !await cloudCreateUi.confirmExit()) return { ok: false, code: 'aborted' };
   if (editRecoveryController && !await editRecoveryController.cloudEdit.confirmExit()) return { ok: false, code: 'aborted' };
   sessionScheduler.stop();
   return authenticationLifecycle.signOut();
 }
 export async function expireCloudSession() {
   if (!authenticationAvailable()) return { ok: false, code: 'operation-pending' };
-  const uncertain = editRecoveryController?.cloudEdit.hasUncertainOutcome()
+  const uncertain = cloudCreateUi?.needsExit() || editRecoveryController?.cloudEdit.hasUncertainOutcome()
     || editRecoveryController?.cloudEdit.getProposal()?.status === 'saving';
   const result = await authenticationLifecycle.expire();
   if (result.code === 'session-expired') accountUi?.show(uncertain
@@ -168,6 +172,7 @@ function setStateOperationBusy(busy) {
   setStateOperationBusy.disabledControls = null;
   // A dialog/exit may have changed recovery availability while controls were held.
   editRecoveryController?.cloudEdit.syncOutcome();
+  cloudCreateUi?.sync();
   if (!calendarInterfaceBlocked) backupUi?.sync();
 }
 
@@ -185,6 +190,8 @@ const stateOperationCoordinator = {
 function guardCalendarInterface(event) {
   if (!calendarInterfaceBlocked && !calendarInterfaceSuspended) {
     if (canMutateCalendar()) return;
+    const creation = event.target.closest?.('#createCalendarFromSettings, #cloudCreateOutcome');
+    if (creation && capturePersistenceContext()?.backend === 'supabase') return;
     if (canEditActiveCloudShift()) {
       const edit = event.target.closest?.('[data-day-action="edit"]');
       if (edit && document.getElementById('dayDetail').contains(edit)) return;
@@ -309,6 +316,7 @@ function initializeNavigation() {
 
 function syncCalendarPermissions() {
   applyCalendarPermissions(state, capturePersistenceContext(), document);
+  cloudCreateUi?.sync();
 }
 
 function showCalendar() {
@@ -445,6 +453,7 @@ function registerPanelTransitions(panels) {
       ? panelMotion.prepare(document.getElementById(from)) : null;
     try {
       const transition = await stateOperationCoordinator.run(async () => {
+        if (from === 'settingsPanel' && cloudCreateUi && !await cloudCreateUi.confirmExit({ keep: true })) return false;
         const leaving = panels[from]?.controller;
         const entering = panels[to]?.controller;
         const enteringHasDraft = entering?.hasPendingChanges();
@@ -655,6 +664,7 @@ function confirmDiscardChanges({ title, primaryText }) {
 }
 
 async function confirmPendingCalendarChange(controllers, options) {
+  if (cloudCreateUi && !await cloudCreateUi.confirmExit()) return false;
   const approvedCloudDrafts = new Set();
   for (const controller of controllers) {
     if (controller.cloudEdit?.needsExitConfirmation()) {
@@ -1289,6 +1299,17 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   {
     const calendarManagementList = document.getElementById('calendarManagementList');
     const createFromSettings = document.getElementById('createCalendarFromSettings');
+    cloudCreateUi = createCloudCalendarInterface({
+      document, boundary: applicationPersistence, dialog, initialTypes: createDefaultShiftTypes,
+      pageTarget: window,
+      canStart: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy
+        && !authenticationLifecycle?.busy && !contextTransition?.busy && !document.querySelectorAll('dialog[open]').length,
+      run: work => stateOperationCoordinator.run(work),
+      publishCatalog(catalog) {
+        calendars.splice(0, calendars.length, ...catalog);
+        renderCalendarManagement(calendars);
+      }
+    });
     document.addEventListener('click', event => {
       if (calendarActions && !calendarActions.container.contains(event.target)) closeCalendarActions();
     });
@@ -1319,6 +1340,7 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
     });
     createFromSettings.addEventListener('click', async () => {
       try {
+        if (capturePersistenceContext()?.backend === 'supabase') { await cloudCreateUi.start(); return; }
         await createNewCalendar(createFromSettings, calendars, controllers);
       } catch (error) {
         console.error('Creazione calendario dalle impostazioni non completata:', error);
@@ -1380,6 +1402,7 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
       restoreUi?.leave();
     },
     clear() {
+      cloudCreateUi?.contextChanged();
       clearContextData(state, calendars);
       editingOrigin = undefined;
       controllers.forEach(controller => controller.resetTransientState());
@@ -1399,7 +1422,8 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
       publishContextData({ state, catalog: calendars, data, context, isCurrent: isPersistenceContextCurrent });
       document.getElementById('activeCalendarName').textContent = state.activeCalendarName || 'Nessun calendario';
       renderCalendarManagement(calendars);
-      document.getElementById('createCalendarFromSettings').disabled = calendars.length === 0;
+      document.getElementById('createCalendarFromSettings').disabled = context.backend === 'local' && calendars.length === 0;
+      cloudCreateUi?.sync();
       showCalendar();
     },
     resume() {

@@ -8,6 +8,8 @@ import { testRenameApi } from './support/rename-api-cases.mjs';
 import { testSaveAttemptApi } from './support/save-attempt-api-cases.mjs';
 import { testSnapshotSaveApi } from './support/snapshot-save-api-cases.mjs';
 import { testCloudSaveAdapterApi } from './support/cloud-save-adapter-api-cases.mjs';
+import { testCreateCalendarApi } from './support/create-api-cases.mjs';
+import { testCloudCreateAdapterApi } from './support/cloud-create-adapter-api-cases.mjs';
 
 const executeFile = promisify(execFile);
 const projectRef = 'duksuhxqrdbzqojnbjku';
@@ -17,7 +19,9 @@ const renameOnly = process.argv[3] === '--rename-only';
 const saveAttemptOnly = process.argv[3] === '--save-attempt-only';
 const snapshotSaveOnly = process.argv[3] === '--snapshot-save-only';
 const saveAdapterOnly = process.argv[3] === '--save-adapter-only';
-if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly) throw new Error('Unsupported test selection.');
+const createOnly = process.argv[3] === '--create-only';
+const createAdapterOnly = process.argv[3] === '--create-adapter-only';
+if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) throw new Error('Unsupported test selection.');
 const root = new URL('../../', import.meta.url);
 const runId = randomUUID();
 const roles = ['owner', 'editor', 'viewer', 'stranger'];
@@ -121,14 +125,23 @@ async function prepare() {
         'shift_types','shifts','calendar_invitations','operation_receipts') and c.relrowsecurity) as protected_tables,
     (select count(*)::int from supabase_migrations.schema_migrations
       where version in ('20261222000100','20261222000200','20261222000300','20261222000400','20261222000500','20261222000600',
-        '20261222000700','20261222000800','20261222000900','20261222001000','20261222001100','20261222001200','20261222001300','20261222001400')) as migrations,
+        '20261222000700','20261222000800','20261222000900','20261222001000','20261222001100','20261222001200','20261222001300','20261222001400','20261222001500')) as migrations,
     has_table_privilege('authenticated','public.profiles','SELECT') as profile_table_select,
     has_column_privilege('authenticated','public.profiles','user_id','SELECT') as profile_id_select,
     has_column_privilege('authenticated','public.profiles','display_name','SELECT') as profile_name_select,
     has_column_privilege('authenticated','public.profiles','created_at','SELECT') as profile_created_select,
     has_column_privilege('authenticated','public.profiles','updated_at','SELECT') as profile_updated_select`, true);
   verify(metadata[0]?.protected_tables === 7, 'RLS enabled on all seven tables');
-  verify(metadata[0]?.migrations === 14, 'Fourteen expected migrations recorded before creating fixtures');
+  verify(metadata[0]?.migrations === 15, 'Fifteen expected migrations recorded before creating fixtures');
+  const createPrivileges = await sql(`select
+    has_function_privilege('authenticated','public.create_calendar(uuid,text,jsonb)','EXECUTE') as allowed,
+    has_function_privilege('anon','public.create_calendar(uuid,text,jsonb)','EXECUTE') as anonymous,
+    has_function_privilege('service_role','public.create_calendar(uuid,text,jsonb)','EXECUTE') as service,
+    exists(select 1 from pg_proc p cross join lateral aclexplode(p.proacl) a
+      where p.oid='public.create_calendar(uuid,text,jsonb)'::regprocedure and a.grantee=0 and a.privilege_type='EXECUTE') as public_execute`, true);
+  verify(createPrivileges[0]?.allowed === true && createPrivileges[0].anonymous === false
+    && createPrivileges[0].service === false && createPrivileges[0].public_execute === false,
+    'Effective creation EXECUTE restricted before fixtures');
   verify(metadata[0].profile_table_select === false && metadata[0].profile_id_select === true
     && metadata[0].profile_name_select === true && metadata[0].profile_created_select === false
     && metadata[0].profile_updated_select === false, 'Effective profile privileges restricted to ID and name');
@@ -537,29 +550,40 @@ try {
   await prepare();
   await testUnicodeCompatibility();
   await createUsersAndFixtures();
-  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly) {
+  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly) {
+    phase = 'isolated create adapter with ordinary JWTs';
+    console.log(JSON.stringify({ phase }));
+    await testCloudCreateAdapterApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id),
+      adapterOptions: { url: baseUrl, publishableKey: publicKey } });
+  }
+  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createAdapterOnly) {
+    phase = 'ordinary JWT atomic calendar creation';
+    console.log(JSON.stringify({ phase }));
+    await testCreateCalendarApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id), reservedOperationId: operationId });
+  }
+  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !createOnly && !createAdapterOnly) {
     phase = 'isolated save adapter with ordinary JWTs';
     console.log(JSON.stringify({ phase }));
     await testCloudSaveAdapterApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id),
       adapterOptions: { url: baseUrl, publishableKey: publicKey } });
   }
-  if (!renameOnly && !saveAttemptOnly && !saveAdapterOnly) {
+  if (!renameOnly && !saveAttemptOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     phase = 'ordinary JWT atomic snapshot save';
     console.log(JSON.stringify({ phase }));
     await testSnapshotSaveApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id) });
   }
-  if (!renameOnly && !snapshotSaveOnly && !saveAdapterOnly) {
+  if (!renameOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     phase = 'ordinary JWT save preparation isolation';
     console.log(JSON.stringify({ phase }));
     await testSaveAttemptApi({ request, sql, users, calendars, verify });
   }
-  if (!saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly) {
+  if (!saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     phase = 'ordinary JWT atomic rename';
     console.log(JSON.stringify({ phase }));
     await testRenameApi({ request, sql, users, verify,
       trackCalendar: id => extraFixtureCalendars.push(id), reservedOperationId: operationId });
   }
-  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly) {
+  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     await testUserPermissions();
     await testCloudReadAdapter();
     await testProfileColumnsAndRelationships();

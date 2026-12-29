@@ -46,6 +46,7 @@ insert into public.calendar_invitations(calendar_id, email, role, token_hash, in
   ('10000000-0000-4000-8000-000000000003', 'foreign@test.invalid', 'editor', decode(repeat('03', 32), 'hex'),
     '00000000-0000-4000-8000-000000000004', '2026-12-01Z', '2027-01-01Z');
 insert into public.operation_receipts(actor_id, operation_id, operation_kind, calendar_id, payload_hash, result)
-select id, '30000000-0000-4000-8000-000000000001', 'create-calendar', null,
+-- Generic reserved ID for RLS/cross-kind tests, not a fabricated create receipt.
+select id, '30000000-0000-4000-8000-000000000001', 'change-members', null,
   decode(repeat('04', 32), 'hex'), '{"ok":true}'::jsonb from auth.users
 where email like '%@test.invalid';
