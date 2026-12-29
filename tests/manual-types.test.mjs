@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 class FakeElement {
   constructor() {
@@ -115,6 +116,9 @@ const { createManualController } = await import('../src/components/manual.js');
 const { createEditController, createConfigController } = await import('../src/components/edit-config.js');
 const { createOperationCoordinator } = await import('../src/services/operation-coordinator.js');
 const { createActiveCalendarSaver } = await import('../src/services/active-calendar.js');
+const { createCloudSaveAdapter } = await import('../src/services/cloud-save-adapter.js');
+const { createApplicationContext } = await import('../src/services/application-context.js');
+const { createPersistenceRouter } = await import('../src/services/persistence-router.js');
 
 function resetTestDom() {
   for (const [id, current] of elements) {
@@ -310,11 +314,35 @@ async function prepareManualConflict(options) {
 
 async function waitForDialogTitle(title) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    if (element('appDialogTitle').textContent === title) return;
+    if (element('appDialog').open && element('appDialogTitle').textContent === title) return;
     await new Promise(resolve => setImmediate(resolve));
   }
   throw new Error(`Dialogo non apparso: ${title}`);
 }
+
+test('attesa dialogo: un titolo residuo a dialogo chiuso non anticipa la prossima apertura', async () => {
+  resetTestDom();
+  const title = 'Confronto ripetuto';
+  element('appDialogTitle').textContent = title;
+  assert.equal(element('appDialog').open, false);
+  let resolved = false;
+  const waiting = waitForDialogTitle(title).then(() => { resolved = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(resolved, false, 'Il testo residuo non rappresenta una richiesta aperta');
+    element('appDialogTitle').textContent = 'Altro dialogo';
+    element('appDialog').showModal();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(resolved, false, 'Anche un dialogo aperto deve avere il titolo atteso');
+    element('appDialogTitle').textContent = title;
+    await waiting;
+    assert.equal(resolved, true);
+    assert.equal(element('appDialog').open, true);
+  } finally {
+    element('appDialog').close();
+    await waiting.catch(() => {});
+  }
+});
 
 async function beginConfirmedManualFinish() {
   const finishing = element('finishManual').click();
@@ -323,7 +351,7 @@ async function beginConfirmedManualFinish() {
   return { finishing };
 }
 
-function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {} } = {}) {
+function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {}, cloudBoundaryFactory, pageTarget, reloadPage, enableCloudEdit = false } = {}) {
   resetTestDom();
   const date = '2026-12-01';
   const state = {
@@ -341,8 +369,9 @@ function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {} }
   };
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
-  const controller = createEditController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict);
-  return { state, coordinator, date, controller, saveActiveCalendar };
+  const cloudBoundary = cloudBoundaryFactory?.(state);
+  const controller = createEditController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict, { cloudBoundary, pageTarget, reloadPage, enableCloudEdit });
+  return { state, coordinator, date, controller, saveActiveCalendar, cloudBoundary };
 }
 
 async function prepareEditConflict(options) {
@@ -3291,4 +3320,760 @@ test('una conferma di inserimento manuale di A non salva la nuova bozza di B', a
   assert.equal(writes.length, 1);
   assert.equal(writes[0][0], 'calendar-b');
   assert.equal(state.calendarRevision, 1);
+});
+
+// v71: controller integration only; no cloud command is bound to the UI.
+async function setupCloudEditController({ rpc, role = 'owner', pageTarget, reloadPage, readSnapshot, enableCloudEdit = false } = {}) {
+  const user = '11111111-1111-4111-8111-111111111111';
+  const otherUser = '22222222-2222-4222-8222-222222222222';
+  const calendar = '33333333-3333-4333-8333-333333333333';
+  const bodies = []; let issued = 0;
+  const reply = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
+  const adapter = createCloudSaveAdapter({ url: 'https://project.example', publishableKey: 'sb_publishable_test',
+    createOperationId: () => '50000000-0000-4000-8000-' + String(++issued).padStart(12, '0'),
+    fetch: async (url, init) => {
+      if (url.endsWith('/user')) return reply({ id: init.headers.Authorization === 'Bearer b' ? otherUser : user, role: 'authenticated' });
+      bodies.push(init.body);
+      return rpc ? rpc(reply) : reply({ ok: true, revision: 1 });
+    } });
+  await adapter.setSession({ accessToken: 'a', userId: user });
+  const context = setupEdit({ persistCalendar: () => assert.fail('Legacy/local save must not receive cloud draft'), pageTarget, reloadPage, enableCloudEdit,
+    cloudBoundaryFactory(state) {
+      state.activeCalendarId = calendar; state.calendarRevision = 0;
+      const applicationContext = createApplicationContext({ cloudProvider: adapter });
+      const router = createPersistenceRouter({ applicationContext, local: {}, cloud: {}, cloudSaveAdapter: adapter });
+      router.transition('supabase'); applicationContext.selectCalendar(applicationContext.getContext(), calendar, role);
+      return { applicationContext, cloudSave: router.cloudSave,
+        persistence: { loadCalendarState: id => readSnapshot ? readSnapshot({ state, id }) : Promise.resolve(null) } };
+    } });
+  context.controller.open(); await element('loadEdit').click();
+  element('editStartTime').value = '09:00';
+  return { ...context, adapter, bodies, reply, otherUser, issued: () => issued };
+}
+
+test('v71: controller owns prepared cloud proposal; disabled button cannot send and technical confirmation publishes once', async () => {
+  const f = await setupCloudEditController();
+  const input = element('editStartTime'); input.focus(); const before = structuredClone(f.state);
+  assert.equal(element('saveEdit').disabled, true);
+  await element('saveEdit').click(); assert.equal(f.bodies.length, 0); assert.deepEqual(f.state, before);
+  assert.equal(f.controller.cloudEdit.prepare().outcome, 'prepared');
+  const result = await f.controller.cloudEdit.save();
+  assert.equal(result.outcome, 'confirmed'); assert.equal(f.state.calendarRevision, 1);
+  assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+  assert.equal(document.activeElement, input); assert.equal(f.controller.hasPendingChanges(), false);
+  const installed = f.state.shifts; await f.controller.cloudEdit.save();
+  assert.equal(f.state.shifts, installed); assert.equal(f.bodies.length, 1);
+  assert.notEqual(element('editDone').style.display, 'block', 'technical result does not activate cloud completion UI');
+});
+
+test('v71: uncertain attempt survives back and generic reset; explicit replay keeps original body and focus', async () => {
+  let calls = 0;
+  const f = await setupCloudEditController({ rpc: reply => { if (++calls === 1) throw new Error('lost'); return reply({ ok: true, revision: 1 }); } });
+  f.controller.cloudEdit.prepare();
+  assert.equal((await f.controller.cloudEdit.save()).outcome, 'uncertain');
+  const proposal = f.controller.cloudEdit.getProposal();
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.equal(f.controller.resetTransientState(), false);
+  assert.equal(element('editStartTime').value, '09:00');
+  await element('backEdit').click(); await element('loadEdit').click();
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, proposal.operationId);
+  assert.equal(element('editStartTime').value, '09:00');
+  element('editEndTime').focus(); const focused = document.activeElement;
+  assert.equal((await f.controller.cloudEdit.save()).code, 'edit-replay-required');
+  assert.equal((await f.controller.cloudEdit.replay()).outcome, 'confirmed');
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.issued(), 1);
+  assert.equal(document.activeElement, focused); assert.equal(f.controller.hasPendingChanges(), false);
+});
+
+test('v71: conflict proposal can be restored without writing or stealing field focus', async () => {
+  const f = await setupCloudEditController({ rpc: reply => reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409) });
+  f.controller.cloudEdit.prepare(); const result = await f.controller.cloudEdit.save();
+  assert.equal(result.conflict, true); assert.equal(f.state.calendarRevision, 0);
+  assert.equal(f.controller.cloudEdit.getProposal().status, 'conflict');
+  element('editStartTime').value = '10:00'; element('editStartTime').focus();
+  const focus = document.activeElement;
+  assert.equal(f.controller.cloudEdit.restoreProposal(), true);
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(document.activeElement, focus);
+  assert.equal((await f.controller.cloudEdit.replay()).code, 'edit-review-required');
+  assert.equal(f.bodies.length, 1); assert.equal(f.controller.hasPendingChanges(), true);
+});
+
+test('v71: double technical invocation and concurrent replay share one request', async () => {
+  let resolve;
+  const f = await setupCloudEditController({ rpc: () => new Promise(done => { resolve = done; }) });
+  f.controller.cloudEdit.prepare(); const task = f.controller.cloudEdit.save();
+  assert.equal(f.controller.cloudEdit.save(), task); assert.equal(f.controller.cloudEdit.replay(), task);
+  resolve(f.reply({ ok: true, revision: 1 })); await task;
+  assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 1);
+});
+
+test('v71: unresolved proposal cannot migrate to another shift or be discarded by its selection dialog', async () => {
+  const f = await setupCloudEditController({ rpc: () => { throw new Error('lost'); } });
+  f.state.shifts['2026-12-02'] = [{ id: 'other', kind: 'all-day', typeId: 'M2' }];
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const switching = f.controller.openForShift('2026-12-02', 'other');
+  await waitForDialogTitle('Esito non verificato');
+  await element('appDialogActions').children[0].click();
+  assert.equal(await switching, false);
+  assert.equal(f.controller.cloudEdit.getProposal().shiftId, 'shift-edit');
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(element('appDialog').open, false);
+  assert.equal(f.bodies.length, 1);
+});
+
+test('v71: calendar/account/logout invalidate pending controller results and suppress disclosure', async () => {
+  for (const change of ['calendar', 'account', 'logout']) {
+    let resolve;
+    const f = await setupCloudEditController({ rpc: () => new Promise(done => { resolve = done; }) });
+    f.controller.cloudEdit.prepare(); const task = f.controller.cloudEdit.save();
+    if (change === 'calendar') {
+      f.cloudBoundary.applicationContext.selectCalendar(f.cloudBoundary.applicationContext.getContext(), '44444444-4444-4444-8444-444444444444', 'owner');
+      f.state.activeCalendarId = '44444444-4444-4444-8444-444444444444';
+    } else await f.adapter.setSession(change === 'logout' ? null : { accessToken: 'b', userId: f.otherUser });
+    resolve(f.reply({ ok: true, revision: 1 })); const result = await task;
+    assert.equal(result.code, 'stale-request'); assert.equal(f.state.calendarRevision, 0);
+    assert.equal(f.controller.cloudEdit.getProposal(), null); assert.equal(f.bodies.length, 1);
+    assert.equal(f.controller.resetTransientState(), true); assert.equal(element('editStartTime').value, '');
+  }
+});
+
+test('v71: viewer never prepares an edit, while owner/editor integration keeps UI save disabled', async () => {
+  for (const role of ['owner', 'editor', 'viewer']) {
+    const f = await setupCloudEditController({ role });
+    assert.equal(element('saveEdit').disabled, true);
+    const prepared = f.controller.cloudEdit.prepare();
+    assert.equal(prepared.ok, role !== 'viewer');
+    await element('saveEdit').click(); assert.equal(f.bodies.length, 0);
+  }
+});
+
+test('v75: changed fields cannot silently send the prepared payload; explicit restoration keeps its ID', async () => {
+  const f = await setupCloudEditController(); f.controller.cloudEdit.prepare();
+  const operation = f.controller.cloudEdit.getProposal().operationId;
+  element('editStartTime').value = '10:00';
+  assert.equal((await f.controller.cloudEdit.save()).code, 'edit-proposal-changed');
+  assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.equal(element('editStartTime').value, '10:00'); assert.equal(f.state.calendarRevision, 0);
+  assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 1);
+  assert.equal(f.controller.cloudEdit.restoreProposal(), true);
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, operation);
+  await f.controller.cloudEdit.save();
+  assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(f.controller.hasPendingChanges(), false);
+  assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+});
+
+test('v71: injected boundary preserves local edit save, revision and completion path', async () => {
+  let writes = 0;
+  const f = setupEdit({
+    persistCalendar: async (_id, _snapshot, revision) => { writes++; return { ok: true, backend: 'indexedDB', revision: revision + 1 }; },
+    cloudBoundaryFactory() {
+      const applicationContext = createApplicationContext();
+      const router = createPersistenceRouter({ applicationContext, local: {}, cloud: {} });
+      return { applicationContext, cloudSave: router.cloudSave };
+    }
+  });
+  f.controller.open(); await element('loadEdit').click(); element('editStartTime').value = '09:00';
+  assert.equal(element('saveEdit').disabled, false);
+  assert.equal(f.controller.cloudEdit.prepare().code, 'cloud-edit-not-allowed');
+  await element('saveEdit').click();
+  assert.equal(writes, 1); assert.equal(f.state.calendarRevision, 5);
+  assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+  assert.equal(element('editDone').style.display, 'block');
+});
+
+test('v72: uncertain UI announces status; Verifica esito replays the original body and confirms once', async () => {
+  let calls = 0;
+  const f = await setupCloudEditController({ rpc: reply => { if (++calls === 1) throw new Error('lost'); return reply({ ok: true, revision: 1 }); } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  assert.equal(element('editCloudOutcome').hidden, false);
+  assert.match(element('editCloudOutcomeStatus').textContent, /Esito non confermato/);
+  assert.equal(element('verifyCloudEditOutcome').disabled, false); assert.equal(element('saveEdit').disabled, true);
+  assert.equal(f.controller.cloudEdit.canUseRecoveryControl('editCloudOutcome'), true);
+  assert.equal(f.controller.cloudEdit.canUseRecoveryControl('editStartTime'), true);
+  assert.equal(f.controller.cloudEdit.canUseRecoveryControl('saveEdit'), false);
+  element('verifyCloudEditOutcome').focus(); await element('verifyCloudEditOutcome').click();
+  assert.equal(f.bodies.length, 2); assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.issued(), 1);
+  assert.match(element('editCloudOutcomeStatus').textContent, /Salvataggio confermato/);
+  assert.equal(f.state.calendarRevision, 1); assert.equal(element('verifyCloudEditOutcome').disabled, true);
+  assert.equal(document.activeElement, element('editCloudOutcomeTitle'));
+  await element('verifyCloudEditOutcome').click(); assert.equal(f.bodies.length, 2);
+});
+
+test('v72: repeated uncertain verification preserves field focus, proposal and one request per explicit action', async () => {
+  const f = await setupCloudEditController({ rpc: () => { throw new Error('lost'); } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  element('editStartTime').value = '10:00'; element('editStartTime').focus();
+  const focus = document.activeElement, proposal = f.controller.cloudEdit.getProposal();
+  await element('verifyCloudEditOutcome').click();
+  assert.equal(document.activeElement, focus); assert.equal(element('editStartTime').value, '10:00');
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, proposal.operationId);
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.state.calendarRevision, 0);
+  assert.match(element('editCloudOutcomeStatus').textContent, /Esito non confermato/);
+  assert.equal(element('verifyCloudEditOutcome').disabled, false);
+});
+
+test('v72: double click during verification is deduplicated and moving focus during reply is respected', async () => {
+  let calls = 0, release;
+  const f = await setupCloudEditController({ rpc: reply => {
+    if (++calls === 1) throw new Error('lost');
+    return new Promise(resolve => { release = () => resolve(reply({ ok: true, revision: 1 })); });
+  } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  element('verifyCloudEditOutcome').focus(); const verifying = element('verifyCloudEditOutcome').click();
+  assert.equal(element('verifyCloudEditOutcome').disabled, true);
+  await element('verifyCloudEditOutcome').click(); assert.equal(f.bodies.length, 2);
+  element('editEndTime').focus(); const focus = document.activeElement; release(); await verifying;
+  assert.equal(document.activeElement, focus); assert.equal(f.state.calendarRevision, 1); assert.equal(f.bodies.length, 2);
+});
+
+test('v72: cancelled explicit exit preserves handle; confirmed exit requires reload and never cancels remote commit', async () => {
+  const f = await setupCloudEditController({ rpc: () => { throw new Error('lost'); } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const operation = f.controller.cloudEdit.getProposal().operationId;
+  const cancel = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Uscire con esito non verificato?');
+  assert.match(element('appDialogMessage').textContent, /Non annulli la richiesta/);
+  await element('appDialogActions').children[0].click(); assert.equal(await cancel, false);
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, operation);
+  const leaving = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Uscire con esito non verificato?');
+  await element('appDialogActions').children[1].click(); assert.equal(await leaving, true);
+  assert.equal(f.controller.cloudEdit.getProposal(), null);
+  assert.match(element('editCloudOutcomeStatus').textContent, /non è più recuperabile/);
+  assert.equal(f.controller.cloudEdit.prepare().code, 'cloud-edit-reload-required');
+  assert.equal((await f.controller.cloudEdit.replay()).code, 'cloud-edit-reload-required');
+  assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 0);
+});
+
+test('v72: reload is explicit, warns before losing handle and does not send another operation', async () => {
+  let reloads = 0;
+  const f = await setupCloudEditController({ rpc: () => { throw new Error('lost'); }, reloadPage: () => { reloads++; } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const action = element('reloadCloudEditOutcome').click(); await waitForDialogTitle('Uscire con esito non verificato?');
+  assert.equal(reloads, 0); await element('appDialogActions').children[1].click(); await action;
+  assert.equal(reloads, 1); assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 0);
+});
+
+test('v72: Back retains uncertain proposal and browser close guard does not consume it; pagehide invalidates late replay', async () => {
+  const listeners = new Map();
+  const pageTarget = { addEventListener: (name, callback) => listeners.set(name, callback) };
+  let calls = 0, release;
+  const f = await setupCloudEditController({ pageTarget, rpc: reply => {
+    if (++calls === 1) throw new Error('lost');
+    return new Promise(resolve => { release = () => resolve(reply({ ok: true, revision: 1 })); });
+  } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const id = f.controller.cloudEdit.getProposal().operationId;
+  await element('backEdit').click(); assert.equal(element('editSetup').style.display, 'block');
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, id); assert.equal(element('editCloudOutcome').hidden, false);
+  let prevented = false; const event = { preventDefault() { prevented = true; } };
+  listeners.get('beforeunload')(event); assert.equal(prevented, true);
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, id);
+  listeners.get('pagehide')({ persisted: true }); assert.equal(f.controller.cloudEdit.getProposal().operationId, id);
+  const task = element('verifyCloudEditOutcome').click();
+  listeners.get('pagehide')({ persisted: false }); release(); await task;
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.controller.cloudEdit.getProposal(), null);
+  assert.match(element('editCloudOutcomeStatus').textContent, /non è più recuperabile/);
+  assert.equal(f.bodies[0], f.bodies[1]);
+});
+
+test('v72: global recovery exceptions do not open cloud writes or other editor controls', () => {
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.match(app, /canUseRecoveryControl\(recovery.id\)/);
+  assert.match(app, /event.key === 'Tab'/);
+  assert.match(app, /editRecoveryController.cloudEdit.confirmExit\(\)/);
+  assert.match(app, /hasUncertainOutcome\(\).*return \{ ok: false, code: 'operation-pending' \}/);
+  assert.doesNotMatch(app, /\.cloudSave\./);
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="editCloudOutcomeStatus" role="status" aria-live="polite" aria-atomic="true"/);
+  assert.ok(html.indexOf('id="editCloudOutcome"') < html.indexOf('id="editStepViewport"'));
+});
+
+test('v73: page target without a callable event API does not break initialization or explicit replay', async () => {
+  for (const pageTarget of [{}, { addEventListener: true }]) {
+    let calls = 0;
+    const f = await setupCloudEditController({ pageTarget, rpc: reply => {
+      if (++calls === 1) throw new Error('lost');
+      return reply({ ok: true, revision: 1 });
+    } });
+    assert.equal(element('saveEdit').disabled, true);
+    f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+    assert.equal(element('verifyCloudEditOutcome').disabled, false);
+    await element('verifyCloudEditOutcome').click();
+    assert.equal(f.state.calendarRevision, 1);
+    assert.equal(f.bodies.length, 2); assert.equal(f.bodies[0], f.bodies[1]);
+  }
+});
+
+function controllerRemoteSnapshot({ state, id }, revision = 2) {
+  return { calendar: { id, name: 'Cloud', revision }, revision,
+    shifts: structuredClone(state.shifts), shiftTypes: structuredClone(state.shiftTypes) };
+}
+const controllerConflict = reply => reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409);
+
+test('v74: modified remote shift is compared; confirmation rebases only, preserving fields and disabled save', async () => {
+  let reads = 0;
+  const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: input => {
+    reads++; const remote = controllerRemoteSnapshot(input); remote.shifts['2026-12-01'][0].startTime = '07:00';
+    remote.shifts['2026-12-02'] = [{ id: 'remote-only', kind: 'all-day', typeId: 'M2' }]; return remote;
+  } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save(); const old = f.controller.cloudEdit.getProposal();
+  assert.equal(element('realignCloudEditProposal').hidden, false); assert.equal(element('verifyCloudEditOutcome').hidden, true);
+  element('realignCloudEditProposal').focus(); const reviewing = element('realignCloudEditProposal').click();
+  await waitForDialogTitle('Riallineare la proposta?');
+  assert.match(element('appDialogMessage').textContent, /08:00/); assert.match(element('appDialogMessage').textContent, /07:00/);
+  assert.match(element('appDialogMessage').textContent, /09:00/); assert.equal(f.state.calendarRevision, 0);
+  await element('appDialogActions').children[1].click(); await reviewing;
+  const proposal = f.controller.cloudEdit.getProposal();
+  assert.notEqual(proposal.operationId, old.operationId); assert.equal(proposal.expectedRevision, 2);
+  assert.equal(proposal.proposed.startTime, '09:00'); assert.equal(proposal.status, 'prepared');
+  assert.equal(f.state.shifts[f.date][0].startTime, '07:00'); assert.equal(f.state.calendarRevision, 2);
+  assert.equal(f.state.shifts['2026-12-02'][0].id, 'remote-only'); assert.equal(element('editStartTime').value, '09:00');
+  assert.match(element('currentShift').textContent, /07:00/);
+  assert.match(element('editCloudOutcomeStatus').textContent, /ma non salvata/);
+  assert.equal(element('saveEdit').disabled, true); assert.equal(f.bodies.length, 1); assert.equal(reads, 1);
+  assert.equal(document.activeElement, element('editCloudOutcomeTitle'));
+});
+
+test('v74: cancelling comparison preserves draft, focus, old revision and old operation', async () => {
+  const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: controllerRemoteSnapshot });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save(); const before = structuredClone(f.state);
+  const old = f.controller.cloudEdit.getProposal(); element('realignCloudEditProposal').focus();
+  const reviewing = element('realignCloudEditProposal').click(); await waitForDialogTitle('Riallineare la proposta?');
+  await element('appDialogActions').children[0].click(); await reviewing;
+  assert.deepEqual(f.state, before); assert.deepEqual(f.controller.cloudEdit.getProposal(), old);
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1);
+  assert.equal(document.activeElement, element('realignCloudEditProposal'));
+  assert.equal(element('appDialog').open, false);
+  assert.equal(element('appDialogTitle').textContent, 'Riallineare la proposta?');
+  const escape = f.controller.cloudEdit.realign(); await waitForDialogTitle('Riallineare la proposta?');
+  assert.equal(element('appDialog').open, true, 'Esc deve raggiungere il secondo confronto effettivamente aperto');
+  await element('appDialog').listeners.get('cancel')[0]({ preventDefault() {} }); await escape;
+  assert.deepEqual(f.state, before); assert.deepEqual(f.controller.cloudEdit.getProposal(), old);
+  assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1);
+});
+
+test('v74: deleted remote shift offers no confirmation and never recreates it', async () => {
+  const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: input => {
+    const remote = controllerRemoteSnapshot(input); remote.shifts = {}; return remote;
+  } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const reviewing = element('realignCloudEditProposal').click(); await waitForDialogTitle('Turno non più modificabile');
+  assert.match(element('appDialogMessage').textContent, /eliminato altrove/);
+  assert.match(element('appDialogMessage').textContent, /non verrà ricreato/);
+  await element('appDialogActions').children[0].click(); await reviewing;
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.controller.cloudEdit.getProposal().status, 'conflict');
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1);
+});
+
+test('v74: duplicate realignment clicks share one snapshot read and unchanged shift explains revision advance', async () => {
+  let release, reads = 0;
+  const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: input => {
+    reads++; return new Promise(resolve => { release = () => resolve(controllerRemoteSnapshot(input, 3)); });
+  } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const task = f.controller.cloudEdit.realign(); assert.equal(f.controller.cloudEdit.realign(), task);
+  assert.equal(element('realignCloudEditProposal').disabled, true); release();
+  await waitForDialogTitle('Riallineare la proposta?'); assert.match(element('appDialogMessage').textContent, /turno interessato è invariato/);
+  await element('appDialogActions').children[1].click(); await task;
+  assert.equal(reads, 1); assert.equal(f.state.calendarRevision, 3); assert.equal(f.bodies.length, 1);
+  assert.equal(f.controller.cloudEdit.getProposal().expectedRevision, 3);
+});
+
+test('v74: uncertain outcome has no realignment path or snapshot read, only original verification', async () => {
+  let reads = 0;
+  const f = await setupCloudEditController({ rpc: () => { throw new Error('lost'); }, readSnapshot: () => { reads++; return null; } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  assert.equal(element('realignCloudEditProposal').hidden, true); assert.equal(element('verifyCloudEditOutcome').hidden, false);
+  assert.equal((await f.controller.cloudEdit.realign()).code, 'edit-conflict-required');
+  await element('realignCloudEditProposal').click(); assert.equal(reads, 0); assert.equal(f.issued(), 1);
+  assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 0);
+});
+
+test('v74: account/calendar change during comparison cannot install snapshot or prepare a new operation', async () => {
+  for (const change of ['calendar', 'account']) {
+    const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: controllerRemoteSnapshot });
+    f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+    const task = f.controller.cloudEdit.realign(); await waitForDialogTitle('Riallineare la proposta?');
+    if (change === 'calendar') f.cloudBoundary.applicationContext.selectCalendar(f.cloudBoundary.applicationContext.getContext(), '44444444-4444-4444-8444-444444444444', 'owner');
+    else await f.adapter.setSession({ accessToken: 'b', userId: f.otherUser });
+    await element('appDialogActions').children[1].click(); assert.equal((await task).code, 'stale-request');
+    assert.equal(f.state.calendarRevision, 0); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+    assert.equal(f.controller.cloudEdit.getProposal(), null); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1);
+  }
+});
+
+test('v74: pending conflict comparison cannot switch the selected shift or discard its draft', async () => {
+  let release;
+  const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: input => new Promise(resolve => {
+    release = () => resolve(controllerRemoteSnapshot(input));
+  }) });
+  f.state.shifts['2026-12-02'] = [{ id: 'other', kind: 'all-day', typeId: 'M2' }];
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  const task = f.controller.cloudEdit.realign();
+  assert.equal(await f.controller.openForShift('2026-12-02', 'other'), false);
+  assert.equal(f.controller.cloudEdit.getProposal().shiftId, 'shift-edit');
+  assert.equal(element('editStartTime').value, '09:00');
+  release(); await waitForDialogTitle('Riallineare la proposta?');
+  await element('appDialogActions').children[0].click(); await task;
+  assert.equal(f.controller.cloudEdit.getProposal().status, 'conflict'); assert.equal(f.bodies.length, 1);
+});
+
+test('v75 audit: opening existing cloud shift and technical save use the guarded router; role UI stays disabled', async () => {
+  for (const role of ['owner', 'editor', 'viewer']) {
+    const f = await setupCloudEditController({ role });
+    assert.equal(await f.controller.openForShift(f.date, 'shift-edit'), true);
+    element('editStartTime').value = '09:00';
+    assert.equal(element('saveEdit').disabled, true);
+    const prepared = f.controller.cloudEdit.prepare();
+    if (role === 'viewer') { assert.equal(prepared.ok, false); assert.equal(f.bodies.length, 0); continue; }
+    assert.equal(prepared.ok, true); const operation = f.controller.cloudEdit.getProposal().operationId;
+    assert.equal((await f.controller.cloudEdit.save()).outcome, 'confirmed');
+    assert.equal(f.state.calendarRevision, 1); assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+    assert.equal(JSON.parse(f.bodies[0]).p_operation_id, operation); assert.equal(f.bodies.length, 1);
+  }
+});
+
+test('v75 audit: prepared/conflicted cloud draft requires explicit discard before logout or context exit', async () => {
+  for (const phase of ['prepared', 'conflict']) {
+    const f = await setupCloudEditController({ rpc: controllerConflict });
+    f.controller.cloudEdit.prepare(); if (phase === 'conflict') await f.controller.cloudEdit.save();
+    const before = structuredClone(f.state), proposal = f.controller.cloudEdit.getProposal();
+    assert.equal(f.controller.cloudEdit.needsExitConfirmation(), true);
+    const cancelled = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Scartare la proposta cloud?');
+    assert.equal((await f.controller.cloudEdit.save()).code, 'operation-pending');
+    await element('appDialogActions').children[0].click(); assert.equal(await cancelled, false);
+    assert.deepEqual(f.controller.cloudEdit.getProposal(), proposal); assert.deepEqual(f.state, before);
+    const leaving = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Scartare la proposta cloud?');
+    await element('appDialogActions').children[1].click(); assert.equal(await leaving, true);
+    assert.equal(f.controller.cloudEdit.getProposal(), null); assert.equal(f.controller.resetTransientState(), true);
+    assert.equal(element('editStartTime').value, ''); assert.deepEqual(f.state, before);
+    assert.equal(f.bodies.length, phase === 'conflict' ? 1 : 0);
+  }
+});
+
+test('v75 audit: rebase followed by changed fields cannot send an invisible proposal or allocate another ID', async () => {
+  let calls = 0;
+  const f = await setupCloudEditController({ rpc: reply => ++calls === 1 ? controllerConflict(reply) : reply({ ok: true, revision: 3 }),
+    readSnapshot: controllerRemoteSnapshot });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  element('editStartTime').value = '10:00';
+  const task = f.controller.cloudEdit.realign(); await waitForDialogTitle('Riallineare la proposta?');
+  await element('appDialogActions').children[1].click(); await task;
+  const proposal = f.controller.cloudEdit.getProposal();
+  assert.equal(proposal.proposed.startTime, '09:00'); assert.equal(element('editStartTime').value, '10:00');
+  assert.equal((await f.controller.cloudEdit.save()).code, 'edit-proposal-changed');
+  assert.equal(f.state.calendarRevision, 2); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 2);
+  assert.equal(f.controller.cloudEdit.prepare().code, 'edit-proposal-pending'); assert.equal(f.issued(), 2);
+  f.controller.cloudEdit.restoreProposal();
+  assert.equal((await f.controller.cloudEdit.save()).outcome, 'confirmed');
+  assert.equal(f.state.calendarRevision, 3); assert.equal(f.bodies.length, 2);
+  assert.equal(JSON.parse(f.bodies[1]).p_operation_id, proposal.operationId);
+  assert.equal(JSON.parse(f.bodies[1]).p_expected_revision, 2);
+});
+
+test('v75 audit: uncertainty blocks replacement IDs even if fields change; replay confirms original and preserves newer draft', async () => {
+  let count = 0;
+  const f = await setupCloudEditController({ rpc: reply => { if (++count === 1) throw new Error('lost'); return reply({ ok: true, revision: 1 }); } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save(); const operation = f.controller.cloudEdit.getProposal().operationId;
+  element('editStartTime').value = '10:00';
+  assert.equal(f.controller.cloudEdit.prepare().code, 'edit-proposal-pending');
+  assert.equal((await f.controller.cloudEdit.save()).code, 'edit-replay-required');
+  assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1);
+  await element('verifyCloudEditOutcome').click();
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.controller.cloudEdit.getProposal().operationId, operation);
+  assert.equal(f.state.calendarRevision, 1); assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+  assert.equal(element('editStartTime').value, '10:00'); assert.equal(f.controller.hasPendingChanges(), true);
+  const leaving = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Scartare la proposta cloud?');
+  await element('appDialogActions').children[0].click(); await leaving;
+  assert.equal(element('editStartTime').value, '10:00'); assert.equal(f.bodies.length, 2);
+});
+
+test('v75 audit: native page guard includes unsent cloud proposal; no storage or remote operation on exit', async () => {
+  const listeners = new Map();
+  const f = await setupCloudEditController({ pageTarget: { addEventListener: (name, callback) => listeners.set(name, callback) } });
+  f.controller.cloudEdit.prepare();
+  let prevented = false; listeners.get('beforeunload')({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true); assert.equal(f.controller.cloudEdit.getProposal().status, 'prepared');
+  listeners.get('pagehide')({ persisted: false });
+  assert.equal(f.controller.cloudEdit.getProposal(), null); assert.equal(f.state.calendarRevision, 0);
+  assert.equal(f.bodies.length, 0);
+});
+
+test('v75 audit: ordinary Auth and navigation use cloud draft guard without opening global write permissions', () => {
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.match(app, /cloudEdit.hasUncertainOutcome\(\) \|\| editRecoveryController\?\.cloudEdit.needsExitConfirmation\(\)/);
+  assert.match(app, /const cloudDraftLeaving = leaving\?\.cloudEdit\?\.needsExitConfirmation\(\)/);
+  assert.match(app, /controller.cloudEdit\?\.needsExitConfirmation\(\)/);
+  assert.match(app, /editRecoveryController.cloudEdit.confirmExit\(\)/);
+  assert.match(app, /capturePersistenceContext\(\)\?\.canWrite === true/);
+  assert.doesNotMatch(app, /\.cloudSave\./);
+});
+
+function fireEditInput(id = 'editStartTime') {
+  const target = element(id);
+  for (const listener of target.listeners.get('input') || []) listener({ target });
+}
+
+// v77: actual UI -> controller -> router -> JWT adapter. No legacy write fallback.
+for (const role of ['owner', 'editor']) test(`v77: ${role} can save one existing cloud shift and complete after receipt`, async () => {
+  const f = await setupCloudEditController({ role, enableCloudEdit: true });
+  element('editPanel').classList.add('active'); fireEditInput();
+  assert.equal(element('saveEdit').disabled, false);
+  assert.equal(element('deleteSelectedShift').hidden, true);
+  await element('saveEdit').click();
+  assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+  assert.equal(f.state.calendarRevision, 1); assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+  assert.equal(element('editDone').style.display, 'block');
+  assert.equal(document.activeElement, element('returnAfterEdit'));
+  assert.equal(f.controller.hasPendingChanges(), false);
+});
+
+test('v77: viewer and missing target cannot dispatch even a synthetic disabled click', async () => {
+  const viewer = await setupCloudEditController({ role: 'viewer', enableCloudEdit: true }); fireEditInput();
+  assert.equal(element('saveEdit').disabled, true); await element('saveEdit').click();
+  assert.equal(viewer.bodies.length, 0); assert.equal(viewer.issued(), 0);
+  const missing = await setupCloudEditController({ enableCloudEdit: true });
+  missing.state.shifts[missing.date] = []; fireEditInput();
+  assert.equal(element('saveEdit').disabled, true); await element('saveEdit').click();
+  assert.equal(missing.bodies.length, 0);
+});
+
+test('v77: pending UI double click shares one attempt and receipt; newer fields remain a draft', async () => {
+  let release;
+  const f = await setupCloudEditController({ enableCloudEdit: true, rpc: reply => new Promise(resolve => {
+    release = () => resolve(reply({ ok: true, revision: 1 }));
+  }) }); fireEditInput();
+  const first = element('saveEdit').click(), second = element('saveEdit').click();
+  for (let i = 0; i < 100 && !release; i++) await Promise.resolve();
+  assert.equal(typeof release, 'function'); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+  assert.equal(f.state.calendarRevision, 0);
+  element('editStartTime').value = '10:00'; fireEditInput(); release(); await Promise.all([first, second]);
+  assert.equal(f.state.calendarRevision, 1); assert.equal(f.state.shifts[f.date][0].startTime, '09:00');
+  assert.equal(element('editStartTime').value, '10:00'); assert.equal(f.controller.hasPendingChanges(), true);
+  assert.notEqual(element('editDone').style.display, 'block'); assert.equal(element('saveEdit').disabled, false);
+});
+
+test('v77: uncertain UI save permits only original replay, then completes once', async () => {
+  let calls = 0;
+  const f = await setupCloudEditController({ enableCloudEdit: true, rpc: reply => {
+    if (++calls === 1) throw new Error('lost response'); return reply({ ok: true, revision: 1 });
+  } }); fireEditInput(); await element('saveEdit').click();
+  assert.equal(f.state.calendarRevision, 0); assert.equal(element('saveEdit').disabled, true);
+  assert.equal(element('verifyCloudEditOutcome').disabled, false);
+  await element('saveEdit').click(); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+  await element('verifyCloudEditOutcome').click();
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.issued(), 1);
+  assert.equal(f.state.calendarRevision, 1); assert.equal(element('editDone').style.display, 'block');
+  await element('verifyCloudEditOutcome').click(); assert.equal(f.bodies.length, 2);
+});
+
+test('v77: UI conflict preserves draft; explicit rebase prepares new ID but sends nothing', async () => {
+  let calls = 0;
+  const f = await setupCloudEditController({ enableCloudEdit: true, readSnapshot: controllerRemoteSnapshot,
+    rpc: reply => ++calls === 1 ? controllerConflict(reply) : reply({ ok: true, revision: 3 }) });
+  fireEditInput(); await element('saveEdit').click();
+  assert.equal(element('saveEdit').disabled, true); assert.equal(f.state.calendarRevision, 0);
+  assert.equal(element('editStartTime').value, '09:00');
+  const review = f.controller.cloudEdit.realign(); await waitForDialogTitle('Riallineare la proposta?');
+  await element('appDialogActions').children[1].click(); await review;
+  assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 2);
+  assert.equal(element('saveEdit').disabled, false); await element('saveEdit').click();
+  assert.equal(f.state.calendarRevision, 3); assert.equal(f.bodies.length, 2);
+  assert.notEqual(JSON.parse(f.bodies[0]).p_operation_id, JSON.parse(f.bodies[1]).p_operation_id);
+  assert.equal(JSON.parse(f.bodies[1]).p_expected_revision, 2);
+});
+
+test('v77: denied server write never completes or changes state; draft stays recoverable', async () => {
+  const f = await setupCloudEditController({ enableCloudEdit: true,
+    rpc: reply => reply({ code: '42501', message: 'permission denied' }, 403) });
+  fireEditInput(); await element('saveEdit').click();
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(f.controller.hasPendingChanges(), true);
+  assert.notEqual(element('editDone').style.display, 'block'); assert.equal(element('saveEdit').disabled, true);
+  assert.equal(element('editCloudOutcome').hidden, false);
+});
+
+for (const change of ['account', 'calendar']) test(`v77: ${change} change suppresses late UI receipt`, async () => {
+  let release;
+  const f = await setupCloudEditController({ enableCloudEdit: true, rpc: reply => new Promise(resolve => {
+    release = () => resolve(reply({ ok: true, revision: 1 }));
+  }) }); fireEditInput(); const saving = element('saveEdit').click();
+  for (let i = 0; i < 100 && !release; i++) await Promise.resolve();
+  assert.equal(typeof release, 'function');
+  if (change === 'account') await f.adapter.setSession({ accessToken: 'b', userId: f.otherUser });
+  else f.cloudBoundary.applicationContext.selectCalendar(f.cloudBoundary.applicationContext.getContext(), '44444444-4444-4444-8444-444444444444', 'owner');
+  release(); await saving;
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.notEqual(element('editDone').style.display, 'block'); assert.equal(element('saveEdit').disabled, true);
+});
+
+test('v77: divergence blocks UI send; cancelling explicit exit preserves original attempt', async () => {
+  const f = await setupCloudEditController({ enableCloudEdit: true });
+  f.controller.cloudEdit.prepare(); const original = f.controller.cloudEdit.getProposal();
+  element('editStartTime').value = '10:00'; fireEditInput();
+  assert.equal(element('saveEdit').disabled, true); await element('saveEdit').click(); assert.equal(f.bodies.length, 0);
+  const leaving = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Scartare la proposta cloud?');
+  await element('appDialogActions').children[0].click(); assert.equal(await leaving, false);
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, original.operationId);
+  assert.equal(element('editStartTime').value, '10:00');
+});
+
+test('v77: invalid visible interval is not sent and has an accessible recoverable outcome', async () => {
+  const f = await setupCloudEditController({ enableCloudEdit: true });
+  element('editStartTime').value = ''; fireEditInput(); await element('saveEdit').click();
+  assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 0); assert.equal(f.state.calendarRevision, 0);
+  assert.equal(element('editStartTime').value, ''); assert.equal(element('editCloudOutcome').hidden, false);
+  assert.match(element('editCloudOutcomeStatus').textContent, /Proposta non valida/);
+  assert.equal(document.activeElement, element('editCloudOutcomeTitle'));
+  element('editStartTime').value = '09:00'; fireEditInput(); await element('saveEdit').click();
+  assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 1);
+});
+
+test('v77: uncertain UI attempt survives cancelled exit; explicit leaving loses only memory, not a remote commit', async () => {
+  const f = await setupCloudEditController({ enableCloudEdit: true, rpc: () => { throw new Error('lost'); } });
+  fireEditInput(); await element('saveEdit').click(); const original = f.controller.cloudEdit.getProposal();
+  const staying = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Uscire con esito non verificato?');
+  await element('appDialogActions').children[0].click(); assert.equal(await staying, false);
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, original.operationId);
+  const leaving = f.controller.cloudEdit.confirmExit(); await waitForDialogTitle('Uscire con esito non verificato?');
+  await element('appDialogActions').children[1].click(); assert.equal(await leaving, true);
+  assert.equal(f.controller.cloudEdit.getProposal(), null); assert.equal(f.bodies.length, 1);
+  assert.match(element('editCloudOutcomeStatus').textContent, /potrebbe essere avvenuto/);
+  await element('saveEdit').click(); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+});
+
+test('v77: enabling cloud feature leaves local IndexedDB save path intact', async () => {
+  let writes = 0;
+  const f = setupEdit({ enableCloudEdit: true, persistCalendar: async () => { writes++; return { ok: true, revision: 5 }; } });
+  f.controller.open(); await element('loadEdit').click(); element('editStartTime').value = '09:00';
+  await element('saveEdit').click(); assert.equal(writes, 1);
+  assert.equal(f.state.shifts[f.date][0].startTime, '09:00'); assert.equal(element('editDone').style.display, 'block');
+});
+async function divergentCloudProposal(options) {
+  const f = await setupCloudEditController(options);
+  f.controller.cloudEdit.prepare(); element('editStartTime').value = '10:00'; fireEditInput();
+  return f;
+}
+
+test('v76: prepared/current values are distinct; cancel preserves both and restore requires confirmation', async () => {
+  const f = await divergentCloudProposal(); const old = f.controller.cloudEdit.getProposal();
+  assert.equal(element('editCloudProposalChoice').hidden, false);
+  assert.match(element('editCloudPreparedValues').textContent, /09:00/);
+  assert.match(element('editCloudCurrentValues').textContent, /10:00/);
+  assert.equal(f.bodies.length, 0); assert.equal(element('saveEdit').disabled, true);
+  element('restoreCloudEditProposal').focus();
+  const cancelled = element('restoreCloudEditProposal').click(); await waitForDialogTitle('Ripristinare la proposta preparata?');
+  assert.match(element('appDialogMessage').textContent, /09:00/); assert.match(element('appDialogMessage').textContent, /10:00/);
+  assert.equal(element('editStartTime').value, '10:00');
+  await element('appDialogActions').children[0].click(); await cancelled;
+  assert.deepEqual(f.controller.cloudEdit.getProposal(), old); assert.equal(element('editStartTime').value, '10:00');
+  assert.equal(document.activeElement, element('restoreCloudEditProposal'));
+  const escaped = f.controller.cloudEdit.choosePrepared('prepared'); await waitForDialogTitle('Ripristinare la proposta preparata?');
+  await element('appDialog').listeners.get('cancel')[0]({ preventDefault() {} }); await escaped;
+  assert.deepEqual(f.controller.cloudEdit.getProposal(), old); assert.equal(element('editStartTime').value, '10:00');
+  const restored = element('restoreCloudEditProposal').click(); await waitForDialogTitle('Ripristinare la proposta preparata?');
+  await element('appDialogActions').children[1].click(); await restored;
+  assert.equal(element('editStartTime').value, '09:00'); assert.equal(f.controller.cloudEdit.getProposal().operationId, old.operationId);
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 1); assert.equal(element('editCloudProposalChoice').hidden, true);
+  assert.equal(document.activeElement, element('editCloudOutcomeTitle')); assert.equal(element('saveEdit').disabled, true);
+});
+
+test('v76: reviewing current fields can be cancelled; acceptance prepares one new ID without saving', async () => {
+  const f = await divergentCloudProposal(); const old = f.controller.cloudEdit.getProposal();
+  element('reviseCloudEditProposal').focus();
+  const cancelled = element('reviseCloudEditProposal').click(); await waitForDialogTitle('Rivedere la proposta con i campi?');
+  await element('appDialogActions').children[0].click(); await cancelled;
+  assert.deepEqual(f.controller.cloudEdit.getProposal(), old); assert.equal(element('editStartTime').value, '10:00');
+  assert.equal(f.issued(), 1); assert.equal(document.activeElement, element('reviseCloudEditProposal'));
+  const first = element('reviseCloudEditProposal').click(); await waitForDialogTitle('Rivedere la proposta con i campi?');
+  const duplicate = element('reviseCloudEditProposal').click();
+  assert.equal((await f.controller.cloudEdit.save()).code, 'operation-pending');
+  assert.equal(await f.controller.cloudEdit.confirmExit(), false);
+  await element('appDialogActions').children[1].click(); await Promise.all([first, duplicate]);
+  const proposal = f.controller.cloudEdit.getProposal();
+  assert.notEqual(proposal.operationId, old.operationId); assert.equal(proposal.proposed.startTime, '10:00');
+  assert.equal(proposal.expectedRevision, old.expectedRevision); assert.equal(proposal.status, 'prepared');
+  assert.equal(element('editStartTime').value, '10:00'); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.issued(), 2); assert.equal(f.bodies.length, 0);
+  assert.match(element('editCloudOutcomeStatus').textContent, /Nuova proposta preparata/);
+  assert.equal(element('saveEdit').disabled, true); assert.equal(document.activeElement, element('editCloudOutcomeTitle'));
+});
+
+test('v76: invalid revised fields keep the old prepared attempt and show recoverable error', async () => {
+  const f = await divergentCloudProposal(); const old = f.controller.cloudEdit.getProposal();
+  element('editStartTime').value = '12:00'; fireEditInput();
+  const task = element('reviseCloudEditProposal').click(); await waitForDialogTitle('Rivedere la proposta con i campi?');
+  await element('appDialogActions').children[1].click(); await task;
+  assert.deepEqual(f.controller.cloudEdit.getProposal(), old); assert.equal(element('editStartTime').value, '12:00');
+  assert.match(element('editCloudOutcomeStatus').textContent, /valori non possono essere preparati/i);
+  assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 0); assert.equal(f.state.calendarRevision, 0);
+});
+
+test('v76: uncertainty exposes no proposal choice and all replacement actions preserve the original replay', async () => {
+  let count = 0;
+  const f = await setupCloudEditController({ rpc: reply => { if (++count === 1) throw new Error('lost'); return reply({ ok: true, revision: 1 }); } });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save(); const old = f.controller.cloudEdit.getProposal();
+  element('editStartTime').value = '10:00'; fireEditInput();
+  assert.equal(element('editCloudProposalChoice').hidden, true); assert.equal(element('editCloudPreparedValues').textContent, '');
+  assert.equal((await f.controller.cloudEdit.choosePrepared('current')).code, 'edit-unsent-proposal-required');
+  assert.equal((await f.controller.cloudEdit.choosePrepared('prepared')).code, 'edit-unsent-proposal-required');
+  assert.equal(f.controller.cloudEdit.restoreProposal(), false);
+  await element('reviseCloudEditProposal').click(); assert.equal(element('appDialog').open, false);
+  assert.equal(f.controller.cloudEdit.getProposal().operationId, old.operationId); assert.equal(f.issued(), 1);
+  await element('verifyCloudEditOutcome').click(); assert.equal(f.bodies[0], f.bodies[1]);
+  assert.equal(f.state.shifts[f.date][0].startTime, '09:00'); assert.equal(element('editStartTime').value, '10:00');
+  assert.equal(f.controller.hasPendingChanges(), true); assert.equal(f.issued(), 1);
+});
+
+test('v76: account/calendar change invalidates both choices and clears comparison data before a late answer', async () => {
+  for (const mode of ['prepared', 'current']) for (const change of ['account', 'calendar']) {
+    const f = await divergentCloudProposal();
+    const task = f.controller.cloudEdit.choosePrepared(mode);
+    await waitForDialogTitle(mode === 'prepared' ? 'Ripristinare la proposta preparata?' : 'Rivedere la proposta con i campi?');
+    if (change === 'account') await f.adapter.setSession({ accessToken: 'b', userId: f.otherUser });
+    else f.cloudBoundary.applicationContext.selectCalendar(f.cloudBoundary.applicationContext.getContext(), '44444444-4444-4444-8444-444444444444', 'owner');
+    assert.equal(f.controller.resetTransientState(), true); element('editStartTime').value = '17:00';
+    assert.equal(element('editCloudPreparedValues').textContent, ''); assert.equal(element('editCloudCurrentValues').textContent, '');
+    await element('appDialogActions').children[1].click(); assert.equal((await task).code, 'stale-request');
+    assert.equal(element('editStartTime').value, '17:00'); assert.equal(f.controller.cloudEdit.getProposal(), null);
+    assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 0); assert.equal(f.state.calendarRevision, 0);
+  }
+});
+
+test('v76: values changed during comparison are not overwritten or prepared by a late confirmation', async () => {
+  for (const mode of ['prepared', 'current']) {
+    const f = await divergentCloudProposal(); const old = f.controller.cloudEdit.getProposal();
+    const task = f.controller.cloudEdit.choosePrepared(mode);
+    await waitForDialogTitle(mode === 'prepared' ? 'Ripristinare la proposta preparata?' : 'Rivedere la proposta con i campi?');
+    element('editStartTime').value = '11:00'; fireEditInput();
+    await element('appDialogActions').children[1].click(); assert.equal((await task).code, 'stale-request');
+    assert.deepEqual(f.controller.cloudEdit.getProposal(), old); assert.equal(element('editStartTime').value, '11:00');
+    assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 1);
+  }
+});
+
+test('v76: prepared type selection updates comparison but does not mutate the frozen attempt', async () => {
+  const f = await setupCloudEditController(); f.controller.cloudEdit.prepare(); const old = f.controller.cloudEdit.getProposal();
+  assert.equal(f.controller.cloudEdit.canUseRecoveryControl('editChoices'), true);
+  await element('editChoices').children[1].click();
+  assert.match(element('editCloudPreparedValues').textContent, /M2/); assert.match(element('editCloudCurrentValues').textContent, /M3/);
+  assert.deepEqual(f.controller.cloudEdit.getProposal(), old); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 0);
+});
+
+test('v76: choice after conflict realignment preserves the newly read baseline and never sends again', async () => {
+  const f = await setupCloudEditController({ rpc: controllerConflict, readSnapshot: controllerRemoteSnapshot });
+  f.controller.cloudEdit.prepare(); await f.controller.cloudEdit.save();
+  element('editStartTime').value = '10:00'; fireEditInput();
+  const realigning = f.controller.cloudEdit.realign(); await waitForDialogTitle('Riallineare la proposta?');
+  await element('appDialogActions').children[1].click(); await realigning;
+  const afterRebase = f.controller.cloudEdit.getProposal();
+  assert.equal(afterRebase.expectedRevision, 2); assert.equal(afterRebase.proposed.startTime, '09:00');
+  assert.equal(element('editCloudProposalChoice').hidden, false);
+  const reviewing = element('reviseCloudEditProposal').click(); await waitForDialogTitle('Rivedere la proposta con i campi?');
+  await element('appDialogActions').children[1].click(); await reviewing;
+  const prepared = f.controller.cloudEdit.getProposal();
+  assert.notEqual(prepared.operationId, afterRebase.operationId); assert.equal(prepared.expectedRevision, 2);
+  assert.equal(prepared.proposed.startTime, '10:00'); assert.equal(element('editStartTime').value, '10:00');
+  assert.equal(f.state.calendarRevision, 2); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
+  assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 3); assert.equal(element('saveEdit').disabled, true);
 });

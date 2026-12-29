@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApplicationPersistence } from '../src/services/persistence.js';
-import { applyCalendarPermissions } from '../src/services/calendar-permissions.js';
+import { applyCalendarPermissions, canEditCloudShift } from '../src/services/calendar-permissions.js';
 import { loadContextData } from '../src/services/context-data.js';
 import { publishContextData } from '../src/services/context-publication.js';
 
@@ -20,12 +20,25 @@ function fixture(entries = []) {
     saveCalendarState: async () => { writes++; return { ok: true }; }
   } });
   const controls = Object.fromEntries(['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings',
-    'backupCard', 'openCalendar', 'openSettings'].map(id => [id, { hidden: false }]));
+    'backupCard', 'openCalendar', 'openSettings', 'saveEdit'].map(id => [id, { hidden: false }]));
   const state = {};
   const sync = () => applyCalendarPermissions(state, app.applicationContext.getContext(),
     { getElementById: id => controls[id] });
   return { app, controls, state, sync, writes: () => writes };
 }
+
+test('v77: existing cloud shift capability is narrow and never grants general writes', () => {
+  const state = { activeCalendarId: 'calendar', calendarRevision: 0 };
+  for (const role of ['owner', 'editor', 'viewer']) {
+    const context = { backend: 'supabase', calendarId: 'calendar', role, canWrite: false };
+    assert.equal(canEditCloudShift(state, context), role !== 'viewer');
+    applyCalendarPermissions(state, context, { getElementById: () => null });
+    assert.equal(state.canWrite, false); assert.equal(state.canEditExistingShifts, role !== 'viewer');
+  }
+  for (const context of [null, { backend: 'local', calendarId: 'calendar', role: 'owner' },
+    { backend: 'supabase', calendarId: 'other', role: 'owner' }]) assert.equal(canEditCloudShift(state, context), false);
+  assert.equal(canEditCloudShift({ ...state, calendarRevision: null }, { backend: 'supabase', calendarId: 'calendar', role: 'editor' }), false);
+});
 
 test('permission presentation follows local, cloud and explicit local recovery', () => {
   const { app, controls, state, sync } = fixture();
@@ -33,6 +46,7 @@ test('permission presentation follows local, cloud and explicit local recovery',
     app.transition(mode);
     sync();
     assert.equal(state.canWrite, mode === 'local');
+    assert.equal(controls.saveEdit.disabled, mode !== 'local');
     for (const id of ['openConfig', 'calendarActionsSlot', 'createCalendarFromSettings', 'backupCard'])
       assert.equal(controls[id].hidden, mode === 'supabase');
     assert.equal(controls.openCalendar.hidden, false);
@@ -44,6 +58,7 @@ test('missing context hides write controls', () => {
   const { controls, state } = fixture();
   applyCalendarPermissions(state, null, { getElementById: id => controls[id] });
   assert.equal(state.canWrite, false);
+  assert.equal(controls.saveEdit.disabled, true);
   assert.equal(controls.backupCard.hidden, true);
   assert.equal(controls.createCalendarFromSettings.hidden, true);
 });

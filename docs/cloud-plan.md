@@ -855,3 +855,1083 @@ Cache **v68, 55 risorse**, stesse dipendenze/strategia di aggiornamento. Modific
 - Regressioni su esplicito cancel dal lifecycle dopo il ritorno, nuovo invio e reset della diagnostica, scadenza e consumo monouso. Conservati i casi già presenti su annullamento di sessioni valide/pendenti e risposte tardive.
 
 **Nessun test, build, controllo sintattico, server o browser eseguito; nessuna email inviata; nessun commit/push.** I riproduttori sono codice di test da eseguire a cura dell'utente, non una riproduzione già verificata. Output dist-pages non rigenerato. La correzione non risolve l'apertura del link in un contesto privo del verifier e non recupera il valore già cancellato dalla v67. Dopo verifica automatica e futuro deploy, provare senza nuove email l'apertura diretta/ritorno dalla pagina recovery: una richiesta ancora valida deve restare tale, con callback-empty. Un recupero reale completo richiede successivamente un link nuovo e il contesto corretto, senza bypass/reload forzati.
+
+## 28. Primo microintervento scritture — rinomina atomica isolata, verifiche pendenti
+
+Perimetro autorizzato: sola rinomina server e relativi test. Branch iniziale `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`, working tree pulito. Le cinque migrazioni applicate non cambiano. La nuova `20261222000600_calendar_rename.sql` è predisposta e non applicata; nessun test, build, controllo sintattico, server, browser, dry-run o comando remoto eseguito. Nessun account o fixture creato, nessuna email inviata. Non cambia l'applicazione: adattatore cloud di sola lettura, blocco delle mutazioni, IndexedDB, recupero v68, UI e cache restano invariati.
+
+### Contratto server
+
+- `rename_calendar(p_operation_id uuid, p_calendar_id uuid, p_expected_revision bigint, p_name text) -> jsonb`. Solo `authenticated` dispone di EXECUTE; l'identità deriva da `auth.uid()` e dalle claim, mai da un argomento autore. Per un tentativo nuovo serve essere il proprietario attuale di un calendario attivo. Editor, lettore, estraneo, anonimo e service_role non ricevono un percorso di rinomina. La funzione è SECURITY DEFINER, proprietario postgres, VOLATILE, search_path vuoto; tutte le relazioni sono qualificate. Non cambia RLS né concede scritture dirette.
+- Validazione: UUID e revisione non nulli, revisione intera nell'intervallo sicuro 0..9007199254740991, nome non nullo, trim JavaScript già presente nello schema e lunghezza PostgreSQL 1..60. Restano i vincoli esistenti: unicità fra calendari attivi dello stesso proprietario, confronto case-insensitive e accent-sensitive, chiave NFC. Non si introduce una nuova normalizzazione locale. Un diverso nome visualizzato per maiuscole o composizione Unicode conta come cambiamento; la sola rimozione degli spazi esterni no.
+- Lock transazionali in ordine: advisory per coppia autore/operazione, advisory per catalogo del proprietario, riga calendario FOR UPDATE. I primi due usano chiavi hash separate; una collisione può aggiungere attesa ma non sostituisce le verifiche esatte. Proprietà, tombstone e revisione sono controllati sulla riga acquisita. I futuri percorsi di scrittura dovranno rispettare lo stesso ordine: questa migrazione non implementa salvataggio, creazione, trasferimento o cancellazione.
+- Una revisione obsoleta fallisce anche se il nome proposto coincide. Con revisione corretta, un nome identico non aggiorna riga, timestamp o revisione; un nome diverso incrementa una volta la revisione e aggiorna updated_at. Origine, access_revision, membri, tipologie e turni restano invariati. Al limite massimo, il no-op è ammesso ma un incremento è rifiutato.
+- Il server calcola SHA-256 della rappresentazione JSONB di versione contratto 1, tipo rename-calendar, calendario, revisione attesa e nome dopo trim. Non accetta impronte del client. Lo stesso payload canonico include quindi anche revisione e destinazione; gli spazi esterni equivalenti non identificano un nuovo tentativo.
+- UPDATE e INSERT della ricevuta sono nella stessa transazione. Anche `changed:false` produce una ricevuta. Errori di validazione, conflitto o inserimento ricevuta non lasciano una rinomina parziale. Il risultato contiene **esattamente** `{ok:true, changed:boolean, revision:number}`. Un nuovo CHECK limita a questi campi soltanto le ricevute rename-calendar; non riscrive né estende gli altri tipi di operazione. Ricevute di rinomina preesistenti incompatibili fanno fallire la migrazione.
+
+### Idempotenza, perdita della risposta e revoca
+
+La chiave primaria rimane autore/operation_id. Dopo il lock dell'operazione si cerca prima la ricevuta: stesso tipo, calendario e impronta restituiscono il risultato storico senza leggere la riga corrente; un riuso diverso fallisce. Non si riesegue una scrittura dopo un commit già registrato. Per riprovare lo stesso tentativo occorrono ID, revisione attesa e payload originari; modificarli richiede una nuova operazione.
+
+`read_calendar_operation_receipt(p_operation_id uuid)` è SECURITY INVOKER, usa RLS e filtra l'autore autenticato. Per una propria rinomina restituisce `{operationId, calendarId, operationKind, result}`; negli altri casi null. Non espone payload_hash, nome, snapshot, stato attuale dei permessi o revisione corrente. Un null durante una richiesta in corso non prova un rollback: riprovare con lo stesso ID/payload conserva l'idempotenza. L'assenza del calendario non autorizza una nuova operazione.
+
+Dopo la perdita dell'accesso, il vecchio autore può ottenere solo l'esito storico già registrato. La revisione nella ricevuta è quella del commit passato, non una conferma dello stato attuale. Le fixture modellano la perdita della proprietà tramite intervento amministrativo sintetico: non viene introdotta una funzione di trasferimento. La revoca di un membro non basta a revocare il proprietario. La cancellazione definitiva delle ricevute e il contratto tombstone restano aperti: nessun purge, scadenza, nuova cancellazione o contenuto di calendario aggiunto alle ricevute.
+
+### Errori del contratto
+
+| SQLSTATE | Messaggio | Significato |
+| --- | --- | --- |
+| 42501 | session-required | Identità/claim richieste assenti; anonimo e ruoli senza grant sono respinti prima del corpo RPC. |
+| 42501 | calendar-unavailable | Calendario assente, tombstone o chiamante non proprietario attuale; nessun dettaglio distintivo. |
+| 22023 | invalid-rename-input / invalid-calendar-name | Parametri non validi secondo il contratto. Tipi non convertibili possono essere respinti prima del corpo RPC. |
+| PT409 | operation-id-reused | ID già associato a tipo, destinazione o payload diverso. |
+| PT409 | calendar-revision-conflict | Revisione attesa diversa da quella acquisita sotto lock. |
+| PT409 | calendar-name-conflict | Collisione nell'unicità del proprietario; dettagli dell'indice non restituiti. |
+| 22003 | calendar-revision-exhausted | Incremento oltre l'intervallo sicuro. |
+
+I conflitti PT409 sono destinati a HTTP 409 in PostgREST; questa corrispondenza è oggetto dei test Data API ancora da eseguire. Errori infrastrutturali non sono convertiti in successi o ritentati automaticamente. I controlli finali della migrazione verificano EXECUTE effettivo, inclusi PUBLIC e privilegi ereditati, e assenza di scritture dirette su tabelle/colonne per i ruoli API; anomalie causano rollback anziché modificare ruoli superiori.
+
+### Copertura predisposta e limiti
+
+`supabase/tests/006_calendar_rename.sql`: ruoli, grant, revisione, no-op, replay, riuso ID, collisioni, invarianti di dati/origine, limiti input/revisione, rollback dopo errore nell'inserimento ricevuta, minimizzazione e accesso storico dopo perdita della proprietà. Integrato nel runner PGlite e in run.sql, con fixture e rollback. Il runner locale ammette la selezione del solo file nuovo, applicando comunque tutte le migrazioni in memoria.
+
+`supabase/tests/support/rename-api-cases.mjs`: JWT ordinari per proprietario/editor/lettore/estraneo, anonimo, esiti HTTP, collisioni, ricevute, duplicati, perdita di accesso, scritture dirette negate e pulizia delle fixture dedicate. Il runner esistente riusa quattro account sintetici già confermati, senza email; credenziali solo in memoria. `--rename-only` esegue il sottoinsieme pertinente, senza selettore esegue anche le regressioni precedenti. Il preflight richiede le sei migrazioni prima di creare account: fino alla futura applicazione autorizzata della sesta il collaudo reale si ferma.
+
+Le due richieste HTTP parallele con revisione uguale devono produrre un successo e un conflitto; due duplicati devono restituire un solo esito e una sola ricevuta. Non c'è una barriera che garantisca sovrapposizione sui lock: non sono una prova deterministica di contesa. PGlite è sequenziale e non sostituisce due connessioni PostgreSQL reali. La revoca durante l'attesa del lock, timeout/deadlock e un'interruzione reale della risposta restano prove ulteriori; il caso risposta persa ignora un esito riuscito senza simulare un guasto di rete. Il trasferimento sintetico è sequenziale. Il controllo della proprietà dopo FOR UPDATE è il presidio implementato, non una prova già eseguita.
+
+Comandi PowerShell, risultato atteso del dry-run e precondizioni del runner reale in `supabase/README.md`, sezione «Rinomina atomica isolata». Attesa revisione dell'utente prima di qualsiasi esecuzione remota. Nessun conteggio di test superati dichiarato; nessun commit/push Git.
+
+## 29. Validatori server privati — blocco 1 tipologie e riferimenti, verifiche pendenti
+
+### Stato e perimetro
+
+Prima di intervenire: branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Presenti e conservate le modifiche locali del precedente intervento di rinomina: piano, README, runner SQL/Data API, migrazione 006 e relativi test. Nessuna modifica alle migrazioni 001–006 o alla RPC di rinomina in questo incarico.
+
+Esito della rinomina comunicato dall'utente: **1074 test applicativi, 510 controlli SQL locali e 355 controlli Data API reali superati**, fixture rimosse, migrazioni 001–006 allineate. Questo aggiorna lo stato di verifica pendente del §28: non è un'esecuzione dell'assistente né prova i casi di contesa deterministica rimasti aperti.
+
+La migrazione `20261222000700_snapshot_type_validation.sql` prepara una sola funzione privata, senza salvataggio, accesso al database applicativo o nuova RPC pubblica. Nessuna esecuzione di test, build, controllo sintattico o migrazione remota; nessun account/fixture remoto creato. UI, IndexedDB, recupero v68 e Service Worker invariati.
+
+### Confronto delle regole effettive prima dell'implementazione
+
+| Ambito e fonte locale | Comportamento locale | Schema SQL esistente / conseguenza server |
+| --- | --- | --- |
+| `storage.js`, `validateCalendarSnapshot` e `saveCalendarState` | Richiede mappa turni e array tipologie, non valida ogni contenuto. Non va assunto come validatore completo. | Tabelle normalizzate impongono NOT NULL, CHECK, PK e FK; non equivalgono a una validazione del JSON. |
+| `type-utils.js`, `isUsableTypeRecord`; `type-diagnostics.js`, `diagnoseTypeData` | Oggetto; id/code/description stringhe non vuote dopo trim JS; colore #RRGGBB; archived opzionale, se presente booleano. Campo assente significa attivo senza aggiungerlo all'oggetto. Nessun massimo per stringhe o numero tipologie. Campi aggiuntivi conservati dai percorsi di copia. | `shift_types` impone testi non vuoti con trim_js, stesso formato colore e archived booleano default false. Nessun massimo per id/code/description. La funzione privata verifica i campi senza inserire default, cambiare maiuscole, trim o contenuto. |
+| Identificativi tipologie | Duplicati esatti vietati anche fra attive e archiviate; ID legacy testuali ammessi. ID con spazi non vengono riscritti, confronti case-sensitive. | PK calendar_id/id; validazione JSON prima dell'inserimento necessaria per non lasciare la scoperta al vincolo. Nessuna conversione a UUID. |
+| Sigle attive | `normalizeTypeCode` usa trim e toLowerCase, senza NFC; solo archived:true esclude dalla verifica. Sigle storiche archiviate possono ripetersi. | `code_key` usa trim_js e lower con collation unicode_case; indice unico solo sulle attive. Riutilizzato lo stesso confronto, senza importare il criterio accent-insensitive o NFC dei nomi calendario. I confronti ICU/JS esistenti sono un campione, non una dimostrazione per ogni versione Unicode. |
+| Riferimenti | Diagnostica segnala typeId non valido, mancante o ambiguo. Riferimenti storici a tipi archiviati sono validi; nuovi turni usano tipi attivi e Modifica può conservare il tipo storico attuale. | FK composta impedisce riferimenti a tipi di un altro calendario o assenti; non esclude archiviati. Il blocco 1 risolve solo contro il catalogo proposto completo, non contro righe attuali. La distinzione nuovo/storico richiederà confronto con lo stato precedente. |
+| Forma turni e legacy | `normalizeShifts` converte stringhe, assegna ID legacy, inferisce kind e rollover, rimuove endDate uguale al giorno. `diagnoseTypeData` da solo salta giornate non array e voci non oggetto. | Il server privato non esegue queste riparazioni: per poter controllare tutti i riferimenti richiede mappa, giornate array, voci oggetto e typeId stringa. Non valida ancora gli altri campi del turno. |
+| Date e orari, `getShiftInterval` | Date esatte YYYY-MM-DD realmente esistenti, compreso anno 0000; orari HH:mm 00:00..23:59; estremi diversi, durata >0 e <24h. EndDate assente inferito se notte, esplicito coerente, nessuna conversione di fuso. | `shifts.day` ammette 0001..9999; time SQL può accettare rappresentazioni non canoniche prima dei CHECK. Intervallo richiede end_day esplicito, minuti interi, niente 24:00 e durata positiva <24h entro il giorno successivo. Il parser server futuro dovrà rifiutare rappresentazioni malformate prima dei cast, senza reinterpretarle. Differenza anno 0000 già esistente, non corretta qui. |
+| Ordine | Array di tipologie e voci del giorno mantengono l'ordine; Inserimento aggiunge alla coda, non ordina cronologicamente. Mappa giorni non è un array. | `position` integer non negativo; snapshot legge tipologie per position/id e voci per position/id. Il validatore non ordina: futura proiezione deve ricavare position dall'indice dell'array, non da ordinamento per orario o da campi arbitrari. JSONB non conserva l'ordine delle chiavi dell'oggetto giorni. |
+| Sovrapposizioni, `findShiftConflicts` e controller | Intervalli semiaperti: adiacenza ammessa, all-day occupa la giornata, notti confrontate anche fra giorni/mesi/anni. La modifica esclude se stessa. Sovrapposizioni storiche non coinvolte dal candidato restano intatte; Inserimento verifica ogni nuova voce anche contro la bozza. | Nessun vincolo SQL globale sulle sovrapposizioni; occorre confronto server di vecchio e nuovo snapshot per preservare questa distinzione. Non introdotto un divieto indiscriminato in questo blocco. |
+| Versioni, `edit-config.js`, `saveType` | Modifica di tipologia usata: archivio precedente e nuovo ID; inutilizzata: aggiornamento sul posto. Eliminazione solo inutilizzata; riattivazione verifica sigla. | FK RESTRICT impedisce eliminazione se referenziata, ma non vieta l'UPDATE dei dati di una versione usata. Regola temporale da implementare separatamente contro il vecchio snapshot, non deducibile dal solo catalogo proposto. |
+| Backup, `backup-preview.js` | 20 MiB sul file UTF-8 prima del parsing; tipologie anche incomplete e riferimenti mancanti segnalati; normalizzazione legacy esplicita. | Import cloud rigoroso già deciso; il limite del file multi-calendario non è un limite approvato dello snapshot JSON di salvataggio. Non trasferito automaticamente al validatore. |
+
+### Unica parte implementata
+
+`turni_private.validate_snapshot_type_data(p_shift_types jsonb, p_shifts jsonb) -> void` controlla il catalogo proposto e la chiusura dei riferimenti typeId. Non legge calendari o tabelle: non verifica ruoli, revisioni o immutabilità delle versioni. Non scrive, non restituisce una versione normalizzata, non converte valori JSON in stringhe per farli accettare. SQL NULL e JSON null sono rifiutati, non trattati come vuoto. Catalogo e mappa vuoti sono ammessi; giornate vuote non richiedono tipologie.
+
+Controlli catalogo: array, record oggetto, id/code/description stringhe non blank con trim JS già esistente, colore secondo il CHECK SQL esistente, archived booleano solo se presente. IDs duplicati esatti e sigle attive duplicate dopo trim/lower sono errori. Riferimenti ripetuti sono ammessi perché più turni possono usare lo stesso tipo; il controllo dei duplicati degli ID turno resta al blocco successivo. I tipi archiviati sono referenziabili. Non sono introdotti minimi di tipologie attive, lunghezze massime, numero massimo di turni/tipi o dimensioni del payload.
+
+Gli spazi e i caratteri Unicode dell'ID sono conservati: `" M "` non corrisponde a `"M"`. Trim/lower si usano solo per verificare non-vuoto e unicità delle sigle, non per riscrivere il payload. Archived assente è considerato attivo soltanto nel confronto delle sigle; non viene aggiunto al JSON. Le proprietà aggiuntive, già tollerate dai predicati locali, non sono mutate né persistite dal validatore; la funzione non costituisce un'approvazione del loro futuro mapping SQL.
+
+Ogni errore di questo blocco usa SQLSTATE 22023 con solo un codice statico: invalid-types-collection, invalid-shifts-map, invalid-type-record, invalid-type-id/code/description/color/archived, duplicate-type-id, duplicate-active-type-code, invalid-shift-day-entries, invalid-shift-reference-record, invalid-type-reference, orphan-type-reference. Nessun valore del payload viene riportato nel messaggio. Non sono aggiunti indici o modificati i vincoli delle tabelle.
+
+Funzione IMMUTABLE, SECURITY INVOKER, proprietario postgres, search_path vuoto; EXECUTE revocato a PUBLIC, anon, authenticated e service_role, con controllo dei privilegi effettivi inclusi quelli ereditati. Authenticated conserva USAGE dello schema per gli helper RLS preesistenti: la nuova funzione rimane non eseguibile. Nessun wrapper public, nessun cambiamento alla lista schemi Data API. La futura RPC privilegiata dovrà invocare tutti i blocchi e verificare da sé identità, permessi, revisione e transazione.
+
+### Sequenza successiva e decisioni aperte
+
+1. **Questo incarico:** catalogo e riferimenti. Verifiche SQL del blocco isolate; nessun salvataggio disponibile.
+2. **Prossimo blocco proposto, non implementato:** struttura completa delle voci, ID turno univoci nell'intero calendario, date/orari canonici, durata/rollover e proiezione dell'ordine senza riparazioni. Prima fissare il trattamento cloud dell'anno 0000 e i confini estremi del calendario: non estendere il range SQL o restringere il locale automaticamente.
+3. **Blocco successivo proposto:** differenze vecchio/nuovo snapshot, immutabilità/versioni delle tipologie usate, riferimenti archiviati nuovi rispetto a storici, sovrapposizioni delle sole nuove/modificate voci coerenti con il locale. Chiarire esplicitamente il trattamento delle anomalie storiche eventualmente già presenti: la decisione import rigoroso non autorizza da sola a riscrivere dati o cambiare il controllo locale.
+4. **Solo dopo:** RPC pubblica atomica con autorizzazione, lock/revisione, idempotenza/ricevuta, mapping righe e adattatore isolato, su incarico distinto. Prima del rilascio misurare e approvare limiti del payload e tempi operativi; definire rifiuto o conservazione delle proprietà extra senza scarto silenzioso. Nessuna soglia arbitraria introdotta qui.
+
+Il catalogo proposto completo è intenzionalmente l'unica fonte dei riferimenti. Non si accetta un typeId solo perché esiste attualmente nel database: ciò maschererebbe un tipo omesso dallo snapshot. Un esito positivo del blocco 1 NON autorizza un turno temporalmente malformato o una riscrittura di dati storici: mancano ancora gli altri validatori e non c'è una RPC che consumi questo esito.
+
+### Test predisposti e modalità di verifica
+
+`supabase/tests/007_snapshot_type_validation.sql` copre valori validi, cataloghi/giornate vuoti, archived opzionale, riferimenti storici/ripetuti, case/spazi/Unicode, nessuna NFC aggiunta alle sigle, ordine e input invariati; campi mancanti/null/non stringa, blank Unicode, colori non conformi, duplicati, riferimenti assenti/ambigui e legacy non normalizzato. Verifica metadati e privilegi effettivi ed esecuzioni negate ai ruoli API. Un errore dopo una scrittura sintetica del chiamante verifica il rollback della sottotransazione e l'assenza di cambiamenti a dati/ricevute.
+
+Registrato in `supabase/tests/run.sql`; il runner PGlite esistente scopre automaticamente 007 e consente selezione mirata. Aggiunto anche il confronto del validatore effettivo con trim/toLowerCase JavaScript sulle 16 coppie Unicode già presenti, oltre ai confronti SQL esistenti: nessuna nuova dipendenza. Runner Data API della rinomina conservato. Nessun test eseguito dall'assistente: nuovi conteggi e compatibilità locale/remota da confermare dall'utente. PGlite non prova configurazione degli schemi esposti da PostgREST o autenticazione JWT reale. Il blocco non introduce concorrenza o scritture, quindi non estende le prove di lock della rinomina. La funzione privata non è un endpoint Data API da collaudare con una RPC pubblica provvisoria.
+
+Comandi in `supabase/README.md`, sezione «Validatori privati, blocco 1». Dry-run atteso: solo 20261222000700_snapshot_type_validation.sql su turni-dev/duksuhxqrdbzqojnbjku, dato l'allineamento 001–006 comunicato. Nessun push remoto, commit o push Git in questo incarico; fermarsi per la verifica dell'utente.
+
+## 30. Validatori server privati — date e intervalli, verifiche pendenti
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono conservate, incluse migrazioni 006/007 e test. Nessuna modifica alle migrazioni già applicate o alle RPC esistenti. L'utente riferisce **619 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati**, fixture rimosse, 001–007 applicate e allineate su turni-dev. Questo aggiorna lo stato pendente del §29, non certifica prove ulteriori non confermate e non è una nuova esecuzione dell'assistente.
+
+L'incarico implementa soltanto il blocco temporale in `20261222000800_shift_interval_validation.sql`. Nessun salvataggio pubblico, scrittura, controllo di sovrapposizioni fra turni o confronto delle versioni delle tipologie. UI, persistenza locale, recupero password e cache invariati. Nessun test, build, controllo sintattico o operazione remota eseguito; nessun account/fixture remota creato. Nessun commit o push.
+
+### Confronto preciso con locale e schema applicato
+
+Fonti esaminate: `src/services/shift-utils.js`, funzioni validDate, nextDate, dateStart, getShiftInterval e intervalsOverlap; `supabase/migrations/20261222000100_calendar_schema.sql`, tabella shifts e CHECK shifts_interval. Il normalizzatore legacy non è il contratto di accettazione del server.
+
+| Aspetto | Locale effettivo | Schema SQL e contratto del nuovo blocco |
+| --- | --- | --- |
+| Data civile | validDate richiede YYYY-MM-DD e verifica componenti nel calendario UTC, accettando anche 0000. Nessuna conversione di fuso per gli intervalli. | day è vincolato 0001-01-01..9999-12-31. Decisione esplicita dell'utente: **anno 0000 rifiutato nel cloud**, senza cambiare JS o migrazioni precedenti. Il parser verifica lunghezza, cifre ASCII e calendario con make_date prima di costruire un valore; non usa cast permissivi di testo a date. |
+| Date inesistenti | Rifiutate tramite confronto dei componenti, comprese regole gregoriane dei bisestili. | Rifiutate anche per giornate vuote e per endDate esplicito: niente correzioni automatiche di giorno/mese. 2000 bisestile, 1900 non bisestile. |
+| Orari | HH:mm, minuti 00..59 e ore 00..23; getShiftInterval non ammette estremi uguali. | Il tipo time può interpretare formati permissivi; il CHECK SQL vieta 24:00 e secondi non zero. Il validatore controlla prima forma esatta di cinque caratteri e tipo JSON stringa, poi usa make_time, senza cast permissivi. Rifiuta secondi anche zero, spazi, suffissi di fuso, newline e cifre non ASCII. Nessun trim silenzioso. |
+| Notte con endDate omesso | Solo endTime precedente a startTime determina il giorno successivo; altrimenti fine nello stesso giorno. | Le righe SQL richiedono end_day per timed. Il calcolo privato deriva il termine dell'intervallo con la medesima regola, senza aggiungere endDate al JSON. La futura proiezione sulle righe dovrà usare questa semantica esplicita. |
+| endDate presente | Deve essere data valida; null non equivale ad assenza. Fine prima dell'inizio rifiutata; notte deve finire il giorno successivo. | end_day fra day e day+1, entro 9999-12-31. Il parser rifiuta JSON null, valori non stringa e date fuori range. Nessuna rimozione dell'endDate uguale al giorno: il valore di input resta invariato. |
+| Durata timed | Maggiore di zero e inferiore a 24 ore; intervalli con orari uguali rifiutati anche se dichiarati il giorno successivo. | Stessi limiti del CHECK SQL: da un minuto a 1439 minuti con risoluzione al minuto. Zero, 24 ore e durata superiore rifiutati. Nessuna tolleranza o durata massima ulteriore. |
+| all-day | getShiftInterval restituisce una giornata intera e ignora eventuali campi orari aggiuntivi. | Lo schema richiede start_time/end_time/end_day NULL. Il nuovo blocco accetta campi assenti o JSON null; **rifiuta valori non nulli anziché ignorarli**. L'intervallo all-day dura un giorno civile: il limite <24h riguarda solo timed, come nei due contratti esistenti. |
+| Estremi e fuso | Intervalli semiaperti: start incluso, end escluso; UTC è soltanto asse numerico per date/orari civili. | tsrange di timestamp senza fuso con estremi [). Nessun timestamptz, DateStyle, fuso sessione o ora legale cambia la durata civile. Non si introduce qui alcun fuso del luogo di lavoro. |
+| Sovrapposizioni | intervalsOverlap usa startA < endB e startB < endA; estremi adiacenti non confliggono. findShiftConflicts considera altri turni rispetto al candidato. | Il nuovo blocco produce intervalli [) ma non confronta turni. Due turni sovrapposti possono superare il solo controllo temporale; manca volutamente il blocco di confronto successivo. |
+
+### Funzioni del solo blocco temporale
+
+- `turni_private.parse_shift_civil_date(text) -> date`: parser rigoroso riutilizzato per chiave giorno e data finale. Campo SQL NULL, anno 0000, anni fuori range e testo non canonico producono 22023 / invalid-shift-date. Gli errori di make_date sono convertiti nello stesso codice senza esporre il payload.
+- `turni_private.validated_shift_interval(text, jsonb) -> tsrange`: data iniziale, oggetto turno, kind esplicito all-day/timed, orari e termine. Restituisce soltanto un intervallo calcolato, non uno snapshot riscritto. Non verifica id, typeId, catalogo, ordine o autorizzazione. Codici statici 22023: invalid-shift-date, invalid-shift-record, invalid-shift-kind, invalid-shift-time, invalid-shift-duration, unexpected-all-day-time.
+- `turni_private.validate_snapshot_intervals(jsonb) -> void`: richiede mappa oggetto, date valide anche per giornate vuote, array per giornata e intervallo valido per ogni voce. Codici ulteriori invalid-shifts-map / invalid-shift-day-entries. Non salta voci malformate e non effettua normalizzazione legacy o controlli fra due voci.
+
+Tutte sono IMMUTABLE, SECURITY INVOKER, di proprietà postgres, search_path vuoto; SQL NULL è rifiutato esplicitamente, non escluso tramite STRICT. EXECUTE revocato a PUBLIC, anon, authenticated e service_role. La migrazione verifica anche privilegi effettivi ereditati e ACL PUBLIC, fallendo se incongruenti. USAGE esistente di authenticated per gli helper RLS preservato; nessun wrapper public, grant a client o modifica alle impostazioni degli schemi Data API.
+
+### Confini documentati
+
+Il primo giorno accettato è 0001-01-01, l'ultimo 9999-12-31. Un turno timed del giorno finale può terminare solo entro quel giorno: il rollover implicito oltre il limite è rifiutato, così come endDate fuori range. Un all-day del 9999-12-31 rimane invece valido, coerentemente con lo schema: il suo estremo esclusivo **puramente computazionale** è 10000-01-01, rappresentabile da timestamp PostgreSQL. Non viene accettato come data di input, salvato come day/end_day o aggiunto al JSON. I test distinguono questo confine da un'estensione del dominio dei dati.
+
+Precisione al minuto per timed, durata positiva fino a 1439 minuti; all-day esattamente una giornata civile. Nessuna soglia arbitraria per numero di voci o dimensioni del payload. EndDate assente resta assente, quello esplicito resta esplicito. Array e proprietà aggiuntive rimangono invariati; non si decide ancora il loro futuro mapping di persistenza. Le funzioni non ordinano, non generano ID e non completano stringhe legacy.
+
+Il controllo <24h e la relazione fra fine e inizio, applicati insieme, ammettono soltanto una fine nello stesso giorno o il rollover notturno corretto. La costruzione di tsrange senza fuso evita che cambio ora legale o fuso sessione producano durate diverse: l'eventuale calcolo di ore effettivamente trascorse richiederebbe una specifica distinta.
+
+### Test predisposti e passi successivi
+
+`supabase/tests/008_shift_interval_validation.sql` copre giorno/orario canonici, termine esplicito e inferito, notte, mese/anno/bisestile, anni iniziali, data finale, durata minima/massima, zero/24h/oltre, date impossibili e anno 0000, formati locali e testo non canonico, tipi JSON errati, all-day con campi null o non null, intervalli semiaperti e adiacenti, indipendenza da DateStyle/fuso/DST. Verifica input e ordine invariati, campo endDate omesso non aggiunto, mappa vuota/giornate vuote, tutte le voci controllate, ruoli API esclusi e rollback di una scrittura sintetica del chiamante in caso di errore.
+
+Registrato in `supabase/tests/run.sql`; il runner PGlite esistente scopre automaticamente 008 e ne permette la selezione mirata, applicando tutte le migrazioni nel database in memoria. Nessuna modifica necessaria al runner Data API o all'app. I test nuovi non sono stati eseguiti: compatibilità e nuovi conteggi restano da confermare dall'utente. Nessun test JWT reale o configurazione PostgREST verificato in questo incarico; il SQL controlla privilegi effettivi e chiamate negate, senza endpoint pubblico provvisorio.
+
+Restano separati: identificativi/forma completa dello snapshot e proiezione dell'ordine; confronto delle versioni delle tipologie e dei riferimenti storici/nuovi; sovrapposizioni nel confronto vecchio/nuovo snapshot; infine eventuale RPC atomica autorizzata. Il superamento dei blocchi privati 007 e 008 da solo non autorizza alcuna scrittura e non è ancora una validazione completa dello snapshot.
+
+Comandi in `supabase/README.md`, sezione «Date e intervalli privati». Dry-run atteso: soltanto 20261222000800_shift_interval_validation.sql su turni-dev / duksuhxqrdbzqojnbjku, dato l'allineamento 001–007 riferito. Nessuna operazione remota eseguita; fermarsi per la verifica dell'utente.
+
+## 31. Validatori server privati — identità e ordine dei turni, verifiche pendenti
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali preesistenti sono conservate, incluse migrazioni 006–008, test e runner. Nessuna modifica alle migrazioni applicate o alle RPC esistenti. L'utente riferisce **745 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati** per la 008 e migrazioni 001–008 allineate su turni-dev: il §30 passa da verifica pendente a collaudo positivo riferito dall'utente. Non sono nuove esecuzioni dell'assistente né conferme di prove non riportate.
+
+L'incarico implementa soltanto il blocco privato di identità e ordine in `20261222000900_shift_identity_order_validation.sql`. Nessuna RPC di salvataggio, confronto del vecchio snapshot, controllo delle sovrapposizioni o delle versioni. Nessun cambiamento a UI, IndexedDB, recupero o cache. Nessun test, build, controllo sintattico o operazione remota eseguito; nessun account/fixture remoto creato, commit o push.
+
+### Confronto delle regole effettive
+
+| Aspetto | Fonti e comportamento locale | Schema SQL e contratto del nuovo blocco |
+| --- | --- | --- |
+| ID turno | `shift-utils.js`, normalizeEntry/normalizeShifts: stringa non blank dopo trim, confronto esatto; ID legacy testuali mantenuti. Il normalizzatore può generare ID solo quando mancano nel percorso legacy. | `shifts.id` testo non blank con trim_js, PK calendar_id/id. Il cloud rifiuta ID assente, null, non stringa o blank senza generarlo, trasformarlo in UUID, tagliarlo o cambiarne Unicode/case. Nessun massimo arbitrario per lunghezza ID. |
+| Unicità | normalizeShifts rileva duplicati nell'intero calendario; `manual.js`, completeManual, controlla existingIds e pendingIds prima del salvataggio, anche fra date diverse. | Unicità globale delle voci nello snapshot proposto, non solo nella giornata. Nessuna ricerca sul database: lo stesso ID in un altro calendario o in una chiamata indipendente non è una collisione; identificare i dati vecchi/nuovi è compito di un blocco successivo. |
+| Associazione alla data | La chiave della mappa state.shifts è la giornata. L'ID è opaco: anche un ID legacy con una vecchia data incorporata non sostituisce la chiave. Modifica usa editDateKey/editEntryId per ritrovare la voce. | `shifts.day` è colonna distinta dall'ID. Il blocco deriva day solo dalla chiave, validata dal parser privato della 008, senza leggere una data dall'ID o dagli orari. Anche giornate vuote devono avere una data valida. |
+| typeId | Identifica esattamente il tipo; più turni possono usare lo stesso tipo. Storico archiviato leggibile; nuovi utilizzi e versioni richiedono confronto temporale separato. | FK calendar_id/type_id e blocco 007. Il nuovo blocco **chiama** validate_snapshot_type_data sul catalogo proposto completo: niente duplicazione o indebolimento di riferimenti/archiviati/sigle. Non recupera riferimenti mancanti dal database. |
+| Ordine delle voci | Gli array per giornata mantengono l'ordine; Inserimento aggiunge alla coda. Nessun ordinamento implicito per ora o ID. | position integer non negativo; read_calendar_snapshot legge per position/id. Il nuovo blocco deriva posizioni contigue 0..n-1 con WITH ORDINALITY, ripartendo da zero ogni giorno. Le posizioni univoche prodotte evitano il tie-break per ID nel futuro inserimento. Nessun ordinamento delle voci per ID, orario o tipo. |
+| Strutture ambigue | La forma canonica non ha campi day/date/position nelle singole voci. I percorsi di copia possono conservare proprietà aggiuntive, ma non costituiscono un contratto di mapping SQL. | Campi day, date o position nella voce vengono rifiutati, anche se null o uguali alla fonte canonica, anziché scartati o usati per correggere la chiave/array. Restano una sola fonte per la data e una per l'ordine. Oggetti con indici come proprietà non vengono convertiti in array; stringhe legacy non vengono normalizzate. |
+| Giorni vuoti e ordine dei giorni | Mappa giorni, non un elenco ordinato di giornate. | Una giornata vuota genera zero righe, senza una nuova riga segnaposto. JSONB non conserva l'ordine delle chiavi; nessun significato applicativo viene attribuito a tale ordine. La proiezione presenta giorni in ordine e conserva la posizione delle voci; i consumatori SQL devono specificare ORDER BY day,position quando aggregano. |
+
+### Unico blocco implementato
+
+`turni_private.validated_snapshot_shift_layout(p_shift_types jsonb, p_shifts jsonb)` restituisce una tabella **soltanto** con `(id text, day date, type_id text, position integer)`. È una proiezione di identità/ordine, non uno snapshot normalizzato o una riga completa da salvare: kind, orari e campi extra non vengono riscritti, persi dall'input o validati da questa proiezione. La loro mancata presenza nell'output a quattro colonne è esplicita e non autorizza una futura perdita silenziosa durante il salvataggio.
+
+Prima di produrre righe chiama il blocco 007 per catalogo/riferimenti e forma generale. Poi valida date con parse_shift_civil_date della 008, ID stringa non blank e assenza di fonti alternative day/date/position; infine verifica gli ID duplicati con confronto esatto C nell'intera mappa. Solo dopo l'intera validazione restituisce il layout. Non esiste un percorso che produca un layout parzialmente accettato dopo un errore. Non richiama validate_snapshot_intervals: il futuro salvataggio dovrà invocare anche il blocco temporale completo.
+
+Codici aggiunti: SQLSTATE 22023 con messaggio statico invalid-shift-id, duplicate-shift-id o ambiguous-shift-layout. Restano i codici esistenti della 007 e del parser date della 008 per errori nei rispettivi ambiti, senza riportare payload, nomi o identificativi nei messaggi. SQL NULL non diventa un risultato vuoto. ID con spazi esterni o maiuscole diverse rimangono stringhe distinte; riferimenti typeId ripetuti sono consentiti. Nessuna soglia arbitraria per dimensioni o quantità: il risultato position integer è coerente con la colonna esistente e con gli indici degli array JSONB. Non si aggiungono indici o vincoli alle tabelle.
+
+Funzione IMMUTABLE, SECURITY INVOKER, proprietario postgres, search_path vuoto; EXECUTE revocato a PUBLIC, anon, authenticated e service_role. La migrazione verifica privilegi effettivi, inclusi quelli ereditati, e ACL PUBLIC; differenze fanno fallire la migrazione, senza correggere ruoli condivisi. Nessun wrapper public o cambiamento agli schemi esposti; USAGE di authenticated per gli helper RLS preservato.
+
+### Test predisposti e limiti
+
+`supabase/tests/009_shift_identity_order_validation.sql`: layout vuoto e giornate vuote, ordine diverso da quello di ID e orari, inversione dell'array e reset della posizione per giornata, date limite e ID legacy opachi, ID distinti per case/spazi, stesso typeId su più turni, riferimenti archiviati, ID mancante/null/non stringa/blank Unicode, duplicati dentro una giornata e fra giornate, campi alternativi anche concordanti o null, catalogo ambiguo e riferimenti mancanti attraverso la 007, date malformate attraverso la 008. Verifica input e proprietà extra invariati, isolamento delle chiamate, privilegio effettivo e chiamate negate ai tre ruoli API, rollback della scrittura sintetica del chiamante e assenza di nuove ricevute.
+
+Registrato in `supabase/tests/run.sql`; il runner PGlite già presente scopre automaticamente 009 e ne consente l'esecuzione mirata, applicando le migrazioni in memoria. Runner Data API e app invariati. Nessun test eseguito dall'assistente: nuovi esiti e conteggi da confermare dall'utente. PGlite non prova configurazione reale PostgREST/JWT e il blocco non dimostra i futuri conflitti di salvataggio.
+
+Restano separati sovrapposizioni, confronto del vecchio snapshot e delle versioni, gestione completa delle proprietà extra e RPC pubblica atomica con permessi/revisione/ricevuta. La validazione 009 è indipendente dagli intervalli: una voce può avere un layout valido ma un orario non valido; viceversa la 008 da sola non richiede ID o risolve typeId. Il futuro percorso dovrà comporre esplicitamente tutti i contratti senza trattare una sola proiezione come approvazione completa dei dati.
+
+Comandi in `supabase/README.md`, sezione «Identità e ordine privati». Dry-run atteso: solo 20261222000900_shift_identity_order_validation.sql su turni-dev / duksuhxqrdbzqojnbjku, dato l'allineamento 001–008 riferito. Nessuna operazione remota eseguita; fermarsi per la verifica dell'utente.
+
+## 32. Validatori server privati — sovrapposizioni, verifiche pendenti
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono preservate. Nessuna modifica alle migrazioni applicate 001–009 o alle RPC esistenti. L'utente riferisce **800 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati**, fixture rimosse e 001–009 allineate su turni-dev: il §31 passa da verifica pendente a collaudo positivo riferito dall'utente. Non sono nuove esecuzioni dell'assistente o prove ulteriori non confermate.
+
+Implementato soltanto il blocco privato di sovrapposizione in `20261222001000_shift_overlap_validation.sql`. Non implementati confronto del vecchio snapshot, versioni delle tipologie, determinazione delle modifiche, RPC pubblica di salvataggio o collegamenti all'app. UI, IndexedDB, recupero e cache invariati. Nessun test, build, controllo sintattico o comando remoto eseguito; nessun account/fixture remoto, email, commit o push.
+
+### Confronto col JavaScript e differenze rilevate prima di intervenire
+
+Fonti esaminate: `src/services/shift-utils.js`, getShiftInterval, intervalsOverlap e findShiftConflicts; `src/components/manual.js`, completeManual (ciclo sulle voci della bozza); `src/components/edit-config.js`, applicazione del candidato ed excludeId. Nessuna di queste funzioni è modificata.
+
+| Aspetto | Comportamento locale effettivo | Contratto privato server |
+| --- | --- | --- |
+| Predicato | startA < endB e startB < endA. | Operatore && su tsrange [) prodotti dal validatore 008: stessi estremi inclusi/esclusi e stessa relazione per intervalli validi. |
+| Estremi adiacenti | Fine di una voce uguale all'inizio dell'altra non confligge. | Nessun epsilon o tolleranza aggiunta, nemmeno a mezzanotte. |
+| Notti e più giornate | getShiftInterval determina il termine, anche implicito, poi findShiftConflicts visita tutte le date. | Nessun filtro limitato alla stessa chiave giorno: si confrontano gli intervalli completi, anche oltre mese/anno/bisestile. |
+| Giornata intera | [mezzanotte, mezzanotte successiva), confligge con qualsiasi porzione interna anche di una notte iniziata prima. | Stessa durata civile all-day della 008; giornate adiacenti restano disgiunte. |
+| Più voci per giorno | Ogni voce valida è distinta, anche con uguale tipologia o uguali orari. | I typeId ripetuti sono consentiti; intervalli uguali con ID diversi confliggono. Non si deduplicano voci o orari. |
+| Se stesso | excludeId esclude l'identità in Modifica o il candidato già presente nella mappa combinata dell'Inserimento. | ID univoci garantiti dalla 009; ciascun candidato è confrontato con ID diversi esatti, non con se stesso. ID duplicati sono rifiutati prima, non nascosti dall'esclusione. |
+| Storico | Solo il candidato viene confrontato; una coppia storica in conflitto non coinvolta dal candidato resta intatta. Inserimento controlla ogni voce della bozza contro l'intera mappa combinata. | Array esplicito di candidati; si rifiuta ogni coppia in conflitto che ne coinvolga almeno uno. Passare tutti gli ID equivale al controllo di ogni voce; non si impone automaticamente la pulizia delle coppie storiche estranee ai candidati. |
+| Voci malformate già esistenti | Il candidato non valido è respinto; giornate non array, kind ignoto e intervalli esistenti invalidi possono essere ignorati nel ciclo di findShiftConflicts. | Differenza reale già introdotta dai contratti cloud 007–009: l'intero snapshot deve superare struttura, riferimenti, identità e intervalli. Anche con zero candidati, una voce malformata è rifiutata. Non si indeboliscono i validatori per imitare la tolleranza del caricamento locale. |
+| Confini cloud | JS ammette anno 0000 e letture all-day che ignorano attributi orari; il cloud ha confini più rigorosi già fissati. | Rimangono le decisioni della 008: anno 0000 escluso e attributi non nulli all-day rifiutati. Nessuna nuova differenza temporale introdotta qui. |
+
+Un semplice divieto globale di tutte le sovrapposizioni sarebbe una differenza **non equivalente** al contratto locale delle modifiche: per questo non è stato usato come unica modalità. Non è stato necessario correggere JS o i validatori già applicati; la distinzione è espressa nel contratto del nuovo helper privato, prima di qualsiasi uso applicativo.
+
+### Contratto del solo blocco di sovrapposizione
+
+`turni_private.validate_snapshot_overlaps(p_shift_types jsonb, p_shifts jsonb, p_candidate_ids jsonb) -> void` riceve catalogo completo proposto, mappa completa proposta e array obbligatorio di ID dei candidati già presenti nella mappa. La mappa rappresenta lo stato dopo l'applicazione del candidato: la vecchia voce con lo stesso ID non deve essere duplicata, come nel controllo locale con excludeId. Gli ID sono stringhe non blank, distinti ed esatti (niente trim, cambio case o estrazione della data).
+
+Chiama `validated_snapshot_shift_layout` della 009, che riusa la 007, e `validate_snapshot_intervals` della 008. Ciò avviene anche per lista vuota, prima di qualsiasi confronto. Verifica che ogni candidato esista nel layout proposto; poi confronta gli intervalli prodotti da validated_shift_interval in una CTE materializzata. Nessuna tabella applicativa viene letta o scritta e l'input non è modificato. La materializzazione evita ricalcoli per ogni coppia nel confronto, senza creare cache persistenti o strutture globali.
+
+Tre modalità esplicite attraverso lo stesso parametro, senza default o significati speciali di null:
+
+- Tutti gli ID: controllo completo delle coppie dello snapshot, adatto quando l'intero contenuto deve essere privo di conflitti.
+- Sottoinsieme: ciascuna voce scelta contro tutte le altre, comprese altre voci scelte. Coppie storiche fra due voci non scelte non sono oggetto del predicato.
+- Array vuoto: nessuna nuova/modificata voce da controllare, ma restano obbligatorie le validazioni cloud 007–009. Non significa snapshot vuoto o autorizzazione a scrivere.
+
+Il sottoinsieme non è un'opzione di sicurezza affidata al client. La futura RPC privilegiata dovrà **derivare e verificare sul server** le voci rilevanti dal contratto dell'operazione e/o dal confronto dei turni precedenti: non potrà accettare una lista arbitraria del client che ometta i conflitti. Questa determinazione e il confronto delle versioni delle tipologie non sono implementati qui. Nessun endpoint pubblico consente oggi di sfruttare il parametro per salvare dati.
+
+Errori statici SQLSTATE 22023: invalid-overlap-candidates per collezione non array o null; invalid-overlap-candidate-id per elemento non stringa/blank; duplicate-overlap-candidate; unknown-overlap-candidate; shift-overlap per un conflitto. Nessun nome, ID o contenuto viene incluso nel messaggio. Gli errori dei blocchi 007–009 rimangono tali. Nessuna nuova soglia su durata, dimensioni, quantità o tolleranze di contatto.
+
+Funzione IMMUTABLE, SECURITY INVOKER, proprietario postgres, search_path vuoto; EXECUTE revocato a PUBLIC, anon, authenticated e service_role e verificato anche per privilegi ereditati. Nessun wrapper public, modifica RLS o cambiamento agli schemi esposti. Nessuna gestione di permessi/revisione/ricevute o attivazione di scritture.
+
+### Test predisposti e limiti
+
+`supabase/tests/010_shift_overlap_validation.sql` copre voci disgiunte e adiacenti, sovrapposizione parziale di un minuto, contenimento, identici intervalli con ID diversi, notti contro giorni precedenti/successivi, confini di mese/anno/bisestile, giornate intere adiacenti e in conflitto, mezzanotte, esclusione di sé, storico estraneo preservato e rilevato passando tutti gli ID. Copre candidati malformati/duplicati/assenti, riferimenti mancanti, intervalli invalidi e ID duplicati tramite 007–009 anche con lista vuota; input, ordine, extra e endDate esplicito/omesso invariati; privilegi effettivi/chiamate negate, rollback del chiamante e assenza di nuove ricevute.
+
+Registrato in `supabase/tests/run.sql`; il runner PGlite scopre automaticamente 010 e consente selezione mirata. Runner Data API e applicazione invariati. Nessun test eseguito dall'assistente; i risultati nuovi sono da confermare dall'utente. Il confronto SQL è su dati sintetici, non dimostra prestazioni o concorrenza di un futuro salvataggio. La verifica può comportare confronto di molte coppie; prima del rilascio andranno misurati costi e limiti dello snapshot già previsti nel piano, senza imporre soglie arbitrarie ora. PGlite non verifica la configurazione reale PostgREST/JWT.
+
+Restano separati confronto dei turni vecchi/nuovi per la selezione affidabile dei candidati, regole delle versioni delle tipologie, mapping completo degli extra e RPC pubblica atomica con autorizzazione/revisione/ricevuta. Non dichiarare pronto il salvataggio cloud sulla sola base di questi helper.
+
+Comandi in `supabase/README.md`, sezione «Sovrapposizioni private». Dry-run atteso: solo 20261222001000_shift_overlap_validation.sql su turni-dev / duksuhxqrdbzqojnbjku, dato l'allineamento 001–009 riferito. Nessuna operazione remota eseguita; fermarsi per la verifica dell'utente.
+
+## 33. Validatori server privati — confronto delle tipologie, verifiche pendenti
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono preservate. Nessuna modifica alle migrazioni applicate 001–010 o alle RPC esistenti. L'utente riferisce **849 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati**, fixture rimosse e 001–010 allineate su turni-dev: il §32 passa da verifica pendente a collaudo positivo riferito dall'utente. Non sono nuove esecuzioni dell'assistente né conferme di prove ulteriori non riportate.
+
+Implementato soltanto il blocco privato di transizione delle tipologie in `20261222001100_type_transition_validation.sql`. Nessuna RPC di salvataggio, confronto dei candidati per le sovrapposizioni, migrazione di dati storici o collegamento all'app. UI, IndexedDB, recupero e cache invariati. Nessun test, build, controllo sintattico o operazione remota eseguito; nessun account/fixture remoto, email, commit o push.
+
+### Regole locali ricostruite e differenze rilevate prima della scelta
+
+Fonti esaminate: `src/components/edit-config.js`, isUsed, resolveEditableType, getUnusedActiveType, archiveType, reactivateType e handler saveType, oltre ai rami di riproposizione degli intenti; `manual.js`, completamento con soli tipi attivi; `type-utils.js`, confronto delle sigle e predicati dei record. Schema confrontato: shift_types, indice shift_types_active_code e FK shifts(calendar_id,type_id) nella migrazione 001.
+
+| Aspetto | Regola locale effettiva | Vincolo SQL già applicato e comportamento del blocco |
+| --- | --- | --- |
+| Uso storico | isUsed cerca typeId nei turni presenti. Non esiste un contatore di uso permanente o un flag ever-used. | Nessun dato di utilizzo permanente nello schema. Il blocco protegge ogni tipologia referenziata nel vecchio snapshot: non può essere riscritta/eliminata nello stesso passaggio, neppure togliendone tutti i turni nella proposta. Non inventa un passato ulteriore non ricostruibile dagli input. |
+| Modifica usata | saveType confronta esattamente code/description/color; se usata archivia l'ID precedente e aggiunge un nuovo ID, senza toccare i riferimenti dei turni salvati. | La FK da sola impedisce DELETE con riferimenti ma non UPDATE dei campi della tipologia. Il blocco aggiunge immutabilità esatta di code/description/color e conservazione dell'ID vecchio referenziato, anche per versioni già archiviate. Nessun trim, folding del colore o normalizzazione della sigla rende lecita una modifica storica. |
+| Modifica inutilizzata | Tipo attivo non usato modificato sullo stesso ID; i valori UI sono preparati dal form. | Consentita se non referenziato nel vecchio snapshot e non archiviato. Se viene usato per la prima volta nel nuovo, la nuova definizione non sovrascrive una relazione storica: è consentita. I riferimenti nuovi devono comunque risolvere sul catalogo nuovo. |
+| Eliminazione | getUnusedActiveType consente solo tipi attivi univoci e senza riferimenti attuali. Le archiviate non hanno azione Elimina. | FK non basta quando si eliminano insieme tutti i turni o si ricollegano a un clone. Il blocco rifiuta rimozione di ogni ID usato nel vecchio e di ogni tipo già archiviato, anche se non più referenziato. Una attiva non usata può sparire solo se nessun riferimento nuovo la richiede, già controllato da 007. |
+| Archiviata | resolveEditableType non permette modifica. Si può riattivare; solo dopo si torna al percorso di modifica o eliminazione. | Il solo archived boolean SQL non protegge i contenuti. Il blocco consente il cambio del flag, non modifica dei campi durante la riattivazione nello stesso passaggio. Per modificare/eliminare un'archiviata inutilizzata occorre prima un salvataggio di riattivazione, poi un nuovo passaggio nel quale risulti attiva. |
+| Riuso sigle | Unicità solo fra attive con trim/toLowerCase. Archiviare libera la sigla; la riattivazione controlla collisioni. | Riutilizzato il blocco 007 con lower/collation già applicati: archiviate possono condividere sigla, nuove attive possono riutilizzarla solo se non collide con un'altra attiva. Non introdotta una riserva perpetua delle sigle. |
+| Riferimenti archiviati | Inserimento usa soli tipi attivi; Modifica consente il tipo archiviato solo se è già quello della voce corrente (isUnchangedArchivedType). | La FK accetta ogni tipo esistente, anche archiviato. Il blocco permette nel nuovo snapshot riferimenti archiviati solo se la stessa coppia esatta ID turno/typeId esisteva nel vecchio; consente cambi di orario mantenendo la relazione. Nuovi turni e riassegnazioni ad archiviate sono rifiutati. Riattivare il tipo lo rende utilizzabile. |
+| Parentela delle versioni | Il controller conosce l'intento version e conserva beforeType in memoria. I record non hanno parent_id/version_of. | Il blocco non può inferire quale nuovo ID sia discendente di quale vecchio. Valida conservazione del vecchio, flag e catalogo/riferimenti nuovi; non associa versioni per somiglianza di sigla/descrizione e non richiede archiviazione per ogni creazione indipendente. |
+
+Le differenze SQL/locale sono documentate prima di cambiare il comportamento server: FK e indice non esprimono le regole del controller. Sono introdotti soltanto controlli privati di transizione, non una riscrittura dello storico, un flag ever-used o un nuovo legame di parentela. La UI e lo schema dei dati restano invariati.
+
+### Contratto implementato
+
+`turni_private.validate_snapshot_type_transition(p_old_types jsonb, p_old_shifts jsonb, p_new_types jsonb, p_new_shifts jsonb) -> void` riceve cataloghi e mappe complete. Il vecchio snapshot dovrà essere quello letto dal server sotto lock e revisione, **mai una dichiarazione non verificata del client**. Questa funzione pura non garantisce da sola provenienza, permessi, revisione o atomicità della futura scrittura.
+
+Riusa validated_snapshot_shift_layout della 009 (e quindi 007) e validate_snapshot_intervals della 008 su entrambi gli snapshot. Input legacy o ambigui vengono rifiutati secondo i contratti cloud già approvati, non riparati. Per ciascun ID vecchio si controllano riferimenti vecchi, presenza nel nuovo catalogo e campi esatti; poi si controllano tutte le relazioni nuove a tipi archiviati. Non si verifica il colore solo visivamente: anche cambiare il case della stringa storica è una modifica, coerentemente con il confronto esatto del controller. Il flag archived può cambiare senza riscrivere il contenuto; omissione e false mantengono il significato attivo della 007, senza aggiungere proprietà al JSON.
+
+Conseguenze esplicite:
+
+- Archiviare una versione usata e aggiungerne una nuova attiva con ID diverso è valido; la vecchia definizione e i riferimenti storici restano. Se la sigla viene riutilizzata mentre la precedente rimane attiva, 007 rifiuta la collisione.
+- Rimuovere i turni vecchi e insieme cancellare o riscrivere la tipologia che usavano è rifiutato. Un ID nuovo sostitutivo e il relink dei turni non mascherano l'eliminazione della versione vecchia.
+- Una tipologia attiva senza riferimenti vecchi può essere modificata sul posto, anche prima della prima assegnazione nel nuovo snapshot. Non si equipara il primo utilizzo a un riferimento storico già esistente. Riferimenti nuovi a tipi eliminati sono sempre rifiutati da 007.
+- Tipo già archiviato: campi protetti anche senza riferimenti. Una riattivazione senza collisioni conserva i campi; se poi risulta attivo e inutilizzato nel successivo snapshot, può essere modificato o eliminato secondo isUsed. Non si presume un utilizzo permanente dopo la scomparsa di ogni riferimento in transazioni precedenti.
+- La relazione storica a un'archiviata è definita da ID turno e typeId, non dalla sola presenza del typeId altrove. Un nuovo ID turno, un nuovo collegamento o una nuova assegnazione mentre il tipo viene archiviato nello stesso passaggio non sono una conservazione della relazione.
+
+Il controllo non ricostruisce l'intera sequenza di comandi UI da uno stato finale: senza un contratto di intenti o parentela non distingue una creazione indipendente da una nuova versione con altro codice. La futura RPC dovrà definire l'eventuale requisito di traccia degli intenti, se necessario, senza inventare correlazioni o modificare dati passati. Le proprietà extra restano intatte; il loro mapping persistente completo rimane una decisione separata già aperta. Nessuna nuova soglia su lunghezze o quantità.
+
+Errori statici SQLSTATE 22023: used-type-removed, used-type-content-changed, archived-type-removed, archived-type-content-changed, archived-type-new-reference. Errori strutturali, duplicati e riferimenti rimangono i codici dei blocchi 007–009. Nessun contenuto dello snapshot è incluso nei messaggi. Non viene invocato 010 con tutti gli ID: ciò imporrebbe una pulizia delle sovrapposizioni storiche estranea all'incarico; il futuro salvataggio dovrà comporre anche il controllo dei candidati pertinente.
+
+Funzione IMMUTABLE, SECURITY INVOKER, proprietario postgres, search_path vuoto; EXECUTE revocato a PUBLIC, anon, authenticated e service_role e verificato anche per privilegi ereditati. Nessun wrapper public, modifica RLS, tabella o schema esposto aggiunto. Nessuna lettura/scrittura delle tabelle applicative, ricevuta o migrazione dei dati.
+
+### Test predisposti e limiti
+
+`supabase/tests/011_type_transition_validation.sql` copre invarianti delle versioni usate, modifiche esatte di sigla/descrizione/colore, ID sostitutivo e relink rifiutati, archiviazione più nuova versione, riuso sigla, inutilizzata modificata/eliminata/primo utilizzo, riferimenti vecchi e nuovi, archiviata utilizzata e inutilizzata, riattivazione lecita e collisioni, stesso riferimento archiviato con orari modificati, nuove assegnazioni ad archiviate rifiutate, cataloghi ambigui/null, input invariato, privilegi effettivi/chiamate negate e rollback del chiamante con nessuna nuova ricevuta.
+
+Registrato in `supabase/tests/run.sql`; il runner PGlite scopre automaticamente 011 e ne consente l'esecuzione mirata, applicando le migrazioni in memoria. Runner Data API e app invariati. Nessun test eseguito dall'assistente: nuovi conteggi e compatibilità da confermare dall'utente. Non sono provati JWT/PostgREST, concorrenza, provenienza del vecchio snapshot sotto lock o persistenza di versioni tramite una RPC che ancora non esiste.
+
+Restano separati derivazione affidabile dei candidati per le sovrapposizioni, mapping completo degli snapshot/extra, eventuale contratto di intenti, RPC atomica con autorizzazione/revisione/ricevuta e adattatore. Non dichiarare abilitate o complete le scritture cloud sulla sola base degli helper.
+
+Comandi in `supabase/README.md`, sezione «Transizioni delle tipologie private». Dry-run atteso: solo 20261222001100_type_transition_validation.sql su turni-dev / duksuhxqrdbzqojnbjku, dato l'allineamento 001–010 riferito. Nessuna operazione remota eseguita; fermarsi per la verifica dell'utente.
+
+## 34. Validatori server privati — confronto dei turni e candidati derivati, verifiche pendenti
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono preservate. Nessuna modifica alle migrazioni precedenti o alle RPC esistenti. L'utente riferisce 011 applicata su turni-dev, **1074 test applicativi, 905 controlli SQL locali e 358 controlli Data API superati**, fixture remote rimosse: il §33 passa da verifica pendente a collaudo positivo riferito dall'utente. Non sono nuove esecuzioni dell'assistente o prove ulteriori non riportate.
+
+Implementato soltanto il blocco privato di transizione dei turni in `20261222001200_shift_transition_validation.sql`. Non esistono ancora RPC pubblica di salvataggio, lettura dello stato sotto lock, scritture cloud o collegamenti applicativi. UI, IndexedDB, recupero e cache invariati. Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito. Nessun account/fixture remoto, email, commit o push.
+
+### Regole locali esaminate e decisioni sui candidati
+
+Fonti: `src/components/manual.js`, completeManual (ID nuovi della bozza, controllo di ciascuna voce nella mappa combinata e append); `src/components/edit-config.js`, applicazione del candidato (stesso ID, typeId proposto, orari/endDate derivati e chiamata a findShiftConflicts con excludeId); `src/services/shift-utils.js`, intervalli semiaperti e confronto del candidato con tutte le altre voci. I blocchi privati 007–011 sono riutilizzati, non modificati.
+
+| Differenza fra vecchio e nuovo | Candidato alla 010 | Motivazione e comportamento |
+| --- | --- | --- |
+| Nuovo ID | Sì | Inserimento è una nuova voce contro tutto lo snapshot proposto, incluse altre aggiunte. Un ID sostitutivo non può ereditare l'esenzione di uno storico invariato. |
+| ID eliminato | No | Non esiste più un intervallo da controllare. La rimozione può risolvere un conflitto, non deve crearne uno per le voci rimaste invariate. Restano i vincoli di conservazione delle tipologie della 011. |
+| Stesso ID, data diversa | Sì | Associazione alla giornata cambiata, non dedotta dalla stringa ID. Le date sono già canoniche e valide secondo 008/009. |
+| Stesso ID, typeId diverso | Sì | Il controller Modifica chiama findShiftConflicts anche per una riassegnazione della tipologia: il turno diventa rilevante anche se orari identici. |
+| Stesso ID, kind o intervallo diverso | Sì | Cambiamento temporale: il candidato deve essere disgiunto da ogni altra voce proposta. Modalità esplicitamente confrontata oltre al range [). |
+| Stesso ID, sola posizione diversa | No, ma differenza rilevata | Position esprime ordine di presentazione, non intervallo. Inserimenti/rimozioni possono spostare gli indici senza modificare i turni. Promuoverli automaticamente a candidati farebbe fallire rimozioni/aggiunte lecite per conflitti storici non coinvolti. Anche un riordino puro non cambia il predicato temporale. |
+| EndDate omesso/esplicito con identico range | No | La 008 produce lo stesso intervallo. Non si introduce un conflitto soltanto per una differenza rappresentativa dello snapshot letto/costruito; il JSON originale resta invariato. |
+| Solo metadati extra o stato delle tipologie | No | Nessun cambiamento dell'identità, della relazione typeId o del tempo del turno. I tipi sono comunque verificati dalla 011; gli extra non vengono riscritti o scartati da questo helper. Il mapping persistente resta separato. |
+| Tutti i campi significativi invariati | No | La coppia storica in conflitto non è candidata solo perché il calendario viene salvato per altri motivi. |
+
+Il controllo della posizione confronta l'indice dell'array solo per ID rimasti nello stesso giorno; registra ogni cambiamento, compresa la compattazione. Non tenta di indovinare se un utente abbia riordinato manualmente o se l'indice sia cambiato per rimozione. Un movimento di data è già una modifica candidata, indipendentemente dal nuovo indice.
+
+Differenza di osservabilità dal controller: il click su Salva in Modifica può chiamare findShiftConflicts anche riproponendo gli stessi valori. Due snapshot identici non contengono l'intento del click; questo blocco definisce un **confronto semantico dello stato**, non ricostruisce comandi UI invisibili negli input. Non inventa un candidato o un intento in quel caso e non modifica il comportamento locale. Un eventuale requisito futuro di convalida per un comando senza differenze richiederebbe un contratto di operazione esplicito, non una lista di omissioni scelta dal client.
+
+### Contratto implementato
+
+`turni_private.validate_snapshot_shift_transition(p_old_types jsonb, p_old_shifts jsonb, p_new_types jsonb, p_new_shifts jsonb) -> jsonb` non ha alcun parametro candidateIds. La futura RPC dovrà leggere il vecchio snapshot dal database sotto lock/revisione, non accettarlo come verità dal client. Solo allora la derivazione sarà affidabile nel percorso di scrittura: questa funzione privata pura non verifica provenienza, accesso o revisione da sola.
+
+1. Invoca validate_snapshot_type_transition della 011, che valida entrambi gli snapshot tramite 009/007 e 008 e protegge le definizioni storiche, gli archiviati e i riferimenti. Nessuna normalizzazione o riparazione di dati vecchi/nuovi.
+2. Costruisce rappresentazioni temporanee in CTE materializzate con ID esatto, chiave giorno, indice dell'array, typeId, kind e range civile prodotto dalla 008. Niente cache persistente, ordinamento automatico delle voci o conversioni di fuso.
+3. Confronta per ID con full join esatto C: aggiunti, rimossi, modificati semanticamente e indici cambiati vengono distinti. Un ID nuovo è aggiunta, non sinonimo di un ID rimosso; niente correlazioni euristiche per orario o tipo.
+4. Deriva candidateIds come unione di aggiunti e modificati semanticamente, senza duplicati, nell'ordine giorno/array del nuovo snapshot. Rimossi sono ordinati secondo lo stato vecchio. OrderChangedIds è distinto dai candidati e segue lo stato nuovo.
+5. Chiama la 010 sul catalogo/mappa nuovi con la sola lista derivata. La 010 confronta i candidati con tutte le altre voci nuove, incluse quelle invariate; non considera una vecchia voce rimossa come conflitto e non esegue una pulizia globale dello storico estraneo.
+
+Risultato interno esatto: `{candidateIds:[], addedIds:[], modifiedIds:[], removedIds:[], orderChangedIds:[]}` con gli ID pertinenti. modifiedIds riguarda i soli ID presenti in entrambi con data/typeId/kind/range diversi; non comprende ordine puro o extra. Gli array vuoti sono espliciti. La funzione restituisce il risultato solo dopo i controlli riusciti; un errore 007–011 o shift-overlap impedisce il ritorno di un esito accettato. Non aggiunge codici d'errore nuovi.
+
+Questo delta è una struttura **privata di lavoro**, non il contratto di una ricevuta pubblica né un catalogo da esporre dopo la revoca. Non deve essere copiato automaticamente nel futuro risultato minimo/operation_receipts. Nessun dato viene scritto, nessuna revisione incrementata e nessun snapshot modificato.
+
+Esempi di storico: due voci a=08:00–14:00 e b=12:00–16:00 rimangono ammesse se invariate; aggiungere una voce 17:00–18:00 disgiunta non le rende candidate. Cambiare il typeId di a o ridurne la fine a 13:00 la rende candidata e la 010 rifiuta il conflitto con b. Portare la fine di a a 12:00 è ammesso perché gli estremi si toccano. Rimuovere una voce estranea che precedeva a/b nell'array cambia solo le loro posizioni, non il loro stato temporale. Rinominare l'ID di a viene trattato come rimozione più aggiunta e non maschera il conflitto.
+
+Funzione IMMUTABLE, SECURITY INVOKER, proprietario postgres, search_path vuoto; EXECUTE revocato a PUBLIC, anon, authenticated e service_role e verificato anche per privilegi ereditati. Nessun wrapper public, modifica RLS, tabella o schema esposto aggiunto. Migrazioni 001–011 invariate.
+
+### Test predisposti e limiti
+
+`supabase/tests/012_shift_transition_validation.sql`: snapshot vuoti, storico invariato, aggiunte disgiunte/adiacenti/in conflitto, due aggiunte in conflitto, notti fra anni, equivalenza endDate implicito/esplicito, rimozioni anche totali, compattazione degli indici, riordino, spostamento di data, riassegnazione di tipo, modifica intervallo/modalità, cambio ID come aggiunta/rimozione e tentativo di mascherare lo storico. Verifica risultato del delta, metadata-only delle tipologie, extra, riuso effettivo delle validazioni 007–011, input invariato, privilegi effettivi/chiamate negate e rollback del chiamante senza nuove ricevute.
+
+Registrato in `supabase/tests/run.sql`; il runner PGlite scopre automaticamente 012 e ne consente l'esecuzione mirata, applicando le migrazioni in memoria. Runner Data API e app invariati. Nessun test eseguito dall'assistente; nuovi risultati da confermare dall'utente. Non sono provati JWT/PostgREST, concorrenza, costi su grandi snapshot o acquisizione effettiva del vecchio stato sotto lock da parte di una RPC non ancora esistente.
+
+Restano separati RPC atomica con autorizzazione/revisione/ricevuta, mapping completo dei campi/extra, limiti misurati prima del rilascio, eventuali intenti non ricostruibili dagli snapshot e adattatore di scrittura. Non dichiarare abilitate scritture cloud sulla sola base del blocco privato.
+
+Comandi locali in `supabase/README.md`, sezione «Confronto privato dei turni». Come richiesto, prima verifiche locali dell'utente e poi valutazione del dry-run remoto. Quando autorizzato, attesi solo 20261222001200_shift_transition_validation.sql e target turni-dev / duksuhxqrdbzqojnbjku, dato lo stato della 011 riferito. Nessuna operazione remota eseguita; fermarsi per la verifica dell'utente.
+
+## 35. Preparazione privata del tentativo di salvataggio — verifiche pendenti
+
+### Stato, letture preliminari e confine del microintervento
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali preesistenti sono preservate. Prima delle modifiche riesaminati AGENTS.md, piano cloud, README e migrazioni 006–012, con riferimento al protocollo del §6, alla rinomina 006 e ai blocchi privati 007–012. La 012 è riferita applicata/allineata su turni-dev: **1074 test applicativi, 944 controlli SQL locali e 357 controlli Data API superati**, cleanupComplete:true. Il §34 passa da verifica pendente a collaudo positivo riferito dall'utente; nessuna nuova esecuzione dell'assistente o conferma di prove ulteriori non riportate.
+
+La sola nuova migrazione 20261222001300_snapshot_save_attempt.sql prepara l'involucro privato di revisione/idempotenza del futuro salvataggio e il formato minimo delle sue ricevute. Non implementa la scrittura dello snapshot, aggiornamento revisione, INSERT di una ricevuta o RPC pubblica. Il passo successivo dovrà implementare mapping/scrittura e registrazione atomica della ricevuta nello stesso contesto transazionale, su incarico distinto. App e adattatore cloud rimangono in sola lettura; IndexedDB, recupero, cache e migrazioni applicate invariati.
+
+### Contratto scelto
+
+`turni_private.prepare_calendar_snapshot_save(p_operation_id uuid, p_calendar_id uuid, p_expected_revision bigint, p_shift_types jsonb, p_shifts jsonb) -> jsonb`, VOLATILE e SECURITY INVOKER, proprietario postgres, search_path vuoto e DateStyle ISO/MDY locale alla funzione. EXECUTE negato a PUBLIC, anon, authenticated e service_role e verificato anche per privilegi ereditati. Nessun wrapper public. La configurazione DateStyle non è globale: rende canoniche le chiavi data lette dalla funzione SQL dello snapshot prima di invocare i validatori, poi viene ripristinata dal motore.
+
+La futura RPC privilegiata dovrà invocare questo helper come postgres con claim Auth ordinarie intatte. L'autore deriva da auth.uid() e dalla claim role authenticated, non da parametri client. Per un tentativo nuovo serve essere proprietario o editor attuale di un calendario attivo; viewer, estraneo, anonimo e calendario assente/tombstone ricevono diniego. Il ruolo admin non costituisce una prova di autorizzazione dell'utente: i test locali di queste regole usano claim controllate nel motore scratch, mentre quelli Data API controllano con JWT reali soltanto i percorsi effettivamente esposti oggi.
+
+Sequenza del tentativo:
+
+1. Validazione parametri essenziali, revisione 0..9007199254740991, JSON non SQL NULL; nessuna normalizzazione. Il payload dettagliato viene validato dai blocchi dopo il lock per un tentativo nuovo.
+2. SHA-256 calcolato sul server dal JSONB con versione contratto 1, kind save-calendar, calendario, revisione attesa, array shiftTypes e mappa shifts. Chiave primaria della ricevuta autore/operation_id. Nessuna impronta fornita dal client.
+3. Advisory lock transazionale sul medesimo namespace `turni.operation:autore:ID` già usato dalla 006, per serializzare anche il riuso dell'ID fra tipi diversi. Le collisioni dell'hash del lock aggiungono soltanto attesa; il confronto della ricevuta resta esatto.
+4. Ricerca della ricevuta dello stesso autore/ID prima delle verifiche sullo stato corrente. Tipo, calendario e impronta devono coincidere; altrimenti PT409 / operation-id-reused. Una ricevuta valida produce soltanto `{status:"replayed", result:{ok:true,revision}}`, senza snapshot, delta, hash o informazioni correnti, anche dopo revoca o eliminazione logica.
+5. In assenza di ricevuta: lock FOR UPDATE sulla riga calendario, controllo esistenza/tombstone, ruolo owner/editor attuale e revisione attesa. Revisione obsoleta produce PT409 / calendar-revision-conflict. Mancanza di accesso non espone quale condizione sia fallita: 42501 / calendar-unavailable.
+6. Verifica del tetto revisione, lettura dello snapshot corrente tramite read_calendar_snapshot **sul server dopo il lock**, controllo coerenza della revisione e invocazione della 012 col vecchio contenuto letto, mai passato dal client. La 012 compone 011, 010 e 007–009, incluse protezioni delle versioni e candidati derivati. Una incoerenza inattesa dello snapshot produce 40001 / calendar-snapshot-inconsistent, senza ritentativo interno.
+7. Restituzione del solo contesto privato prepared: operationId, calendarId, baseRevision, nextRevision, payloadHash esadecimale e delta della 012. È materiale interno per il futuro writer, non una ricevuta pubblica o un commit. Non deve essere trasmesso come esito di successo o persistito automaticamente in operation_receipts.
+
+Il lock dell'operazione precede il lock calendario. Non viene preso il lock catalogo del proprietario: il salvataggio non cambia nome/origine/catalogo; la 006 lo prende perché rinomina. Tutti i futuri writer di dati/membri/tombstone dovranno rispettare lo stesso lock calendario, così revoca e salvataggio sono ordinati. L'helper non garantisce coerenza contro manutenzione amministrativa fuori da quel protocollo.
+
+### Revisione, retry e ricevute
+
+Il salvataggio futuro avrà revisione attesa obbligatoria e incremento singolo anche se il contenuto è identico: è il comportamento di `storage.js/saveCalendarState`, distinto dal no-op della rinomina 006. Un retry già registrato non è un nuovo salvataggio e non incrementa. Al limite massimo, preparare un tentativo nuovo fallisce con 22003 / calendar-revision-exhausted anche a dati identici. Nessun incremento viene materialmente eseguito dalla 013.
+
+Il nuovo CHECK save_receipt_minimal richiede per save-calendar calendario non nullo e risultato con esattamente `{ok:true,revision}`; revisione numerica intera 1..9007199254740991. Nessun nome, snapshot, delta o hash nel risultato. Le altre operazioni non cambiano. Le ricevute save-calendar preesistenti incompatibili fanno fallire la migrazione, senza riscrittura o pulizia automatica. La fixture del vecchio test 002_constraints è aggiornata con revision:1, conservando il medesimo test del vincolo che impedisce la pulizia fisica del calendario.
+
+- Stesso autore/ID/payload dopo ricevuta: esito storico prima del controllo revisione/ACL corrente. Non riesegue validator o mutazione sui dati attuali e non espone lo stato corrente.
+- Stesso ID con tipo, calendario, revisione o JSON diversi dopo ricevuta: rifiuto. Array order e valori JSON esatti fanno parte dell'impronta; l'ordine delle chiavi oggetto è quello canonico JSONB. EndDate omesso/esplicito può essere semanticamente equivalente per la 012, ma resta un payload diverso per il retry: ritentare il payload originario, non rigenerarlo diversamente. Nessun trim, eliminazione extra o aggiunta di default.
+- Risposta persa dopo un futuro commit: riutilizzare ID e payload originari. La ricevuta autorizza solo l'esito storico, anche se la revisione è avanzata o il ruolo è stato revocato. L'attuale tabella consente SELECT delle proprie colonne minime via RLS; la RPC read_calendar_operation_receipt della 006 rimane limitata alla rinomina e non è stata estesa implicitamente.
+- Nessuna ricevuta: può significare assenza di commit, richiesta ancora pendente o rollback, non prova da sola fallimento. Prepared non è una prenotazione durevole dell'ID. Due chiamate di sola preparazione senza ricevuta non dimostrano un successo e possono entrambe prepararsi, in sequenza.
+- Retry dopo revisione obsoleta: conservare la bozza, rileggere/revisionare esplicitamente e creare un nuovo tentativo per un payload/base diversi; non trasformare un conflitto in retry automatico con dati modificati.
+
+La futura RPC deve eseguire preparazione, tutte le scritture, incremento della revisione e INSERT della ricevuta **nella stessa transazione**. Non può chiamare preparazione in una richiesta e scrittura in una seconda: i lock durano fino alla fine della transazione chiamante e poi si rilasciano. Non deve creare una ricevuta prima di aver completato le scritture, né trattare prepared come risultato confermato. Nessuna pulizia fisica, TTL o politica di scadenza introdotta per ricevute/tombstone.
+
+### Test predisposti e limiti dichiarati
+
+`supabase/tests/013_snapshot_save_attempt.sql`: proprietario/editor e dinieghi di ruoli, revisione corrente/obsoleta/esaurita, calendario assente/tombstone, DateStyle, lettura dello stato vecchio dal server attraverso il controllo delle versioni, lock mantenuti nella transazione, preparazione senza mutazione/ricevuta, namespace fra autori/tipi, impronta di payload/target/revisione, replay dopo perdita simulata della risposta e revoca, minimizzazione della ricevuta e rollback congiunto. Un helper pg_temp **simula** un commit a contenuto invariato aggiornando revisione e ricevuta: non è un writer dello snapshot aggiunto all'app o al database permanente. La perdita della risposta è modellata ignorando il risultato, non interrompendo realmente HTTP; il commit logico è interno al test, le fixture esterne sono poi rollbackate dal runner.
+
+I test SQL con claim impostate non verificano Auth/JWT reale. La verifica in pg_locks mostra lock presenti dopo il ritorno, non dimostra contesa simultanea, attesa di un secondo writer, deadlock o revoca concorrente. Per la futura RPC serviranno test con connessioni indipendenti/barriere e JWT ordinari che esercitino un salvataggio realmente esposto, oltre alla transazione completa e ai guasti di rete.
+
+`supabase/tests/support/save-attempt-api-cases.mjs` aggiunge invece casi **reali Data API da eseguire in seguito** con i JWT ordinari già ottenuti dal runner: wrapper pubblico assente, schema privato escluso, PATCH diretti negati, ricevuta sintetica minima leggibile al solo autore su calendario tombstone, hash non selezionabile e rimozione verificata della fixture. La ricevuta viene inserita via SQL amministrativo solo come fixture e non è presentata come prova di commit. Non si apre un wrapper di test, non si usano privilegi amministrativi per dichiarare riuscite scritture utente.
+
+Runner run-api aggiornato con --save-attempt-only e preflight di 001–013/privilegi effettivi prima di account o fixture. Senza selettore comprende nuovo blocco, rinomina e regressioni esistenti; --rename-only resta selezione della rinomina. La fixture nuova viene rimossa prima dei vecchi test, preservando i loro conteggi attesi; la pulizia generale conserva il controllo dei residui e degli account sintetici. Nessuna chiave/password/JWT in file o output condiviso: credenziali in memoria, errori sanitizzati. Con la sola 012 applicata il runner si fermerà nel preflight, senza creare account.
+
+Nuovo SQL registrato in run.sql e scoperto automaticamente da run-local.mjs. Nessun test eseguito dall'assistente. App/adattatore readonly, recupero, IndexedDB e cache invariati. Nuovi esiti, tempi e compatibilità da confermare dall'utente.
+
+### Ordine delle verifiche e prossimo confine
+
+Comandi locali e quelli Data API differiti in `supabase/README.md`, sezione «Preparazione privata del salvataggio». Prima i risultati locali; solo dopo valutazione del dry-run remoto. Quando autorizzato, attesi solo 20261222001300_snapshot_save_attempt.sql e target turni-dev / duksuhxqrdbzqojnbjku. Non è stato eseguito nessun comando remoto e non si autorizza un push automatico.
+
+Il prossimo blocco resta la scrittura/mappatura atomica dello snapshot e della ricevuta nello stesso contesto, comprese decisioni aperte su extra e limiti misurati; successivamente eventuale RPC pubblica e collaudo JWT di successo/conflitto/retry. Non dichiarare pronto o attivo il salvataggio cloud con questa sola preparazione privata.
+
+## 36. RPC atomica dello snapshot isolata dall'app — verifiche pendenti
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono preservate; nessuna modifica alle migrazioni applicate 001–013. Prima di intervenire riesaminati AGENTS.md, piano cloud, README Supabase, schema e migrazioni 006–013. La 013 è riferita applicata/allineata su turni-dev: **1074 test applicativi, 1011 controlli SQL locali e 381 controlli Data API superati**, cleanupComplete:true. Il §35 passa da verifica pendente a collaudo positivo riferito dall'utente, non una nuova esecuzione dell'assistente.
+
+La sola nuova migrazione 20261222001400_calendar_snapshot_save.sql introduce la RPC backend atomica. Non viene collegata al router, all'adattatore cloud o alla UI: l'applicazione resta in sola lettura per il cloud. IndexedDB, recupero e cache invariati. Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito. Nessun account/fixture remoto creato, commit o push.
+
+### Contratto effettivo
+
+`public.save_calendar_snapshot(p_operation_id uuid, p_calendar_id uuid, p_expected_revision bigint, p_shift_types jsonb, p_shifts jsonb) -> jsonb`, risultato esatto `{ok:true, revision}`. SECURITY DEFINER, proprietario postgres, VOLATILE, search_path vuoto e DateStyle ISO/MDY locale alla funzione. EXECUTE concesso soltanto ad authenticated; la 013 verifica l'identità delle claim e il ruolo owner/editor del calendario attivo. Viewer/estraneo/anonimo/service_role non ricevono un percorso di scrittura. Non vengono concessi privilegi diretti su tabelle o colonne: la migrazione verifica anche PUBLIC e privilegi effettivi ereditati, fallendo in caso di anomalie.
+
+1. Invoca prepare_calendar_snapshot_save della 013: advisory lock autore/ID, confronto ricevuta/impronta, lock calendario, autorizzazione, revisione, lettura dello snapshot precedente sul server e validatori 007–012. Il chiamante non può fornire il vecchio stato né candidati da omettere.
+2. Se la 013 riconosce un replay, ritorna immediatamente il solo risultato storico. Nessuna scrittura, rilettura corrente o nuova restrizione di mapping del tentativo fresco: replay identico rimane storico anche dopo revoca e successive revisioni.
+3. Per un contesto prepared controlla che tutti i campi del payload siano mappabili. Poi applica rimozioni, tipi, turni, revisione/timestamp e ricevuta nella stessa transazione. Nessuna attesa o callback client fra preparazione e commit.
+4. Restituisce la ricevuta minima soltanto dopo tutte le scritture. Ogni errore impedisce il successo e annulla anche le scritture precedenti nella chiamata, inclusi flag temporanei, revisione e timestamp.
+
+Hash/retry restano quelli della 013: versione 1, kind save-calendar, calendario, revisione attesa e JSONB esatto di catalogo/mappa. Stesso autore/ID con payload identico ritorna la revisione storica; tipo/calendario/revisione/payload diversi dopo commit producono PT409 / operation-id-reused. Una nuova operazione con revisione obsoleta produce PT409 / calendar-revision-conflict. Mancanza di accesso o calendario assente/tombstone produce 42501 / calendar-unavailable; anonimo non ha EXECUTE. Tetto revisione invariato e nessun retry automatico con payload diverso.
+
+### Mapping esplicito, ordine e prevenzione della perdita di dati
+
+I validatori privati 007–012 ammettono proprietà extra perché non scrivono. Il writer invece non può conservarle nelle tabelle esistenti: per un tentativo nuovo rifiuta proprietà fuori da id/code/description/color/archived per i tipi e id/typeId/kind/startTime/endTime/endDate per le voci. Codici 22023 / unmapped-type-field e unmapped-shift-field, senza riportare contenuti. Non si aggiungono colonne, non si eliminano proprietà silenziosamente e non si cambia la validazione privata già applicata. Il mapping completo degli extra resta un eventuale intervento di prodotto distinto, non viene finto tramite perdita di campi.
+
+Rappresentazioni già definite dallo schema: archived assente è memorizzato false; timed usa start/end/end_day dell'intervallo validato dalla 008, compreso rollover implicito; all-day ha tutte le colonne temporali NULL, anche se il JSON forniva null espliciti. La lettura SQL esistente omette endDate uguale al giorno e attributi null e rende archived booleano esplicito. Giornate con array vuoto non hanno righe da memorizzare e quindi non compaiono nella mappa letta. Queste equivalenze rappresentative sono documentate, non una riscrittura dell'argomento JSON: il retry deve conservare il payload originario esatto come stabilito dalla 013. Non si effettua normalizzazione legacy o trim dei testi.
+
+Gli ID testo rimangono esatti; calendar_id proviene dal parametro autorizzato, day dalla chiave canonica della mappa, position dall'indice zero-based degli array. L'ordine delle voci non viene ricavato da ora o ID. Gli indici fisici sparsi eventualmente preesistenti diventano le posizioni degli array letti, conservando lo stesso ordine visibile. Nessuna modifica a nome, proprietario, origin_id, created_at o access_revision: solo revision e updated_at del calendario vengono aggiornati. updated_at usa il massimo fra clock server e timestamp già presenti, senza andare indietro.
+
+### Applicazione delle differenze e sigle attive
+
+- Elimina solo i turni rimossi individuati dalla 012; non cancella/ripristina indiscriminatamente lo storico.
+- Elimina tipi assenti dal catalogo proposto solo dopo la validazione 011, che permette la rimozione esclusivamente per attivi inutilizzati nello stato vecchio e senza riferimenti nuovi. Le FK rimangono attive.
+- Prima degli upsert libera le sole sigle attive che cambiano chiave normalizzata o diventano archiviate. Il flag archived viene temporaneamente impostato true per quei record dentro la transazione, senza modificare i campi storici. Questo permette scambi di sigle fra inutilizzate e nuova versione con riuso sigla sotto l'indice unico immediato. Non è uno stato visibile a commit né un allentamento dei vincoli.
+- Upsert dei tipi per ID con flag finali e ordine del catalogo; upsert dei turni per ID con campi/posizione validati. Una riga identica non viene aggiornata inutilmente, salvo gli eventuali passaggi necessari a liberare la sigla. I record storici invariati mantengono identità, relazione e dati.
+- Incrementa una sola volta revision dalla base autorizzata e aggiorna updated_at; una guardia verifica che il contesto non sia mutato inaspettatamente. Inserisce operation_receipts con attore Auth, ID, tipo, calendario, hash interno e risultato minimo. Il CHECK della 013 resta l'unico formato della ricevuta save-calendar.
+
+Un salvataggio nuovo a contenuto identico incrementa comunque una volta, come deciso nella 013; il replay della stessa operazione non incrementa o riscrive. Gli errori dei vincoli durante il mapping vengono convertiti in 22023 / snapshot-write-failed senza dettagli dei dati; gli errori di validazione/conflitto dei blocchi privati rimangono tali. Un mutamento inaspettato del contesto prima dell'UPDATE finale produce 40001 / save-context-changed e rollback. Non sono introdotti soglie o limiti arbitrari sul payload; misure operative rimangono necessarie prima dell'integrazione/rilascio.
+
+### Storico, archiviati, risposta persa e concorrenza
+
+Valgono esattamente i blocchi 011/012: definizioni usate nel vecchio stato immutabili, archiviazione con nuova versione/ID distinto, nessun nuovo collegamento ad archiviate, riattivazione con sigla libera. Le relazioni storiche ad archiviate possono restare e il confronto non promuove automaticamente gli invariati a candidati. Una coppia storica in sovrapposizione resta ammessa se non coinvolta da aggiunte/modifiche semanticamente rilevanti; non si impone una bonifica globale dello storico per un semplice salvataggio. Le modifiche rilevanti vengono controllate tramite la 010 su tutti gli altri turni proposti.
+
+Il server mantiene operazione/calendario bloccati fino alla fine della stessa transazione. Due tentativi nuovi dalla stessa revisione devono dare un commit e un conflitto, anche a contenuti identici; duplicati con stesso autore/ID/payload devono produrre una sola revisione e ricevuta. Revoche future devono rispettare lo stesso lock calendario, come definito nella 013. Interventi amministrativi fuori protocollo non sono coperti da tale garanzia.
+
+Se la risposta è persa dopo il commit, il client deve ritentare stesso ID e payload: la RPC ritorna il risultato storico prima di controllare l'accesso corrente. Anche un editor revocato può ottenere soltanto `{ok:true,revision}` del proprio commit precedente; non dati correnti o contesto privato. Una ricevuta assente dopo errore/timeout non prova immediatamente un rollback: nessuna rigenerazione automatica di ID o payload. La tabella permette lettura delle proprie colonne minime via RLS; la RPC read_calendar_operation_receipt della 006 resta limitata alla rinomina e non è stata modificata. Il nuovo writer non restituisce delta o hash.
+
+### Test predisposti e limiti
+
+`supabase/tests/014_calendar_snapshot_save.sql` esercita la RPC effettiva con ruolo authenticated e claim ordinarie nel motore scratch: owner/editor, dinieghi, medesimo contenuto e storico in sovrapposizione, replay, revisione obsoleta, payload diverso, scambio di sigle, versione archiviata e notte, eliminazioni lecite, dati del calendario invariati. Un trigger locale sulla sola ricevuta della prova solleva errore dopo i cambiamenti di tipi/turni/revisione; verifica snapshot/metadata invariati, ricevuta assente e successo dello stesso tentativo dopo rimozione del trigger. Copre campi extra rifiutati, riferimenti archiviati/storia protetti e scritture dirette negate.
+
+`supabase/tests/support/snapshot-save-api-cases.mjs` prepara un calendario sintetico separato e usa esclusivamente JWT ordinari per provare autorizzazioni e salvataggi reali via Data API. SQL amministrativo serve solo alla fixture, al trigger di fallimento vincolato a calendario/operation_id e alla revoca/pulizia. Verifica proprietario/editor, viewer/estraneo/anonimo esclusi, storico/ordine/notti, versioni, esito/replay corrente e storico, payload/revisione in conflitto, proprietà extra, rollback reale della RPC e retry dopo rollback e revoca. Richieste parallele per revisione condivisa/duplicati attendono tutti gli esiti prima della pulizia. Un risultato HTTP viene deliberatamente ignorato, poi il commit osservato separatamente e il medesimo tentativo ritentato: è un modello di risposta persa, **non un guasto di rete reale**.
+
+Il trigger/funzione di errore remoto ha nome univoco ed EXECUTE revocato ai ruoli API; viene sempre rimosso nel finally insieme alle righe dedicate. Pulizia acquisisce il lock calendario prima di cancellare i dati, poi verifica assenza di calendario, tipi, turni, membri, ricevute, trigger e funzione. Il runner generale mantiene inoltre la pulizia degli account sintetici e controllo dei residui. Se il collegamento o la pulizia falliscono, non si deve dichiarare cleanupComplete:true o ritentare operazioni indiscriminate: usare l'identificativo sintetico del run per esaminare i soli residui di prova.
+
+SQL 014 registrato in run.sql, scoperto automaticamente da run-local.mjs. Run-api richiede ora 001–014 e grant attesi prima di creare account o fixture; nuova selezione --snapshot-save-only. Senza selettore esegue nuovo blocco, preparazione privata, rinomina e regressioni esistenti, con fixture dedicate rimosse prima dei vecchi test. Selezioni precedenti conservate. Nessun account, password, chiave o JWT in file tracciati/output condiviso; credenziali generate e mantenute in memoria dal runner esistente, nessuna email inviata.
+
+Nessun test eseguito dall'assistente. PGlite non verifica Auth reale o PostgREST; i test JWT nuovi sono da eseguire dopo futura applicazione autorizzata e aggiornamento della cache schema PostgREST. HTTP parallelo non dimostra contesa deterministica sui lock. Restano aperti barriera a due connessioni, revoca concorrente durante attesa, guasti/timeout reali e prestazioni su grandi snapshot. Non dichiarare verificati questi casi dai soli test predisposti.
+
+### Ordine delle verifiche e limite applicativo
+
+Comandi locali in `supabase/README.md`, sezione «RPC atomica dello snapshot». Prima i risultati locali; solo dopo valutazione del dry-run remoto. Quando autorizzato, attesi solo 20261222001400_calendar_snapshot_save.sql e target turni-dev / duksuhxqrdbzqojnbjku. Nessun comando remoto o push della migrazione eseguito. I comandi Data API sono documentati per una fase successiva e non sono stati avviati.
+
+La RPC backend sarà disponibile soltanto dopo applicazione autorizzata, ma l'app non la chiama: nessun comando cloud UI, adattatore di scrittura, modifica delle bozze o comportamento PWA introdotto. L'integrazione applicativa richiede un altro incarico e le verifiche di questo blocco.
+
+## 37. Estensione isolata dell'adattatore — tentativi e replay, verifiche pendenti
+
+### Stato e confine applicativo
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono preservate. Riesaminati AGENTS.md, piano, contratto persistence.js, cloud-read-adapter.js, cloud-persistence.js, persistence-router.js e contratto delle migrazioni 013–014. L'utente riferisce 014 applicata/allineata su turni-dev, **1074 test applicativi, 1067 controlli SQL locali e 418 controlli Data API superati**, fixture rimosse. Il §36 passa da verifica pendente a collaudo positivo riferito dall'utente, non una nuova esecuzione dell'assistente.
+
+Un solo nuovo modulo runtime `src/services/cloud-save-adapter.js`, che compone createCloudReadAdapter senza modificarlo. La fabbrica createCloudSaveAdapter espone lifecycle/letture e un salvataggio esplicito isolato. Non è importato da cloud-session-provider/application-cloud o persistence; cloud-persistence.saveCalendarState resta denied/read-only e il router conserva il proprio blocco delle mutazioni. Non basta quindi introdurre il metodo per abilitare scritture nell'app. Nessuna modifica a SQL, IndexedDB, recupero o cache. Modulo fuori dal precache e non caricato dall'app: distribuzione/collegamento nel percorso applicativo richiederanno un nuovo incarico e l'eventuale aggiornamento cache pertinente.
+
+### Tentativo esplicito e payload canonico
+
+L'interfaccia nuova è deliberatamente distinta dalla chiamata automatica del confine di persistenza, che resta invariato:
+
+1. setSession verifica accessToken e identità tramite il lettore Auth esistente. Nessun token amministrativo/configurazione segreta nuova. Nessun tentativo può essere preparato/inviato senza un'identità verificata corrente.
+2. prepareSaveAttempt(calendarId, state, expectedRevision) seleziona i soli dati di persistenza shiftTypes/shifts dallo stato e restituisce `{ok:true,outcome:"prepared",context,attempt}`. Non fa richieste RPC e non significa salvataggio riuscito. L'handle congelato contiene soltanto operationId, calendarId, expectedRevision; il corpo resta privato in una WeakMap in memoria.
+3. saveCalendarState(attempt) invia la RPC usando il JWT verificato dell'utente. Non accetta una nuova bozza/revisione come sostituzione del tentativo. replaySaveAttempt(attempt) è esplicito e richiede un tentativo già inviato; non crea un ID e non interroga il solo numero di revisione come se provasse il commit.
+
+L'UUID del tentativo viene generato una volta con crypto.randomUUID; un generatore controllato è iniettabile nei test. Collisione o indisponibilità causano errore, non fallback debole o rigenerazione automatica. Gli UUID di trasporto calendario/operazione vengono rappresentati in minuscolo; gli ID testuali di turni/tipologie e tutti i contenuti restano esatti.
+
+Il serializzatore ordina soltanto le chiavi data dell'oggetto e i nomi dei campi, conserva ordine degli array, stringhe/spazi/case, archived omesso, endDate esplicito/omesso e null all-day ammessi dal contratto. Non aggiunge default o date finali al JSON. I campi persistibili sono gli stessi della 014: proprietà extra dei record rifiutate, non scartate. Rifiuta strutture non plain, array sparsi, proprietà accessor/non enumerabili/simboli nei dati persistiti, tipi/ID/riferimenti duplicati o malformati e formati temporali cloud non validi, compreso anno 0000. Il risultato è serializzato una sola volta: modificare dopo la preparazione gli oggetti/array della bozza non cambia alcun invio o replay.
+
+Riusa isUsableTypeRecord/normalizeTypeCode e getShiftInterval sui record copiati, con i controlli stretti del cloud su date e orari. Non impone nuovi limiti di lunghezza/quantità e non replica il controllo delle versioni o il confronto globale delle sovrapposizioni: lo storico e le autorizzazioni sono competenza del server sotto lock. I controlli JS sono feedback, non garanzia di accettazione o sostituzione di SQL/ICU.
+
+Il corpo RPC contiene solo p_operation_id, p_calendar_id, p_expected_revision, p_shift_types e p_shifts. Fetch POST all'origine HTTPS configurata, Authorization Bearer del verificato corrente, apikey pubblicabile, cache:no-store, credentials:omit e redirect:error. Nessun JWT/password/email in handle, risultati, messaggi, log, URL o storage persistente. Le credenziali in memoria servono soltanto al trasporto verificato come nel lettore preesistente.
+
+### Risultati, incertezza e idempotenza
+
+- Conferma solo con HTTP riuscito e ricevuta esatta `{ok:true,revision}`: numero sicuro uguale alla revisione attesa+1, senza campi aggiuntivi. Restituisce ok:true, outcome:confirmed, revision/data, context, operationId e calendarId. È un esito storico del tentativo, non una prova che sia ancora l'ultima revisione corrente del calendario. Una conferma già nota può essere riutilizzata in memoria senza rete.
+- PT409/calendar-revision-conflict: ok:false, revision-conflict, conflict:true e outcome:rejected. Operation-id-reused resta errore distinto. Nessuna nuova revisione, nuova operazione o rilettura/sovrascrittura automatica della bozza.
+- Diniego SQL noto o errore di validazione noto: risultato rifiutato sanitizzato, senza riprodurre dettagli/payload del server. Il rollback SQL del tentativo corrente non annulla operazioni precedenti.
+- Errore di rete, timeout, 429/5xx, risposta HTTP o JSON non riconoscibile o ricevuta malformata: outcome:uncertain, replayRequired:true; nessuna revisione confermata e nessun dato pubblicato. Il timeout copre anche il body JSON e si conclude anche se un trasporto controllato ignora abort.
+- Un 401 non conferma nulla. Se segue una risposta già incerta, non risolve l'esito precedente e conserva l'incertezza. Richiede sessione nuovamente verificata, senza refresh/login automatico da questo modulo.
+
+Non ci sono retry automatici. Lo stesso tentativo in volo è deduplicato sulla medesima Promise. Finché un esito resta incerto, un altro tentativo sullo stesso calendario non viene preparato o inviato; il replay dell'originale può risolverlo. Anche un handle diverso preparato prima del primo invio non può aggirare il blocco. Dopo un rifiuto definitivo si può preparare esplicitamente un nuovo tentativo con proposta/revisione riesaminate; il modulo non le decide da solo. Un tentativo fallito può essere ritentato identico esplicitamente quando appropriato, senza alterarne ID/payload.
+
+Il replay invia esattamente il body memorizzato. Non ricostruisce la bozza da uno snapshot riletto e non interpreta l'incremento della revisione come prova che la propria operazione sia stata confermata: potrebbe aver scritto un altro autore. Nessuna coda offline persistente o modifica ai contratti delle ricevute SQL.
+
+### Sessioni e risposte obsolete
+
+Ogni invio cattura identità/generazione verificate e ha un AbortController proprio. Cambio contesto annulla la pubblicazione, anche se il trasporto o la lettura del body rispondono tardi ignorando abort. Restituisce stale-request senza dati di conferma; annullare una richiesta non dimostra l'annullamento del commit server.
+
+La reautenticazione verificata dello **stesso** userId può conservare un tentativo incerto e consentire replay esplicito con JWT nuovo e body identico; nessun invio avviene durante la verifica. Un userId diverso, logout esplicito o invalidate distrugge gli handle e separa le proposte: neppure tornando successivamente al vecchio account vengono riabilitati. Una verifica Auth fallita non abilita richieste; il tentativo resta eventualmente quarantinato in memoria per una successiva verifica dello stesso utente, salvo logout/invalidate/cambio account. Nessuna credenziale tardiva sostituisce un contesto più recente.
+
+isCurrent(result) deve essere controllato subito prima della pubblicazione, come per il lettore. Per le ricevute di salvataggio controlla anche l'ultima operazione inviata sul calendario, impedendo a una conferma vecchia di prevalere su un salvataggio successivo. Lo stato UI o il calendario attivo non vengono aggiornati dal modulo. La futura integrazione dovrà catturare anche il proprio contesto applicativo e preservare la bozza; i relativi coordinatori non sono modificati qui.
+
+### Test predisposti e limiti
+
+`tests/cloud-save-adapter.test.mjs`, con trasporto controllato: preparazione senza invio, canonicalizzazione e copia immutabile, JWT/headers, ricevuta validata, conflitti, risposta persa/illeggibile e replay identico, assenza di retry automatico, ID/revisione invariati, blocco di nuove operazioni con esito pendente, deduplica, timeout del trasporto e del body ignorando abort, risposta tardiva dopo cambio account, reautenticazione dello stesso utente, 401 dopo incertezza, invalidazione/logout, input malformato senza getter eseguiti o perdita di campi, storico non ripulito globalmente. Le guardie confermano router/persistenza readonly e assenza di import applicativo/precache del nuovo modulo.
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito. I test nuovi non sono verifiche JWT/rete reali, PWA o uso della UI; i 418 controlli remoti riferiti appartengono al backend 014, non certificano questo adattatore. Nessun nuovo account/fixture remoto o email. Nessun commit/push.
+
+Limite intenzionale: tentativi e payload esistono solo in memoria e l'handle non è serializzabile come capacità riutilizzabile; dopo reload, nuova istanza, logout/invalidate o passaggio ad altro account non è possibile recuperarli con questo microblocco. Un commit eventualmente già avvenuto resta valido sul server: non dichiararlo annullato e non inviare automaticamente una nuova operazione. Persistenza sicura dei tentativi, recupero dopo riavvio, integrazione provider/router/UI, verifica reale del nuovo percorso e distribuzione PWA sono fasi distinte, non introdotte implicitamente.
+
+Comandi mirati e suite completa in `supabase/README.md`, sezione «Adattatore di salvataggio isolato». Nessuna migrazione o dry-run richiesti per questo intervento; fermarsi per i risultati dell'utente e un nuovo incarico prima dell'integrazione.
+
+## 38. Collaudo Data API dell'adattatore di salvataggio — predisposto, non eseguito
+
+### Stato e perimetro
+
+Branch verificato `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d`. Le modifiche locali dei precedenti interventi sono preservate. Riesaminati AGENTS.md, piano, cloud-save-adapter.js e runner Data API. L'utente riferisce **67 test mirati e 1093 complessivi superati** per l'adattatore isolato; RPC 014 già applicata e collaudata via Data API. Il §37 passa da test controllati pendenti a esito locale positivo riferito dall'utente; non è un esito del nuovo collaudo reale del modulo e non è una nuova esecuzione dell'assistente.
+
+Un solo intervento nel runner/casi/documentazione. Nessuna modifica dell'adattatore effettivo: senza eseguire il collaudo non è stato dichiarato un difetto riprodotto. Migrazioni applicate, SQL, IndexedDB, recupero, cache, router/provider applicativo e UI invariati. Nessun test, build, server, browser o comando remoto eseguito; nessun account/fixture remoto o email creato/inviata dall'assistente, nessun commit/push.
+
+### Composizione del collaudo
+
+`supabase/tests/support/cloud-save-adapter-api-cases.mjs` usa createCloudSaveAdapter effettivo con origine/chiave pubblicabile passate dal runner, che mantiene target fisso di sviluppo e preflight di migrazioni 001–014, RLS/grant e accesso privato. Riutilizza i quattro account sintetici confermati e le sessioni JWT ordinarie già create/verificate da run-api. Ogni istanza riconferma la propria identità attraverso setSession e Auth reale; nessuna chiave admin viene fornita all'adattatore.
+
+Un calendario dedicato con nome/UUID sintetici appartiene al proprietario; vengono aggiunte soltanto appartenenze editor/viewer. L'estraneo resta escluso. SQL amministrativo serve esclusivamente a preparazione e rimozione della fixture, non a dimostrare autorizzazioni o successi utente. Tutti gli invii e le letture del collaudo passano dall'adattatore con JWT ordinari; una verifica aggiuntiva della ricevuta usa Data API e JWT dell'autore. Non sono installati nuovi trigger, helper SQL o wrapper pubblici per questa prova.
+
+Casi predisposti, ancora da eseguire:
+
+1. Sessione richiesta e identità Auth reale per owner/editor/viewer/stranger. Owner legge snapshot vuoto con revisione coerente nei due campi revision/calendar.revision.
+2. Owner prepara e salva tipi/turni tramite l'adattatore: due voci nello stesso giorno in ordine non cronologico, turno notturno con endDate omesso. Lettura successiva verifica dati, ordine, origine, flag archived canonico e rollover, insieme alla revisione confermata.
+3. Nuovo tentativo owner: la RPC reale viene completata e la ricevuta riconosciuta nel trasporto di prova, poi viene scartata la risposta. L'adattatore deve dichiarare soltanto incertezza, senza revision/data di successo, senza retry automatico e senza sostituire l'operazione.
+4. Una lettura ordinaria separata verifica che il server abbia già committato. Questo non sblocca da solo l'incertezza dell'adattatore. Replay esplicito dello stesso handle restituisce la conferma con revisione originaria; i due body in memoria devono essere identici, inclusi ID e revisione attesa. Data API conferma una sola ricevuta minima dell'autore.
+5. Editor usa una revisione obsoleta: conflitto mappato senza conferma o retry automatico. Un nuovo tentativo esplicito su base corrente salva correttamente e la lettura editor conferma dati/revisione.
+6. Viewer legge ma non salva; stranger non legge il calendario e non salva. Entrambi possono preparare localmente un payload valido, ma il server deve negarlo e l'adattatore deve restituire calendar-unavailable/rejected senza revisione. Snapshot owner dopo conflitto/dinieghi invariato.
+7. Istanza distinta owner avvia un salvataggio; la risposta è trattenuta **dopo il commit reale**. Passaggio a JWT verificato dell'estraneo annulla pubblicazione e handle: il vecchio risultato deve essere stale-request senza dati/revisione confermata, senza sostituire contesto o dati del nuovo utente. Rilascio della risposta tardiva non cambia il risultato.
+8. Estraneo continua a ricevere null sulla lettura; tornando al proprietario l'handle precedente non viene riabilitato. Un'altra istanza owner legge il commit già avvenuto, verificando che annullare il contesto client non sia stato spacciato per rollback server.
+9. Pulizia in finally: rilascio dei ritardi, setSession(null) sugli adattatori per eliminare credenziali/capacità locali, attesa dei tentativi, chiusura del trasporto di prova. SQL acquisisce il lock calendario e cancella ricevute, turni, tipi, membri e calendario; query successiva verifica zero residui. La pulizia generale conserva inoltre la rimozione/verifica degli account e delle fixture base del runner.
+
+### Simulazioni controllate e segreti
+
+createSaveAdapterProbeTransport è soltanto uno strumento dei test: inoltra fetch all'origine esatta e agli endpoint Auth/catalogo/snapshot/save previsti, senza query/hash/credenziali URL o endpoint admin. Può perdere una risposta di salvataggio una sola volta **solo se il server ha risposto con ricevuta valida di successo**, oppure trattenere una ricevuta reale fino al rilascio. Errori HTTP o di trasporto non vengono trasformati in successi; le attese di errore vengono risolte per consentire la pulizia.
+
+Il controllo di perdita avviene dopo il completamento osservato dell'HTTP: non è una disconnessione fisica, un timeout reale o una prova della semantica di annullamento della richiesta su PostgREST. Il ritardo del cambio account è introdotto nel trasporto JS dopo una risposta valida del server; non dimostra race non controllate su un dispositivo/PWA. Questi limiti rimangono espliciti.
+
+Il trasporto memorizza soltanto body sintetici per confrontare i replay, non gli header con JWT. Non li stampa o scrive su file e li elimina alla chiusura. Password e JWT restano in memoria nel runner già esistente; output/errori mantengono le protezioni sanitizzate. Nessuna chiave, credenziale o dato reale nuovo nel repository. Non si logga HAR o URL Auth con parametri.
+
+`tests/cloud-save-adapter-probe.test.mjs` aggiunge cinque verifiche locali di questo meccanismo con fetch finto: perdita una sola volta, body identico e header non registrati; errore RPC non simulato come commit; ritardo dopo ricevuta e rilascio; errore/attese di pulizia risolti; origine/endpoint limitati e chiusura che libera le attese. Importare il file non esegue il collaudo remoto, non crea utenti o fixture e non avvia server.
+
+### Runner, esecuzione differita e limiti
+
+Nuovo selettore `--save-adapter-only`: mantiene preflight, controlli Unicode, account/fixture base e cleanup, eseguendo solo il blocco dell'adattatore. Selettori precedenti conservati. Senza selettore il nuovo blocco viene eseguito prima degli altri: il suo calendario dedicato viene rimosso prima delle regressioni esistenti, così non ne modifica cataloghi/conteggi/ruoli. Il target viene registrato anche nella lista di cleanup generale come protezione aggiuntiva.
+
+Nessun test eseguito dall'assistente; nessun risultato o conteggio remoto nuovo attribuito al codice predisposto. Prima si eseguono i test locali di probe/adattatore e suite, poi l'utente potrà avviare separatamente il runner reale. Non serve una nuova migrazione o un dry-run dello schema per questo intervento. Comandi distinti in `supabase/README.md`, sezione «Collaudo Data API dell'adattatore isolato».
+
+Restano fuori ambito integrazione provider/router/UI, cache/distribuzione PWA, recupero persistente dei tentativi dopo reload, guasti fisici/timeout reali, prestazioni e prove su dispositivo. La funzione di test non prova direttamente la concorrenza SQL deterministica già aperta nel §36. Se una futura esecuzione rivela un difetto del modulo, andrà riprodotto con un test locale mirato prima della correzione; non si anticipa un fix senza evidenza. Fermarsi per i risultati dell'utente.
+
+## 39. Router: percorso esplicito di salvataggio cloud (v69, da verificare)
+
+### Stato e confine
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. L'utente riferisce **1098 test applicativi, 112 controlli Data API mirati e 466 complessivi superati**, `cleanupComplete:true`. Il collaudo del §38 e la RPC 014 sono quindi positivi secondo il resoconto ricevuto; non sono esecuzioni dell'assistente né verifiche di questa integrazione.
+
+Letti istruzioni, contratto persistence, router, application-context, authentication-lifecycle, provider e controllori locali (`active-calendar`, `manual`, `edit-config`). I controller esistenti possono ripristinare lo stato applicato e conservare proposte su errore; non comprendono ancora un esito cloud incerto. Non devono essere collegati direttamente al nuovo percorso prima di un incarico dedicato.
+
+### Capacità separata e opzionale
+
+`createPersistenceRouter` e `createApplicationPersistence` accettano `cloudSaveAdapter`, di default null. Espongono `cloudSave` con prepareSaveAttempt / saveCalendarState / replaySaveAttempt / isCurrent. L'adattatore deve essere già autenticato tramite il suo lifecycle: il router non riceve JWT, non effettua login, non duplica PKCE/Auth e non collega il writer al provider ordinario. La configurazione applicativa predefinita NON inietta il writer.
+
+Il percorso legacy `persistence.saveCalendarState(id,state,revision)` resta invariato: IndexedDB in locale, read-only nel cloud. Anche create/rename/delete/import/origin/inizializzazione, canWrite e controlli UI restano invariati. Nessun fallback cloud verso IndexedDB. Nessun comando UI nuovo.
+
+La preparazione richiede contesto applicativo cloud corrente con calendario selezionato e ruolo owner/editor; l'identità dell'adattatore deve coincidere con quella applicativa. Il calendario passato deve coincidere esattamente con quello selezionato. Il ruolo è una guardia client: la RPC resta l'autorità dei permessi, compresa revoca concorrente. Preparazione delegata al serializzatore già collaudato, senza rete di salvataggio; payload privato congelato una volta nell'adattatore. L'handle router, congelato e riconosciuto per identità in WeakMap, conserva calendarId, operationId e expectedRevision. Copie/handle di un'altra istanza sono rifiutati.
+
+Invio e replay delegano sempre l'handle originale allo stesso adattatore, senza ricostruire il payload dalla bozza corrente e senza generare UUID nuovi. Il router conteggia l'operazione in busy; il lifecycle esistente blocca le transizioni normali concorrenti. Lo stesso tentativo in volo è deduplicato. Scadenza/invalidazione urgente o cambio diretto di contesto sono intercettati prima della pubblicazione, senza promettere rollback server.
+
+### Contratto per il futuro controller
+
+| Esito | Azione consentita |
+| --- | --- |
+| `outcome:prepared` | Conservare handle e proposta. Non avanzare revisione, non mostrare successo. |
+| `ok:true,outcome:confirmed` | Verificare immediatamente `cloudSave.isCurrent(result)`; soltanto allora pubblicare la proposta corrispondente e avanzare la revisione a result.revision. |
+| `code:revision-conflict,conflict:true,outcome:rejected` | Conservare dati modificati/revisione di partenza; proporre un riallineamento esplicito. Nessuna sovrascrittura o nuova operazione automatica. |
+| `outcome:uncertain,replayRequired:true` | Conservare handle/proposta/revisione; usare replaySaveAttempt con LO STESSO handle. Non preparare un nuovo ID e non dedurre conferma da una semplice rilettura. |
+| `stale-request` | Non pubblicare né modificare lo stato del nuovo contesto. Dopo un tentativo invocato l'esito è conservativamente incerto: non dichiarare annullato un eventuale commit. |
+| `outcome:not-sent` | Preparazione/guardia fallita, nessuna conferma. Correggere il contesto o l'input prima di decidere un invio. |
+
+Le conferme passano soltanto con ricevuta corrente dell'adattatore, ID calendario/operazione corrispondenti e revisione attesa+1. Il router restituisce contesto applicativo e custodisce privatamente il risultato originale per il doppio controllo. `isCurrent` riconosce solo il risultato effettivamente emesso dal router: anche dopo await va ricontrollato subito prima della pubblicazione. Cambio calendario/account/generazione e un'operazione successiva rendono inutilizzabile una vecchia conferma. Una ricevuta conferma il tentativo storico, non che nessun altro abbia scritto successivamente sul server.
+
+Il router non possiede né modifica lo stato UI: non avanza da solo calendarRevision, non svuota proposte e non scrive cache locali. Se la bozza viene editata dopo la preparazione, la conferma riguarda la copia originaria: il futuro controller deve mantenere distinta quella proposta dalle modifiche successive. Il payload del replay resta identico.
+
+### Limiti intenzionali
+
+Il tentativo è vincolato alla generazione applicativa e a quella verificata dell'adattatore catturate alla preparazione. Non viene riassociato automaticamente dopo refresh, selezione di un altro calendario (anche tornando al precedente), logout o cambio account. Un eventuale commit resta valido sul server; il recupero attraverso un nuovo contesto o dopo reload richiede un contratto dedicato, non un nuovo ID automatico. Il recupero qui supportato è replay nello stesso contesto ancora valido. Tentativi/payload sono solo in memoria, nessuna coda persistente o storage credenziali nuovo.
+
+### Test predisposti e distribuzione
+
+`tests/persistence-router-save.test.mjs` usa il vero adattatore con trasporto controllato: conferma/pubblicazione, proposta invariata, risposta persa/replay identico, conflitto, deduplica/busy, cambio calendario/account, scadenza dal lifecycle, risultati vecchi, guardie ruolo/identità/selezione, input e handle invalidi, replay prima dell'invio, forwarding e fallimenti locali, confine predefinito disabilitato. Le regressioni IndexedDB restano nei test contrattuali esistenti. Non sono nuovi test Data API o prove di UI/dispositivo.
+
+Cache **turni-gloria-v69**, stesse **55 risorse**, per distribuire persistence.js/router già precacheati; nessun import o precache del cloud-save-adapter e nessuna modifica a strategia/attivazione SW. Test SW aggiornato. Nessuna migrazione o operazione remota.
+
+Comandi PowerShell da eseguire a cura dell'utente, prima mirati e poi completi:
+
+```powershell
+node --test tests/persistence-router-save.test.mjs tests/persistence-router.test.mjs tests/cloud-save-adapter.test.mjs tests/cloud-persistence.test.mjs tests/persistence-contract.test.mjs tests/authentication-lifecycle.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun commit/push. Restano da verificare i nuovi test e, dopo un incarico di attivazione separato, l'integrazione dei controller, la sincronizzazione del writer col lifecycle ordinario e il percorso effettivo browser/PWA.
+
+## 40. Bootstrap del writer verificato (v70, da verificare)
+
+### Stato
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. L'utente riferisce **89 test mirati e 1110 complessivi superati** per il router del §39. RPC 014, adattatore isolato e collaudo Data API restano riferiti ai risultati già comunicati. Non sono esecuzioni dell'assistente o prove di questo collegamento.
+
+### Collegamento circoscritto
+
+Il bootstrap effettivo è composto da application-cloud.js e dal singleton applicationPersistence in persistence.js; non esiste un cloud-bootstrap.js. createCloudSessionProvider compone ora createCloudSaveAdapter al posto del solo createCloudReadAdapter. Il writer include lo stesso lettore e riutilizza le API verificate esistenti: nessuna seconda sessione Auth né terza verifica dell'utente aggiunta al login. Auth verifica accesso e identità, poi l'adattatore verifica la stessa identità prima di rendersi disponibile. Le credenziali rimangono private in memoria; nessun token viene esposto a router, handle, risultati, log o storage.
+
+Il provider espone prepareSaveAttempt / saveCalendarState / replaySaveAttempt; applicationCloud inoltra la capacità senza consegnare l'istanza o il JWT. Il singleton applicationPersistence inietta applicationCloud sia come provider di lettura sia come cloudSaveAdapter del percorso esplicito già implementato. La fabbrica generica createApplicationPersistence conserva l'iniezione opzionale: istanze che non passano il writer restano senza capacità di salvataggio, come prima.
+
+Le mutazioni legacy del router e cloud-persistence restano negate; application-context.canWrite continua a essere false nel cloud. app.js, calendar-permissions e i controller Inserimento/Modifica/Tipologie non cambiano e non invocano cloudSave. Nessun bottone o flusso di scrittura viene abilitato. Avvio ancora locale e senza richieste di rete; creazione dell'adattatore non autentica né salva automaticamente.
+
+### Identità, generazione, risultati tardivi
+
+Il provider associa ogni handle a userId e generazione verificati mediante WeakMap privata. Clear del lifecycle (logout, signIn, refresh, invalidate) elimina gli handle e le conferme precedenti e chiude la sessione dell'adattatore: i tentativi in volo vengono invalidati senza attendere un trasporto che ignori abort. La connessione asincrona esistente conserva i ticket di generazione: un login/una verifica precedente non può installare un writer nel nuovo account.
+
+La preparazione restituisce il contesto provider, così il router può confrontarlo con lo stesso provider usato dall'application-context. Durante invio/replay il provider ricontrolla la generazione e l'identità prima di pubblicare una ricevuta. Le conferme hanno una mappatura privata verso la ricevuta dell'adattatore: isCurrent controlla anche che sia ancora l'ultima operazione inviata su quel calendario. Copiare il risultato non crea una capacità valida. Il router aggiunge il proprio vincolo di calendario selezionato e generazione applicativa e ricontrolla immediatamente prima di emettere la conferma.
+
+Cambio calendario/backend invalida la pubblicazione nel router; logout/cambio account/refresh/invalidate invalidano anche la capacità del provider. Non è consentito adottare un handle da un'altra istanza/provider, anche con uguale userId/generazione numerica. applicationCloud non permette riconfigurazione/sostituzione del provider già configurato. Una risposta tardiva non cambia il contesto corrente e non dimostra rollback del commit remoto. Un 401 del writer chiude anche il contesto Auth ordinario verificato, senza refresh o reinvio automatici.
+
+### Tentativi incerti e revisione applicativa
+
+Finché il contesto originario resta attivo, un errore incerto conserva l'handle privato, payload, expectedRevision e operationId: replay esplicito dello stesso handle, mai un nuovo ID automatico. Letture di catalogo/snapshot nello stesso contesto non cancellano il tentativo incerto e non lo confermano. Proposta e modifiche successive restano del controller; bootstrap, provider e router non le sovrascrivono o scartano.
+
+La sola ricevuta valida rende disponibile result.revision, e solo cloudSave.isCurrent(result) nel contesto applicativo corrente ne autorizza la pubblicazione. Non viene introdotto alcun aggiornamento automatico dello stato UI: il futuro controller dovrà avanzare la propria revisione e pubblicare la proposta corrispondente soltanto dopo questo controllo, come al §39. Conflitto e incertezza non espongono una revisione confermata. Gli editor esistenti non vengono adattati implicitamente a questi nuovi esiti.
+
+Limite mantenuto: refresh/sessione nuova, calendario diverso (anche tornando al precedente), logout, altro provider o reload terminano il contesto recuperabile di questo blocco. Eventuali commit già avvenuti restano validi; nessun riavvio del tentativo con nuovo ID è automatico. Persistenza sicura dei tentativi e recupero attraverso contesti diversi restano separati. La protezione delle richieste concorrenti/lifecycle continua a usare boundary.busy già previsto; scadenza urgente invalida la pubblicazione anche durante un invio.
+
+### Distribuzione e verifiche predisposte
+
+Cache **turni-gloria-v70**, **56 risorse**: aggiunto cloud-save-adapter.js al precache perché è ora un import del provider applicativo. Nessuna modifica alla strategia rete-prima/offline o all'attivazione differita, né all'esclusione del callback/Auth/API. Callback recovery e sessione temporanea non importano il writer. Aggiornato il test SW e superata la precedente guardia statica che imponeva l'assenza del writer nel provider/precache: rimane il test funzionale del blocco delle mutazioni legacy.
+
+`tests/cloud-writer-bootstrap.test.mjs` predispone 14 test con il bootstrap reale (facade/provider/Auth/adattatore/router) e trasporto controllato: avvio senza rete, capacità esplicita e ricevuta, revisione/proposta invariata fino alla conferma, perdita risposta e replay identico, letture senza perdita del tentativo, conflitto, logout, account diverso, cambio calendario durante il body, refresh/invalidate/backend, altra istanza, verifica Auth tardiva, expiry dal lifecycle e regressione locale/read-only, 401/ricevuta invalida, validità delle conferme e facade non configurata. Sono test controllati, non nuove prove JWT/rete reali, UI o dispositivi.
+
+Comandi PowerShell da eseguire a cura dell'utente:
+
+```powershell
+node --test tests/cloud-writer-bootstrap.test.mjs tests/cloud-session-provider.test.mjs tests/cloud-provider-hardening.test.mjs tests/cloud-lifecycle-integration.test.mjs tests/persistence-router-save.test.mjs tests/persistence-router.test.mjs tests/cloud-save-adapter.test.mjs tests/authentication-lifecycle.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun SQL, IndexedDB, recupero password o flusso editor modificato; nessun commit/push. I nuovi test, bootstrap/distribuzione reali e compatibilità PWA restano da verificare; le prove Data API precedenti non certificano questo collegamento applicativo. Attendere i risultati dell'utente prima di attivare qualsiasi scrittura UI.
+
+## 41. Modifica cloud: custodia preliminare della proposta, comando NON abilitato
+
+### Esito dell'analisi e punto di arresto autorizzato
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; tutte le modifiche locali conservate. L'utente riferisce **120 test mirati e 1124 complessivi superati** per il bootstrap v70. RPC 014 e adattatore sono già collaudati con JWT reali secondo gli esiti precedenti; nessuna nuova esecuzione dell'assistente.
+
+Esaminati AGENTS, piano, Design System, specifica motion, persistence/router/provider e guardie dei ruoli. In edit-config.js il gestore saveEdit costruisce la proposta, la applica temporaneamente a state.shifts e chiama saveState; su qualunque !ok ripristina originalShifts. Gestisce conflitto locale e valori ancora nei campi, ma non outcome:uncertain, handle persistente del tentativo o comando di replay. resetTransientState e le conferme di uscita possono eliminare i valori transitori. Il generico saveState di active-calendar avanza la revisione sul successo, senza custodire un tentativo cloud dell'editor.
+
+Non esiste quindi ancora un modo sicuro per collegare quel comando a un salvataggio cloud incerto. Come richiesto, questo intervento realizza **soltanto il supporto preliminare** e si ferma: nessuna attivazione del flusso verticale, pulsante o nuovo percorso di navigazione. Editor, app.js, lifecycle, ruolo viewer, canWrite e guardie legacy restano invariati.
+
+### Custode isolato
+
+Nuovo src/services/cloud-edit-proposal.js, createCloudEditProposal({state,boundary}), con prepare / save / replay / getProposal / hasPendingChanges / leave. Non è importato da editor, bootstrap o app; non è nel precache o nell'artefatto statico basato sul grafo degli import. Nessun aggiornamento cache necessario: resta **v70, 56 risorse**. Nessuna nuova UI, live region, dialogo, focus o animazione; nessun nuovo parametro motion.
+
+prepare richiede owner/editor nel contesto cloud selezionato e la stessa identità calendario dello stato. Fa una copia separata di shifts/shiftTypes e sostituisce **una sola voce esistente**, con stesso ID, stessa data, stesso kind e stessa posizione. Non abilita cancellazione, creazione, spostamento o cambio modalità. Riusa regole locali di tipologie attive, conservazione della tipologia corrente archiviata, intervalli e findShiftConflicts con excludeId. La validazione canonica e l'autorizzazione SQL restano quelle di router/adattatore/RPC. Nessuna correzione silenziosa della proposta o migrazione.
+
+Il custode mantiene privatamente snapshot base, proposta, originale, revisione e handle router. getProposal restituisce copie, non riferimenti al payload usato per il replay, e non espone la proposta quando il contesto è cambiato. Nessun JWT/password o persistenza su disco. Gli oggetti dei campi/form non vengono trattenuti. La prima prepare non invia richieste e non pubblica dati.
+
+### Esiti e pubblicazione
+
+- Durante save: nessuna mutazione di state. Doppio clic o replay concorrente condividono la stessa Promise.
+- Successo: occorrono ricevuta confirmed corrente, ID/revisione corrispondenti e stato base ancora identico. Solo allora vengono installati snapshot e revisione insieme, senza await fra verifica finale e assegnazioni. Una seconda chiamata non reinstalla i dati né incrementa di nuovo la revisione.
+- Conflitto: stato pubblicato invariato, originale e proposta conservati con status:conflict. Nessun riallineamento o salvataggio automatico. Il futuro controller dovrà mostrare/confrontare quei valori e chiedere un'azione esplicita dopo una rilettura; questo pannello NON è implementato qui. save/replay su conflitto richiedono revisione esplicita della proposta invece di reinviare alla cieca.
+- Incertezza: stato/revisione invariati; status:uncertain custodisce l'handle originale. save non crea una nuova operazione e chiede replay; replay invia esattamente il tentativo già preparato. Nuova prepare bloccata finché il custode conserva la proposta. Nessuna deduzione di commit dal solo incremento di revisione.
+- Cambi di calendario/account/generazione/backend o cambiamenti dello snapshot base durante l'attesa: nessuna pubblicazione tardiva. Annullare la presentazione o invalidare il contesto non promette rollback server. L'account successivo non può leggere la proposta vecchia attraverso getProposal.
+
+### Uscita mentre l'esito è incerto
+
+Nel supporto futuro, finché lo stesso contesto resta attivo, mantenere la stessa istanza per tornare alla proposta e consentire replay. leave è una **scelta esplicita di abbandono della memoria**, non un annullamento della richiesta remota: restituisce mayHaveCommitted quando il tentativo potrebbe essere stato committato. Invalida la pubblicazione anche se la risposta arriva dopo.
+
+Se si abbandona dopo un esito incerto, l'adattatore conserva il blocco save-outcome-pending: il custode non lo cancella e non può generare una nuova operazione sostitutiva. Il recupero dello stesso tentativo richiede mantenere l'istanza prima dell'abbandono. Logout/cambio contesto/reload terminano il recupero in memoria secondo il §40; il commit server può comunque essere avvenuto. Non esiste ancora recupero persistente dopo uscita/reload.
+
+Poiché il custode NON è collegato alla UI, le attuali conferme di scarto non vengono presentate come sufficienti per questo caso. Prima di abilitare il comando occorrono messaggio specifico sull'incertezza, conservazione della stessa istanza durante la navigazione consentita, scelta esplicita di uscita e gestione del focus/annunci. Non collegare leave automaticamente a un semplice back, a uno scarto generico o a un reset di campi.
+
+### Test scritti e passi successivi
+
+Nuovo tests/cloud-edit-proposal.test.mjs: proposta copiata/immutabilità, applicazione singola confermata, incertezza/replay identico, conflitto e valori conservati, doppio clic, ruoli e guardie, identità/kind/tipologie archiviate/intervalli, cambio contesto/account, uscita pendente/incerta, base mutata, assenza di effetti DOM/focus e isolamento dall'app. I test focus qui verificano la non interferenza del supporto DOM-free; non certificano la gestione futura del focus nell'editor cloud. Le prove esistenti di Modifica locale/focus restano in manual-types.test.mjs. Nessuna prova browser, tattile, screen reader o PWA svolta.
+
+Comandi PowerShell a cura dell'utente:
+
+```powershell
+node --test tests/cloud-edit-proposal.test.mjs tests/manual-types.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/cloud-save-adapter.test.mjs tests/persistence-contract.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito. Nessun SQL, IndexedDB, flusso editor esistente o cache modificato. Nessun commit/push. Attendere esiti e nuovo incarico prima dell'integrazione nel controller, messaggi/focus, riallineamento guidato o abilitazione del solo comando owner/editor.
+
+## 42. Modifica: integrazione del custode nel controller, Salva cloud disabilitato (v71)
+
+### Stato e condizione di abilitazione
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. L'utente riferisce **176 test mirati e 1136 complessivi superati** per il supporto del §41; non sono risultati della nuova integrazione.
+
+Letti AGENTS, piano, Design System, specifica motion, supporto, controller, contratto di persistenza, router/bootstrap e guardie dei ruoli. index.html ha soltanto Salva modifica: nessuna azione dedicata di replay/verifica dell'esito, nessuna presentazione cloud di conflitto e riallineamento che custodisca la proposta. Le conferme generiche di scarto non spiegano un commit incerto. Si applica quindi la condizione dell'incarico: **integrare il controller senza abilitare il comando UI**.
+
+### Collegamento effettivo
+
+createEditController accetta un sesto parametro opzionale `{cloudBoundary}`. Il bootstrap app.js passa applicationPersistence solo a Modifica; Inserimento, Tipologie, eliminazioni, catalogo e altre mutazioni non vengono collegate al writer. Il controller crea una sola istanza di createCloudEditProposal e la custodisce per tutta l'attivazione: proposta/handle incerti non sono variabili locali del singolo click.
+
+API tecnica controller.cloudEdit: prepare legge i campi del solo turno caricato e costruisce il candidato con le regole notturne esistenti; save e replay delegano al custode, senza toccare il salvataggio legacy. getProposal restituisce copie dei valori custoditi; restoreProposal ripristina esplicitamente quei valori nei campi senza inviare richieste o spostare arbitrariamente il focus. Questi metodi non hanno pulsanti o listener utente associati.
+
+prepare richiede un turno caricato nel contesto catturato ancora corrente. Ruolo owner/editor, identità, data, kind, intervalli e autorizzazione server restano controllati nei livelli esistenti. Il lettore non prepara tentativi. Save/replay concorrenti condividono la stessa Promise anche nel controller. Replay usa sempre l'handle preparato, mai i campi eventualmente cambiati dopo la preparazione; nessun nuovo ID automatico.
+
+Il custode applica dati/revisione una sola volta dopo ricevuta valida e contesto corrente. Il controller aggiorna soltanto il riferimento dei campi già salvati e soltanto per l'operazione/turno correnti. Se i campi sono stati modificati dopo prepare, restano una bozza distinta dalla proposta appena confermata. L'API tecnica non apre Completamento, non avvia motion e non annuncia un successo UI: questo comportamento va collegato solo dopo i percorsi di recupero richiesti.
+
+### Navigazione, conflitto e invalidazione
+
+hasPendingChanges comprende anche il tentativo custodito. Il ritorno alla Preparazione e al medesimo turno conserva proposta/handle; una selezione di un turno diverso o di una modalità diversa non passa attraverso lo scarto generico mentre il tentativo è irrisolto. resetTransientState restituisce false nello stesso contesto con proposta pendente e non la cancella. Il futuro percorso di uscita deve rispettare questo esito: le navigazioni generiche non sono ancora una UI sufficiente per un invio cloud incerto.
+
+Dopo conflitto, getProposal conserva originale/proposto e restoreProposal può rimettere i valori nei campi senza ritentare la scrittura. Non è stato inventato un riallineamento automatico: manca ancora la sequenza UI di rilettura/confronto/nuova azione esplicita, con gestione del turno scomparso o cambiato. Su incertezza solo replay esplicito può recuperare l'esito; save chiede replay e non prepara un sostituto.
+
+Cambio calendario/account/logout/generazione invalida la pubblicazione tramite router/custode. Quando il contesto è cambiato o lo stato attivo è stato svuotato, il reset pulisce la memoria privata e i campi, senza rendere la proposta del vecchio utente visibile al nuovo. La riapertura riconosce anche un vecchio contesto con lo stesso ID calendario. Una pulizia tecnica non dichiara annullato il commit remoto; recupero dopo logout/uscita definitiva/reload resta fuori contratto (§41). Nessun refresh o reinvio automatico.
+
+### Stato UI e ciò che manca
+
+Salva modifica è esplicitamente disabled in cloud/mancanza di contesto, per owner/editor/viewer. applyCalendarPermissions e il controller mantengono questa regola; il listener saveEdit rifiuta il cloud anche se invocato programmaticamente. Anche il listener di eliminazione non devia verso un salvataggio cloud. canWrite, guardia globale e API legacy restano invariati. In locale il pulsante e il percorso precedente continuano a usare saveState/IndexedDB.
+
+Prima di rendere utilizzabile Salva cloud occorrono:
+
+1. Azione comprensibile «Verifica esito» collegata esclusivamente al replay originale, con stato occupato, annunci e focus appropriati.
+2. Percorso di riallineamento dopo conflitto: rilettura, confronto senza scarto, turno scomparso/ambiguo e nuova proposta approvata esplicitamente; niente replay automatico del conflitto.
+3. Gestione accessibile dell'uscita incerta, con scelta esplicita e spiegazione del possibile commit; navigazione che rispetti il rifiuto del reset, senza perdere la bozza.
+4. Pubblicazione UI del completamento solo dopo conferma corrente, con comandi/focus coerenti e guardie limitate alla sola modifica owner/editor.
+
+Questi punti NON sono implementati o dichiarati verificati. Il flusso verticale non è quindi utilizzabile dall'interfaccia.
+
+### Cache e test scritti
+
+Cache **turni-gloria-v71**, **57 risorse**: cloud-edit-proposal.js è ora importato da edit-config.js e incluso nel precache. Strategia rete-prima/offline e attivazione differita invariate. Nessuna modifica SQL, IndexedDB, recupero password o profili motion. Test SW e vecchia asserzione d'isolamento del custode aggiornati alla composizione attuale.
+
+Nove nuovi casi in manual-types.test.mjs, con DOM controllato e adattatore/router effettivi su trasporto finto: pulsante cloud bloccato, conferma singola, custodia/replay dopo Back e reset, conflitto/ripristino campi/focus, doppio clic, cambio turno, cambio calendario/account/logout, ruoli e nuovi valori digitati dopo prepare. Incluso salvataggio locale con boundary iniettato e completamento precedente. Test calendar-permissions estesi al disabled di saveEdit; i test contrattuali IndexedDB esistenti restano nella verifica mirata. Sono test scritti, non eseguiti: non certificano browser, screen reader, PWA, tastiera mobile o un collaudo Data API nuovo del controller.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/calendar-permissions.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun commit/push. Attendere risultati e nuovo incarico sui percorsi UI mancanti prima dell'abilitazione.
+
+## 43. Modifica: verifica esplicita dell'esito incerto e uscite (v72)
+
+### Stato
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. L'utente riferisce **208 test mirati e 1145 complessivi superati** per l'integrazione v71. Nessun risultato nuovo viene attribuito a questo intervento.
+
+Letti AGENTS, piano, Design System, specifica motion, controller/custode, dialoghi esistenti, navigazione e guardie bozze. Un solo microintervento di recupero dell'incertezza: **Salva cloud resta disabilitato**, e il riallineamento dei conflitti non viene introdotto. Nell'uso normale non esiste ancora un primo invio cloud dal pulsante: lo stato qui implementato si attiva quando il controller ha un tentativo incerto (per esempio attraverso la sua API tecnica nei test), pronto per il futuro flusso autorizzato.
+
+### Presentazione e replay
+
+index.html aggiunge una card nel pannello Modifica, fuori dalle regioni clonate per Shared Axis/Fade Through. Una sola live region polite/atomica comunica esito non confermato, verifica in corso, conferma o necessità di ricaricare. Nessuna credenziale, ID tecnico o payload nei messaggi. Usa card, controlli e colori esistenti; disclosure/testo immediati e statici, senza nuove animazioni o parametri, indipendenti dal movimento ridotto. Non cambiano i profili dei dialoghi approvati.
+
+«Verifica esito» chiama soltanto controller.cloudEdit.replay sull'handle custodito: stessi operationId, expectedRevision e body. Niente nuova prepare, nuovo ID, risalvataggio o polling automatico. Il comando è disabilitato durante la richiesta e il controller mantiene la deduplica anche per eventi sintetici. Gli esiti ancora incerti lasciano campi/proposta disponibili, dati pubblicati e revisione invariati. Solo una ricevuta valida corrente conferma e installa i dati una volta; dopo conferma il pulsante resta disabilitato e il testo non dichiara che nessun altro abbia scritto successivamente sul server.
+
+Il focus di chi attiva Verifica passa prima al titolo stabile della card; dopo un altro esito incerto può tornare al pulsante solo se l'utente non l'ha spostato. Dopo conferma resta sul titolo. Un utente che interagisce con un altro campo non viene spostato. La proposta congelata del replay e nuovi valori eventualmente digitati nei campi restano distinti; questi ultimi non vengono persi.
+
+La guardia globale consente esclusivamente la card di recupero, Indietro e i campi orari del tentativo incerto; la navigazione Tab resta libera nel pannello quando la card è visibile, per non intrappolare il focus sul titolo. I campi possono conservare una nuova bozza, ma non cambiano il payload congelato del replay. La guardia non apre saveEdit, eliminazioni, Inserimento, Tipologie o altre mutazioni. canWrite e blocchi di persistenza cloud legacy restano invariati.
+
+### Indietro, cambio turno e uscita
+
+- Indietro verso Preparazione conserva handle/proposta; la card esterna resta disponibile per verificare senza ricreare il tentativo.
+- Cambiare turno mentre l'esito è incerto mostra un avviso e non migra la proposta. Il date field torna al turno originario se necessario; nessuna conferma generica di scarto può reinterpretare l'operazione.
+- Uscita dal pannello/cambio calendario/logout o accesso ad altro account passano per una conferma specifica: i dati potrebbero essere già salvati; abbandonare la memoria non annulla la richiesta. Annulla/Esc conservano il tentativo. Confermare abbandona esplicitamente l'handle del custode e attiva una barriera del controller: prepare/save/replay richiedono ricarica, nessun invio sostitutivo.
+- Il reset rifiutato dal controller è ora rispettato nella navigazione dei pannelli. Non si aggiunge una seconda conferma generica per la stessa proposta incerta; eventuali bozze di altri editor mantengono le proprie guardie.
+- Durante una verifica in corso non si consente l'uscita ordinaria che potrebbe perdere il contesto. Un'invalidazione urgente/scadenza resta possibile: nessuna risposta tardiva aggiorna lo stato, e il messaggio di sessione scaduta avverte del possibile commit.
+- Il refresh automatico viene sospeso mentre esiste l'esito incerto, per non distruggere la generazione necessaria al replay. Alla scadenza si applica il limite del contesto: non si riutilizza una sessione scaduta né si rinnova/invia automaticamente il tentativo.
+
+### Ricarica e chiusura pagina
+
+La card offre «Ricarica pagina e rileggi i dati», azione esplicita. Prima di perdere un handle ancora recuperabile presenta la stessa conferma; soltanto dopo consenso richiama location.reload. Non chiama una RPC di salvataggio e non cancella IndexedDB. Dopo la ricarica l'app riparte in locale come prima: per rileggere il cloud occorre accedere e riaprire il calendario esistente, attraverso il catalogo/snapshot verificati. La UI cloud resta in sola lettura; non si considera riuscito o annullato il tentativo precedente sulla base di una revisione.
+
+beforeunload chiede al browser il normale avviso nativo quando l'esito è incerto o l'invio è pendente; non consuma l'handle se l'uscita viene annullata. Il browser decide se mostrare l'avviso e con quale testo: non è garantito, in particolare su mobile/chiusura del processo. pagehide non persistito invalida la pubblicazione e abbandona la memoria; non viene usato come prova di rollback. Il percorso bfcache persistito conserva invece il custode e ricontrolla lo stato alla ripresa; non si usa visibilitychange per scartare il tentativo. Questi comportamenti richiedono ancora prova reale.
+
+Dopo un reload/nuova pagina non c'è una ricevuta o un handle persistente recuperabile: nessuna nuova persistenza di payload, token o marker viene introdotta. L'avviso specifico era nella pagina precedente; la nuova pagina non può diagnosticare automaticamente il vecchio esito. Percorso sicuro: nuovo accesso/lettura del calendario prima di ulteriori modifiche; recupero persistente dell'operazione e riallineamento guidato restano fasi separate.
+
+### Verifiche predisposte e distribuzione
+
+Sette nuovi casi v72 in manual-types.test.mjs coprono pulsante/replay identico, conferma singola, nuova incertezza e focus, doppio clic e risposta trattenuta, uscita annullata/confermata, ricarica esplicita, Indietro/beforeunload/bfcache/pagehide con risposta tardiva e guardie globali. Il caso cambio turno v71 è aggiornato all'avviso ora visibile. Si usano adattatore/router effettivi con trasporto e DOM controllati: non è un nuovo collaudo Data API né una prova browser/screen reader. I test IndexedDB precedenti restano nella verifica mirata.
+
+Cache **turni-gloria-v72**, stesse **57 risorse**, per HTML/controller/bootstrap modificati. Strategia cache/attivazione differita invariate; nessuna modifica a SQL, IndexedDB, recupero password o altri editor. Nessun parametro motion nuovo.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/calendar-permissions.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun commit/push. Restano da verificare i nuovi casi e, su dispositivo, live announcements, focus nativo, uscita/reload/bfcache, PWA e resa mobile. Prima di abilitare Salva cloud occorre ancora il percorso di conflitto/riallineamento e la validazione del flusso verticale completo.
+
+### 43.1 Correzione v73: EventTarget opzionale
+
+L'utente ha riportato 87 errori con la stessa eccezione: `pageTarget?.addEventListener is not a function`, durante l'inizializzazione nei test calendar-selector. Causa: optional chaining verificava l'esistenza di pageTarget, ma non che il metodo addEventListener fosse disponibile; il window controllato di quei test non lo implementa.
+
+Il controller ora registra beforeunload/pagehide/pageshow soltanto quando addEventListener è una funzione. Nessun handler viene rimosso nei browser con EventTarget disponibile; negli host privi di quell'API restano stato, avviso e ricarica/replay espliciti, senza promettere un avviso nativo di chiusura. Non si aggiungono metodi finti ai test per nascondere il requisito e non si cambia il contratto del salvataggio.
+
+Aggiunto un caso v73 in manual-types.test.mjs con metodo assente e non chiamabile: inizializzazione, Salva cloud bloccato, esito incerto e replay identico. Il precedente test v72 con EventTarget controllato conserva la copertura degli handler quando disponibili. Cache v73, stesse 57 risorse; test SW aggiornato. Nessun test o controllo sintattico/build/browser/server eseguito dall'assistente, nessun comando remoto, commit o push. Correzione ancora da verificare dall'utente, anche con calendar-selector e suite completa.
+
+## 44. Modifica: riallineamento guidato del conflitto certo (v74, da verificare)
+
+### Stato e ambito
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. L'utente riferisce **215 test mirati e 1153 complessivi superati** per Verifica esito/v73. Non sono risultati della nuova implementazione.
+
+Letti AGENTS, piano, Design System, specifica motion, controller/custode, snapshot reader, gestione locale dei conflitti e guardie esistenti. Un solo flusso di riallineamento dopo `revision-conflict` certo: **Salva cloud resta disabilitato**, e non viene introdotto alcun secondo salvataggio automatico. Gli altri editor, IndexedDB, SQL e permessi rimangono invariati.
+
+### Contratto: lettura, confronto, conferma
+
+Il custode espone readConflict / confirmConflict / cancelConflict. Sono ammessi solo con tentativo custodito in status:conflict, stessa attivazione, utente/calendario/generazione e snapshot base locale invariati. In status:uncertain non avviene alcuna lettura di riallineamento, né sostituzione del tentativo: rimane il solo replay originale.
+
+readConflict usa boundary.persistence.loadCalendarState sullo stesso ID, quindi il normale reader verificato con JWT ordinario e RPC read_calendar_snapshot. Non modifica stato, revisione, campi o proposta. Valida identità e revisione coerente/avanzata della risposta; una revoca/null, errore di rete o risposta obsoleta non prepara un'operazione. Le letture concorrenti dello stesso confronto condividono la Promise. La risposta privata è copiata, e il token di confronto non è ricostruibile da una copia dei suoi campi.
+
+Il controller mostra «Riallinea proposta» soltanto sul conflitto certo. Il dialogo esistente confronta turno originale, turno corrente sul server e proposta custodita, con sigla/descrizione e intervallo pertinenti. Distingue:
+
+- turno modificato da un'altra sessione;
+- turno invariato, ma revisione avanzata per altre modifiche al calendario;
+- turno eliminato, spostato, ambiguo o con modalità cambiata: proposta conservata, nessuna ricreazione/spostamento automatico e nessuna conferma applicabile;
+- tipologia/intervallo/sovrapposizioni non più compatibili: nessuna nuova operazione preparata.
+
+Annulla o Esc invalidano solo il confronto, lasciando proposta, vecchia operazione rifiutata, campi e base applicativa invariati. Nessun reload o retry implicito.
+
+Confermare produce un **nuovo handle e un nuovo operationId** contro la revisione appena letta. Riusa la stessa validazione della proposta: stesso ID/data/kind del turno, posizione presa dallo snapshot remoto, tipologie e altre giornate aggiornate preservate. L'ID rifiutato non viene riutilizzato con payload nuovo. Il controller installa come base soltanto i dati effettivamente letti dal server e la relativa revisione, non la proposta: questa resta separata e non salvata. È una lettura accettata esplicitamente, non una conferma di scrittura. La UI dice «proposta riallineata, ma non salvata» e mantiene Salva cloud disabled.
+
+Il nuovo tentativo è soltanto prepared. Non può essere replay prima di un primo invio, e non viene inviato dal dialogo. Un futuro comando di salvataggio richiederà un incarico dedicato. Se il server cambia nuovamente dopo la lettura, l'eventuale invio esplicito dovrà confrontare la revisione e potrà ricevere un altro conflitto; il confronto non riserva/locka il calendario per l'interazione UI.
+
+### Guardie, campi e accessibilità
+
+Il controller deduplica il percorso completo di lettura/dialogo, blocca preparazione/invio concorrenti e ricontrolla contesto e turno anche dopo la risposta e dopo la conferma del dialogo. Account/calendario/turno diversi, invalidazione o base mutata non possono pubblicare lo snapshot o preparare un ID tardivo. Non si installano risposte del vecchio account nel nuovo. Il ruolo e le policy server rimangono autorevoli.
+
+I campi dell'utente non vengono sostituiti dai valori remoti: il riepilogo del turno attuale e il riferimento dei valori già letti vengono aggiornati solo dopo conferma; anche eventuali nuovi valori digitati dopo il tentativo rifiutato restano distinti dalla proposta congelata. getProposal continua a restituire copie. Il reset generico conserva le guardie già previste per proposte pendenti; l'uscita dall'incertezza e il limite dopo reload del §43 restano invariati.
+
+La card di stato resta fuori dalle copie motion. La stessa live region comunica lettura/confronto, errore recuperabile e proposta riallineata non salvata. Il pulsante di riallineamento è nascosto nell'incertezza; Verifica esito non può essere usato per costruire un payload nuovo. Focus sul titolo stabile prima di disabilitare il pulsante, restituzione condizionata dopo annullamento, nessuno spostamento arbitrario se l'utente ha interagito altrove. Confronto e conferma riusano il dialogo W-D approvato; nessun nuovo effetto o parametro e nessuna dipendenza dal movimento ridotto.
+
+### Test scritti e distribuzione
+
+Sei nuovi test in cloud-edit-proposal.test.mjs: nuova revisione/nuovo ID senza invio, copie protette, turno eliminato/spostato/ambiguo/modalità cambiata, revisione avanzata per altri turni, annullamento, separazione dall'incertezza, deduplica, revoca/risposta obsoleta/base mutata e risposte tardive di altro account/calendario.
+
+Sette nuovi casi in manual-types.test.mjs: confronto del turno modificato e conferma senza salvataggio, annullamento e focus, eliminazione remota, doppio clic e turno invariato, sola verifica nell'incertezza, cambio account/calendario durante dialogo e cambio turno durante lettura. I trasporti e le letture snapshot dei nuovi casi sono controllati; non sono prove Data API, screen reader o browser reali. I test IndexedDB e readonly precedenti restano nella verifica mirata.
+
+Cache **turni-gloria-v74**, stesse **57 risorse**, per HTML/controller/custode modificati. Nessuna modifica alla strategia cache, all'attivazione differita, al callback di recupero o alle migrazioni.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/calendar-permissions.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun commit/push. Restano da verificare i test nuovi, focus/annunci reali, resa mobile/PWA e l'intero flusso verticale prima di una futura abilitazione di Salva cloud.
+
+### 44.1 Correzione del test pendente nel secondo confronto
+
+L'utente riferisce cancellazione di manual-types.test.mjs per Promise ancora pendente dopo circa 217 secondi. Il caso individuato dalla lettura del codice è `v74: cancelling comparison preserves draft, focus, old revision and old operation`: dopo la prima chiusura apre un secondo confronto con lo stesso titolo e invia Esc.
+
+Il helper waitForDialogTitle controllava solo il testo, che rimane nel DOM dopo close. Nel secondo passaggio poteva quindi risolversi prima che la lettura asincrona aprisse il nuovo dialogo: Esc arrivava senza richiesta attiva e non chiudeva il dialogo successivo. Il test attendeva poi la Promise di realign senza più un'azione che potesse risolverla. L'ultima riga di un altro file mostrata dal runner non identifica necessariamente il test pendente.
+
+Corretto soltanto il test: waitForDialogTitle richiede ora dialog.open e titolo corrispondente. Nessun aumento del numero di tentativi o timeout e nessuna asserzione rimossa. Aggiunto un caso del helper per titolo residuo chiuso e titolo errato aperto; rafforzato il caso ripetuto con verifica del dialogo aperto prima di Esc. Codice applicativo e cache v74 invariati. Nessun test o controllo sintattico/build/server/browser eseguito dall'assistente, nessun comando remoto, commit o push.
+
+Prima verifica a cura dell'utente: `node --test tests/manual-types.test.mjs`, poi `node --test`. La correzione resta da verificare mediante il resoconto dell'utente.
+
+## 45. Audit verticale di Modifica cloud e guardie v75 — abilitazione bloccata
+
+### Stato e perimetro
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. L'utente riferisce **400 test mirati e 1167 complessivi superati** per la v74, inclusa la correzione del helper di attesa dialoghi. Non sono risultati dell'audit v75 o di esecuzioni dell'assistente.
+
+Letti AGENTS, piano, Design System, specifica motion, permessi, apertura del dettaglio/calendario, bootstrap provider/persistence, controller Modifica, custode, router, gestione dei conflitti, lifecycle e guardie d'uscita. Audit statico e test di integrazione scritti, senza eseguirli. Nessun nuovo accesso remoto.
+
+### Percorso esaminato
+
+| Passaggio | Riscontro nel codice | Stato dopo l'intervento |
+| --- | --- | --- |
+| Apertura dal calendario | calendar.js nasconde le azioni con canWrite:false; app.js blocca openShiftFromCalendar e accesso ai pannelli editor cloud | Restano bloccati: non si allarga canWrite per abilitare tutte le mutazioni |
+| Preparazione | Controller costruisce il candidato del turno esistente; custode controlla ID/data/kind, tipi/intervalli/sovrapposizioni; router richiede owner/editor, calendario selezionato e identità dell'adattatore | API tecnica disponibile e testata per integrazione; viewer non prepara |
+| Invio | Handle/payload/revisione congelati; deduplica controller/router/adattatore; JWT del provider verificato | Aggiunta guardia fra campi correnti e proposta ancora non inviata |
+| Conferma | Ricevuta esatta e contesto validi, base non cambiata; custode installa una volta e controller aggiorna il riferimento dei campi già salvati | Conservato; nessun successo dedotto dalla semplice lettura |
+| Conflitto certo | Lettura/confronto/annullamento; nuova base e nuovo ID solo dopo conferma; nessuna seconda scrittura automatica | Conservato, con nuova protezione per campi diversi dal payload riallineato |
+| Esito incerto | Nuova prepare bloccata; solo replay originale; nuovi valori digitati restano separati | Conservato; la guardia dei campi NON modifica o sostituisce un replay incerto |
+| Uscita | Incertezza aveva una conferma dedicata; altre proposte cloud potevano essere cancellate dal lifecycle senza quella protezione | Corretta la custodia di proposte preparate/rifiutate e bozze successive a conferma |
+
+Le verifiche SQL/Data API comunicate in precedenza restano relative a backend/adattatore. Questo audit non le ripete e non certifica l'intero percorso UI su dispositivo.
+
+### Problema concreto 1: proposta preparata diversa dai campi
+
+Dopo prepare, e in particolare dopo riallineamento, il payload è intenzionalmente immutabile. I campi possono però contenere valori successivi. Il controller prima poteva inviare la proposta congelata al primo save pur mostrando valori diversi; il vecchio caso v71 dimostrava proprio tale comportamento. Non è un contratto sufficiente per abilitare un normale pulsante «Salva modifica».
+
+Ora il primo invio di una proposta in status:prepared richiede stessa data/ID/tipologia/modalità e stessi orari visibili. In caso contrario restituisce edit-proposal-changed, conserva entrambe le rappresentazioni, non invia RPC, non cambia revisione e non crea un ID sostitutivo. Il live status spiega che serve ripristinare o rivedere la proposta. restoreProposal esplicito, già presente nell'API tecnica, consente di ripristinare i valori custoditi e inviare poi lo stesso ID.
+
+Questo controllo non viene applicato al replay dell'incertezza: tale replay DEVE verificare il payload originale anche se l'utente ha digitato altro. La conferma installa il tentativo originale una sola volta e mantiene i nuovi campi come bozza non salvata; non genera una seconda operazione.
+
+**Blocco residuo preciso:** restoreProposal non ha un comando UI; manca la scelta accessibile fra ripristinare la proposta preparata e rivedere i campi come nuova proposta, con invalidazione esplicita solo di un tentativo sicuramente non inviato e relativa gestione del focus. Nel conflitto certo c'è il confronto, ma dopo la conferma di riallineamento si può ancora arrivare a questa divergenza. Non è stato aggiunto un salvataggio implicito né una riscrittura del payload per nascondere il problema.
+
+### Problema concreto 2: uscita dalle altre bozze cloud
+
+confirmExit proteggeva solo status:uncertain. Logout/cambio account, invece, chiamano questa API prima del clear del lifecycle: una proposta preparata o rifiutata, o nuovi campi dopo un successo già confermato, potevano quindi essere cancellati senza consenso. Nella navigazione ordinaria il reset poteva essere rifiutato dopo una conferma generica, senza una pulizia esplicita del custode.
+
+Aggiunta needsExitConfirmation per le sole bozze cloud correnti. Per proposte non inviate/rifiutate e nuovi valori non salvati, il controller mostra «Scartare la proposta cloud?»: annullamento conserva proposta e campi; conferma scarta solo la memoria dopo consenso. Non promette rollback di un risultato già confermato. L'esito incerto mantiene il proprio avviso sul possibile commit e la barriera di ricarica; non viene trattato come semplice bozza.
+
+Le stesse guardie sono usate da navigazione dei pannelli, cambio calendario e dal confirmExit già collegato ad accesso/logout. Non si aggiungono doppie conferme per la medesima bozza. Durante la conferma non si possono avviare altre prepare/save/replay o riallineamenti dal controller. Il refresh in background viene rinviato anche per una normale bozza cloud, per non cancellarla silenziosamente cambiando generazione.
+
+beforeunload avverte anche per una proposta cloud non ancora inviata; non consuma l'handle se l'utente rimane. pagehide non persistito invalida le proposte note senza RPC; bfcache conserva il contesto come prima. L'avviso del browser non è garantito. Scadenza urgente, chiusura del processo e reload restano limiti del contratto in memoria: non viene introdotta persistenza più ampia. Le bozze locali mantengono le proprie conferme e il percorso IndexedDB precedente.
+
+### Decisione di audit: Salva cloud NON abilitato
+
+Non sono stati allargati application-context.canWrite, calendar-permissions o la guardia globale per aprire i comandi cloud. Salva modifica resta disabled per owner/editor/viewer in cloud; Inserimento, Tipologie, eliminazioni, creazione/rinomina/import e altri comandi cloud restano bloccati. Gli owner/editor possono usare l'API tecnica del solo controller, come nei test; il lettore viene rifiutato da custode/router. Nessuna nuova UI di primo invio viene dichiarata completa.
+
+Prima dell'abilitazione serve chiudere il percorso di scelta fra campi e proposta preparata divergenti. Poi l'attivazione dovrà essere specifica per la modifica di un ID esistente (azione Modifica nel dettaglio, ingresso al pannello, listener Salva e completamento), senza usare canWrite come permesso globale. La revisione applicativa può avanzare su ricevuta confermata o accettazione esplicita di una nuova base letta; mai su risposta incerta. Un eventuale nuovo conflitto dopo la lettura rimane possibile e non autorizza retry automatici.
+
+### Test scritti e rischi residui
+
+Sei nuovi casi v75 audit in manual-types.test.mjs attraversano controller/custode/router/adattatore con trasporto controllato: apertura esistente per ruoli, successo tecnico, uscita da proposte preparate/conflittuali con annullamento e conferma, nuovi valori dopo rebase, nessun ID sostitutivo nell'incertezza, replay originale con nuova bozza, native page guard e collegamento delle guardie Auth/navigazione. Il vecchio caso dei campi modificati dopo prepare è rafforzato: prima nessun invio, poi ripristino esplicito e stesso ID. Non vengono rimosse asserzioni di dati/revisione/idempotenza. Le regressioni IndexedDB esistenti restano nella verifica mirata.
+
+Rischi ancora aperti: proposta solo in memoria, perdita dopo scadenza urgente/logout/reload espliciti, warning nativo non garantito su mobile, focus/annunci reali e distribuzione PWA da verificare. Nessuna prova del nuovo comportamento con JWT o dispositivi reali eseguita dall'assistente. Nessun nuovo requisito SQL o schema introdotto.
+
+Cache **turni-gloria-v75**, stesse **57 risorse**, per controller/bootstrap modificati; strategia rete-prima/offline e attivazione differita invariate.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun commit/push. Attendere esiti e approvazione del percorso mancante prima di rendere utilizzabile Salva cloud.
+
+## 46. Modifica: scelta fra proposta preparata e campi divergenti (v76, da verificare)
+
+### Stato e ambito
+
+Branch `5.-feature/sviluppo-cloud`, HEAD `a21990f703228830f5c0bbd5c9f61328f5dc491d` confermati; modifiche locali conservate. La v75 ha superato **406 test mirati e 1173 complessivi** secondo il resoconto dell'utente. Non sono risultati di questa implementazione.
+
+Letti AGENTS, piano §45, Design System, specifica motion, controller e custode. Un solo intervento: scelta UI esplicita nella card di Modifica quando un tentativo è preparato ma i campi non corrispondono al payload custodito. **Salva cloud resta disabilitato**; non viene aperto il primo invio dai pulsanti dell'app né modificato alcun altro editor.
+
+### Rappresentazione e azioni
+
+La card mostra due riepiloghi testuali distinti: «Valori del tentativo preparato» e «Modifiche successive nei campi», con tipologia e intervallo. Il secondo esplicita che quei valori non fanno parte del tentativo già preparato. La vista compare solo in status:prepared con divergenza; non appare durante invio, conflitto o esito incerto. Le descrizioni sono textContent e vengono svuotate appena il contesto/proposta non è più corrente, senza lasciare dati del vecchio utente nel confronto.
+
+- **Ripristina proposta preparata:** dialogo con entrambe le versioni, spiegazione dello scarto dei valori successivi e conferma esplicita. Solo dopo conferma i campi vengono sostituiti dai valori custoditi. ID, payload, revisione attesa e snapshot pubblicato restano invariati. Nessun invio.
+- **Rivedi con i valori dei campi:** dialogo con confronto e conferma «Usa i valori dei campi». I campi restano immutati; il custode può sostituire soltanto un tentativo sicuramente mai inviato con una nuova proposta preparata e un nuovo ID, contro la stessa base/revisione. Nessun salvataggio viene inviato. In caso di validazione/ID non disponibile il vecchio tentativo rimane custodito, senza perdere i nuovi campi.
+- **Annulla/Esc:** nessun cambiamento a campi, proposta, ID, revisione o dati. Nessuna preparazione o scrittura automatica.
+
+Le modifiche ai campi orari e alla tipologia di un tentativo ancora prepared aggiornano il confronto senza mutare il payload. Per i soli controlli di bozza pertinenti la guardia globale consente l'interazione; Save, eliminazioni, altri pannelli/mutazioni e permessi backend restano invariati. Il movimento di selezione e gli stati accessibili dei pulsanti usano il comportamento già esistente.
+
+### Contratto del custode
+
+Nuovo revisePrepared(entry), privo di rete: richiede status:prepared, sent:false, nessun invio/lettura concorrente e base/contesto ancora correnti. Riusa la validazione già prevista per ID/data/kind, tipologie, intervalli e sovrapposizioni; prepara il nuovo handle tramite il router e sostituisce il precedente solo dopo successo. Invalida i vecchi token di confronto e non espone l'handle precedente. Nessuna modifica di state.shifts, shiftTypes o calendarRevision. Nessun riuso di operationId con payload differente.
+
+Il guardiano del primo invio del §45 resta attivo: se i campi differiscono, save non invia nulla. La scelta UI serve proprio a risolvere esplicitamente quella divergenza, non ad aggirare la guardia. Un eventuale salvataggio futuro rimane un'altra azione esplicita e richiederà abilitazione separata.
+
+### Incertezza, contesto e risposte tardive
+
+In status:uncertain/saving le due scelte sono nascoste/rifiutate anche per eventi sintetici e API tecniche. revisePrepared rifiuta ogni tentativo già inviato; anche restoreProposal tecnico non sovrascrive i campi durante l'incertezza. «Verifica esito» continua a usare soltanto ID/body originali. Se conferma il tentativo originale mentre nei campi esistono modifiche successive, quelle modifiche restano una bozza distinta e non vengono inviate automaticamente.
+
+Il controller deduplica il dialogo di scelta e impedisce prepare/save/replay/riallineamento/uscita concorrenti. Cattura contesto, turno, operazione e impronta dei campi prima del dialogo; dopo la risposta ricontrolla tutto. Cambio account/calendario/generazione, reset o valori cambiati durante il confronto rendono la risposta obsoleta: niente ripristino tardivo, nuovo ID o pubblicazione. Le guardie d'uscita, beforeunload/pagehide e il limite dopo reload del §45 sono conservati.
+
+### Focus, annunci e motion
+
+Un'unica live region annuncia la divergenza per categoria, occupato, errori recuperabili e risultato della scelta. I riepiloghi dettagliati non sono altre live region e non vengono letti nuovamente per ogni carattere digitato. Il pulsante di origine porta il focus al titolo stabile prima di essere disabilitato; dopo annullamento/errori il ritorno avviene solo se l'utente non ha spostato il focus. Dopo successo la scelta scompare ma la card mantiene il messaggio e il titolo come riferimento stabile. I campi non vengono sovrascritti prima della conferma.
+
+Dialoghi con profilo W-D già approvato; supporting text e disclosure statici, nessuna nuova animazione/curva/durata. Nuovi controlli nella card fuori dalle copie motion; movimento ridotto e renderer locali conservati. La resa e l'accessibilità native restano da verificare sul browser/dispositivo.
+
+### Test scritti e distribuzione
+
+Due nuovi test del custode coprono sostituzione atomica di un tentativo non inviato, validazione fallita senza perdita, nessun invio automatico, ID diverso solo dopo scelta e rifiuto nell'incertezza/conflitto con replay originale invariato.
+
+Otto nuovi casi del controller attraversano custode/router/adattatore con trasporto controllato: riepiloghi distinti, annullamento/Esc, ripristino e focus, revisione esplicita e doppio clic, valori invalidi, tentativo incerto, cambi account/calendario e risposte tardive, campi cambiati durante dialogo, scelta tipologia e nuova preparazione dopo riallineamento. Nessuna esecuzione dell'assistente, prova Data API nuova o certificazione con screen reader/PWA.
+
+Cache **turni-gloria-v76**, stesse **57 risorse**, per HTML/controller/custode/guardia modificati. Nessuna modifica a strategia SW, SQL, IndexedDB, recupero password o dipendenze. Non è stato attivato il flusso di salvataggio cloud dalla UI.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/persistence-router-save.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente. Nessun commit/push. Attendere esiti prima di un incarico distinto di audit/abilitazione del solo flusso Modifica cloud.
+
+## 47. v77 — Salva cloud nel solo flusso Modifica turno
+
+### Stato e perimetro
+
+L'utente comunica per la v76 **416 test mirati e 1183 complessivi superati**. Questi esiti riguardano la revisione precedente, non certificano la v77. In questo intervento i test sono stati scritti, **non eseguiti**; nessun controllo sintattico, build, server, browser o comando remoto avviato.
+
+**Salva cloud è ora collegato e abilitabile** esclusivamente in Modifica di un turno esistente: contesto Supabase corrente, calendario selezionato con revisione valida, ruolo owner/editor, ID univoco nella data caricata, modalità invariata e campi modificati o proposta preparata identica ai campi. La capacità `canEditExistingShifts` resta distinta da `canWrite`, che rimane falso per il cloud. Il dettaglio del calendario offre Modifica, non Aggiungi. Eliminazione resta nascosta e bloccata; Inserimento, Tipologie, backup/import e altri comandi cloud conservano le guardie. La persistenza legacy cloud resta in sola lettura; nessuna modifica a SQL, IndexedDB, recupero password o dipendenze.
+
+### Contratto effettivo
+
+- Il pulsante passa dal custode, dal router esplicito e dal writer del bootstrap già presenti; non esiste un salvataggio alternativo diretto dalla UI. L'operazione condivisa impedisce navigazioni concorrenti, e il task UI viene registrato prima di preparare il payload: doppio clic non alloca un secondo ID.
+- La proposta è costruita dai campi visibili, con validazione di tipologia/intervallo/conflitti già presente. Una proposta preparata divergente richiede le scelte esplicite della v76; Salva non può inviarla di nascosto. Un errore di validazione conserva i campi e annuncia che nulla è stato inviato.
+- Nessun aggiornamento ottimistico: dati e revisione sono installati dal custode una sola volta dopo ricevuta confermata nel contesto corrente. Il completamento riusa la Shared Axis X dell'editor già approvata; focus al comando di ritorno se la sezione è ancora attiva. Nuovi valori comparsi nei campi durante l'attesa restano una bozza visibile, senza completamento che li nasconda.
+- Conflitto certo: Salva bloccato, lettura e confronto espliciti tramite Riallinea proposta. La conferma aggiorna la base e prepara un nuovo ID contro la revisione letta, senza invio. Occorre poi premere Salva; eventuale divergenza dei campi richiede ancora la scelta esplicita.
+- Esito incerto: Salva bloccato; solo Verifica esito ripete lo stesso ID e identico payload. Nessuna nuova operazione automatica. Ricevuta confermata aggiorna lo stato una sola volta; una risposta tardiva dopo logout, cambio account, calendario o generazione non viene pubblicata.
+- Gli errori certi non mostrano completamento: proposta conservata e percorso di ricarica/rilettura. La revoca è comunque verificata dal server; il ruolo mostrato dal client non sostituisce l'autorizzazione RPC.
+- Uscita con bozza richiede conferma; durante invio/replay l'uscita applicativa è bloccata. Con esito incerto viene esplicitato il possibile commit remoto: uscire non annulla la richiesta. L'handle è solo in memoria; dopo chiusura/reload occorre autenticarsi e rileggere il calendario prima di modificare ancora. Nessuna promessa di recupero della proposta dopo reload.
+
+### Copertura predisposta e limiti
+
+Nuovi casi in `tests/manual-types.test.mjs` attraversano pulsante, controller, custode, router e adattatore con trasporto controllato: owner/editor, lettore, target eliminato, successo/focus/completamento, doppio clic, nuovi campi durante l'attesa, incertezza/replay invariato, conflitto/riallineamento con nuovo ID, rifiuto server, cambio account/calendario, divergenza/annullamento dell'uscita e regressione del salvataggio locale. Test permessi per la capacità limitata e revisione valida. Le prove precedenti su uscita/logout/pagehide e guardie degli altri editor restano pertinenti; non sono state rieseguite dall'assistente.
+
+Cache **turni-gloria-v77**, stesse **57 risorse**, strategia network-first e attivazione differita invariate. Nessuna nuova migrazione o prova Data API in questo intervento. Restano da verificare browser, focus nativo, tastiera, screen reader, smartphone/PWA, rete reale e concorrenza reale. I test controllati non certificano questi comportamenti sui dispositivi.
+
+### Procedura manuale su turni-dev con soli dati sintetici
+
+Non eseguire sul progetto di produzione. Pubblicare prima la revisione nel client cloud di sviluppo con il normale percorso approvato dall'utente (non effettuato qui), senza Bypass for network; controllare la v77. Servono account sintetici già esistenti: owner, editor e viewer, non account personali. Non condividere JWT, intestazioni Authorization o password.
+
+Poiché la UI non crea ancora calendari/turni cloud, predisporre **una sola fixture** nel SQL Editor di `turni-dev` (`duksuhxqrdbzqojnbjku`). Il ruolo amministrativo serve esclusivamente a predisporre/rimuovere la fixture, mai a provare i permessi. Sostituire i tre UUID segnaposto con ID Auth degli account sintetici; non usare un calendario reale. L'INSERT, senza upsert, deve fallire se l'ID è già presente: in quel caso fermarsi e non toccare la riga esistente.
+
+```sql
+begin;
+insert into public.calendars (id, owner_id, name)
+values ('77777777-7777-4777-8777-777777770077', '<OWNER_AUTH_UUID>'::uuid, 'Collaudo sintetico v77');
+insert into public.calendar_members (calendar_id, user_id, role) values
+('77777777-7777-4777-8777-777777770077', '<EDITOR_AUTH_UUID>'::uuid, 'editor'),
+('77777777-7777-4777-8777-777777770077', '<VIEWER_AUTH_UUID>'::uuid, 'viewer');
+insert into public.shift_types (calendar_id, id, code, description, color, "position") values
+('77777777-7777-4777-8777-777777770077', 'v77-type', 'S77', 'Turno sintetico', '#6750a4', 0);
+insert into public.shifts (calendar_id, id, day, kind, type_id, start_time, end_time, end_day, "position") values
+('77777777-7777-4777-8777-777777770077', 'v77-shift', '2026-12-01', 'timed', 'v77-type', '08:00', '12:00', '2026-12-01', 0);
+commit;
+```
+
+1. Accedere come owner dal client di sviluppo, scegliere il calendario sintetico, raggiungere dicembre 2026 e aprire il giorno 1. Atteso: Modifica disponibile, nessuna aggiunta/eliminazione cloud utilizzabile. Aprire il turno e cambiare inizio da 08:00 a 09:00: Salva diventa disponibile. Salvare (anche doppio clic): una sola revisione aggiunta, completamento soltanto dopo conferma. Tornare e ricaricare il calendario: 09:00–12:00 persistito.
+2. Ripetere come editor, modificando inizio a 10:00; come viewer verificare lettura senza comando Modifica/Salva utilizzabile. Inserimento, Tipologie, eliminazioni e altri comandi restano bloccati per tutti i ruoli cloud. Verificare anche che il provider locale continui a salvare normalmente, usando soltanto dati locali di prova.
+3. Per il conflitto aprire lo stesso turno in due contesti owner/editor. Salvare il primo; salvare poi la proposta del secondo caricata prima. Atteso: conflitto senza perdita dei campi, Salva bloccato. Riallinea mostra turno originale, aggiornato e proposta. Annulla conserva la proposta; conferma legge/prepara ma non salva. Se i campi divergono, usare la scelta esplicita; un nuovo Salva usa la revisione aggiornata.
+4. Per l'incertezza preferire prima i test controllati: in browser un'interruzione di rete non prova se il commit sia avvenuto. Se si verifica un esito incerto reale, controllare che resti solo Verifica esito; al ripristino rete il replay deve confermare o mantenere l'incertezza, senza generare un nuovo tentativo. Uscire deve avvertire del possibile commit; dopo reload rileggere il calendario prima di riprovare. Non inviare log di rete con credenziali.
+5. Verificare annullamento delle conferme, cambio turno/calendario, logout, focus, annunci, tastiera mobile, scroll, movimento ridotto e ritorno al calendario. Le risposte tardive non devono cambiare il nuovo contesto. Queste prove sono ancora aperte.
+6. Terminato il collaudo, rimuovere soltanto la fixture sintetica e le sue ricevute. Controllare l'ID/nome/proprietario prima di eseguire; nessun dato applicativo personale coinvolto.
+
+```sql
+begin;
+do $$ begin
+  if exists (select 1 from public.calendars where id = '77777777-7777-4777-8777-777777770077'
+    and (name <> 'Collaudo sintetico v77' or owner_id <> '<OWNER_AUTH_UUID>'::uuid)) then
+    raise exception 'Fixture non riconosciuta: nessuna rimozione';
+  end if;
+end $$;
+delete from public.operation_receipts where calendar_id = '77777777-7777-4777-8777-777777770077';
+delete from public.shifts where calendar_id = '77777777-7777-4777-8777-777777770077';
+delete from public.shift_types where calendar_id = '77777777-7777-4777-8777-777777770077';
+delete from public.calendars where id = '77777777-7777-4777-8777-777777770077';
+commit;
+select (select count(*) from public.calendars where id = '77777777-7777-4777-8777-777777770077') as calendars,
+       (select count(*) from public.calendar_members where calendar_id = '77777777-7777-4777-8777-777777770077') as members,
+       (select count(*) from public.shift_types where calendar_id = '77777777-7777-4777-8777-777777770077') as types,
+       (select count(*) from public.shifts where calendar_id = '77777777-7777-4777-8777-777777770077') as shifts,
+       (select count(*) from public.operation_receipts where calendar_id = '77777777-7777-4777-8777-777777770077') as receipts;
+```
+
+Atteso: tutti i conteggi zero. Nessuna fixture è stata creata né rimossa dall'assistente.
+
+### Comandi a cura dell'utente
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/persistence-router-save.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```

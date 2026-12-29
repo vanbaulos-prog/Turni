@@ -99,7 +99,7 @@ select pg_temp.ok((select count(*) = 1 from public.profiles where user_id = '000
   'failed account deletion rolls back profile cascade') as check;
 insert into public.operation_receipts(actor_id, operation_id, operation_kind, calendar_id, payload_hash, result)
 values ('00000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000002', 'save-calendar',
-  '10000000-0000-4000-8000-000000000001', decode(repeat('06',32),'hex'), '{"ok":true}');
+  '10000000-0000-4000-8000-000000000001', decode(repeat('06',32),'hex'), '{"ok":true,"revision":1}');
 select pg_temp.expect_sqlstate($q$delete from public.calendars where id = '10000000-0000-4000-8000-000000000001'$q$,
   '23503,23001', 'receipt prevents unplanned calendar purge') as check;
 delete from public.operation_receipts where operation_id = '30000000-0000-4000-8000-000000000002';

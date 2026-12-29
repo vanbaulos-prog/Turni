@@ -3,6 +3,8 @@ import { dialog } from './dialog.js';
 import { createSharedAxisStepTransition, createFadeThroughTransition } from '../services/motion.js';
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { findActiveTypeCodeDuplicate, getUsableActiveTypes, isUsableTypeRecord, isValidTypeColor } from '../services/type-utils.js';
+import { createCloudEditProposal } from '../services/cloud-edit-proposal.js';
+import { canEditCloudShift } from '../services/calendar-permissions.js';
 
 function isTypeRecord(type) {
   return type !== null && typeof type === 'object' && !Array.isArray(type);
@@ -60,8 +62,170 @@ function trackCalendarOperations(state) {
   };
 }
 
-export function createEditController(state, saveState, returnAfterDeletion, operationCoordinator, recoverConflict) {
+export function createEditController(state, saveState, returnAfterDeletion, operationCoordinator, recoverConflict, {
+  cloudBoundary = null, enableCloudEdit = false, pageTarget = globalThis.window, reloadPage = () => globalThis.location?.reload()
+} = {}) {
   const calendarOperations = trackCalendarOperations(state);
+  const cloudProposal = cloudBoundary ? createCloudEditProposal({ state, boundary: cloudBoundary }) : null;
+  let cloudTask = null;
+  let cloudUiTask = null;
+  let confirmedCloudOperation = null;
+  let outcomeLost = false;
+  let wasUncertain = false;
+  let outcomeConfirmed = false;
+  let exitTask = null;
+  let conflictTask = null;
+  let outcomeRebased = false;
+  let conflictMessage = '';
+  let proposalChoiceTask = null;
+  let proposalChoiceNotice = '';
+  let proposalChoiceError = '';
+  const outcomePanel = document.getElementById('editCloudOutcome');
+  const outcomeStatus = document.getElementById('editCloudOutcomeStatus');
+  const outcomeTitle = document.getElementById('editCloudOutcomeTitle');
+  const verifyOutcome = document.getElementById('verifyCloudEditOutcome');
+  const reloadOutcome = document.getElementById('reloadCloudEditOutcome');
+  const realignOutcome = document.getElementById('realignCloudEditProposal');
+  const proposalChoice = document.getElementById('editCloudProposalChoice');
+  const preparedValues = document.getElementById('editCloudPreparedValues');
+  const currentValues = document.getElementById('editCloudCurrentValues');
+  const restorePrepared = document.getElementById('restoreCloudEditProposal');
+  const revisePrepared = document.getElementById('reviseCloudEditProposal');
+  function hasUncertainOutcome() {
+    return cloudProposal?.getProposal()?.status === 'uncertain'
+      || (!!cloudTask && wasUncertain);
+  }
+  function needsCloudExitConfirmation() {
+    return cloudBoundary?.applicationContext.getContext()?.backend === 'supabase'
+      && (cloudProposal?.hasPendingChanges() || hasPendingEditFields());
+  }
+  function fieldsMatchProposal(proposal) {
+    return !!proposal && proposal.date === editDateKey && proposal.shiftId === editEntryId
+      && editSelected === proposal.proposed.typeId
+      && loadedEditFields?.timed === (proposal.proposed.kind === 'timed')
+      && (proposal.proposed.kind !== 'timed' || (document.getElementById('editStartTime').value === proposal.proposed.startTime
+        && document.getElementById('editEndTime').value === proposal.proposed.endTime));
+  }
+  function candidateForPrepared(proposal) {
+    const candidate = { ...proposal.proposed, typeId: editSelected };
+    if (candidate.kind === 'timed') {
+      candidate.startTime = document.getElementById('editStartTime').value;
+      candidate.endTime = document.getElementById('editEndTime').value;
+      delete candidate.endDate;
+      const interval = getShiftInterval(proposal.date, candidate);
+      if (interval.valid && interval.endDate !== proposal.date) candidate.endDate = interval.endDate;
+    }
+    return candidate;
+  }
+  function describeCandidateFields(candidate) {
+    return describeEntry(candidate.kind === 'timed' ? { ...candidate,
+      startTime: candidate.startTime || 'inizio non impostato', endTime: candidate.endTime || 'fine non impostata' } : candidate);
+  }
+  function fieldFingerprint() {
+    return JSON.stringify([editDateKey, editEntryId, editSelected, loadedEditFields?.timed,
+      document.getElementById('editStartTime').value, document.getElementById('editEndTime').value]);
+  }
+  function syncOutcome() {
+    syncSaveGuard();
+    if (!outcomePanel) return;
+    const proposal = cloudProposal?.getProposal();
+    if (proposal?.status === 'uncertain') wasUncertain = true;
+    if (!proposal && wasUncertain) outcomeLost = true;
+    const changedPreparedFields = proposal?.status === 'prepared' && !fieldsMatchProposal(proposal);
+    if (proposalChoice) {
+      proposalChoice.hidden = !changedPreparedFields || outcomeLost;
+      preparedValues.textContent = changedPreparedFields && !outcomeLost
+        ? `Valori del tentativo preparato: ${describeEntry(proposal.proposed)}.` : '';
+      currentValues.textContent = changedPreparedFields && !outcomeLost
+        ? `Modifiche successive nei campi: ${describeCandidateFields(candidateForPrepared(proposal))}. Non fanno parte del tentativo preparato.` : '';
+      if (restorePrepared) restorePrepared.disabled = !!cloudTask || !!conflictTask || !!exitTask || !!proposalChoiceTask;
+      if (revisePrepared) revisePrepared.disabled = !!cloudTask || !!conflictTask || !!exitTask || !!proposalChoiceTask;
+    }
+    const visible = !!cloudBoundary && (outcomeLost || wasUncertain || outcomeConfirmed || outcomeRebased
+      || proposalChoiceError || (proposal && proposalChoiceNotice) || changedPreparedFields || proposal?.status === 'saving' || proposal?.status === 'conflict' || proposal?.status === 'rejected');
+    outcomePanel.hidden = !visible;
+    if (!visible) { outcomeStatus.textContent = ''; return; }
+    const message = outcomeLost
+      ? 'Il tentativo non è più recuperabile in questa pagina. Il salvataggio potrebbe essere avvenuto. Ricarica, accedi e riapri il calendario per leggerne lo stato; nessun nuovo invio viene eseguito.'
+      : proposalChoiceTask ? 'Confronto tra proposta preparata e valori dei campi. Nessun salvataggio viene inviato.'
+      : conflictTask ? 'Lettura del calendario aggiornato e confronto della proposta. Nessuna modifica viene inviata.'
+      : cloudTask ? (wasUncertain ? 'Verifica dell’esito in corso. Non viene creato un nuovo salvataggio.' : 'Salvataggio in corso. Attendi la conferma; la proposta resta conservata.')
+      : outcomeConfirmed ? 'Salvataggio confermato. Dati e revisione sono stati aggiornati una sola volta.'
+      : proposalChoiceError ? proposalChoiceError
+      : changedPreparedFields ? 'I campi differiscono dalla proposta preparata. Nessun invio è stato eseguito: occorre ripristinare o rivedere la proposta prima di salvarla. Salva cloud resta disabilitato.'
+      : proposalChoiceNotice && proposal ? proposalChoiceNotice
+      : outcomeRebased ? 'Proposta riallineata alla revisione letta, ma non salvata. Salva cloud resta disabilitato; nessun secondo salvataggio è stato inviato.'
+      : proposal?.status === 'conflict' ? conflictMessage || 'Conflitto certo: il tentativo è stato rifiutato. La proposta è conservata. Usa Riallinea proposta per confrontarla con il calendario aggiornato.'
+      : proposal?.status === 'rejected' ? 'Verifica non riuscita. La proposta è conservata. Ricarica e rileggi il calendario prima di modificare ancora.'
+      : 'Esito non confermato: i dati potrebbero essere già salvati. La proposta è conservata. Usa Verifica esito per controllare lo stesso tentativo.';
+    const displayedMessage = enableCloudEdit && !changedPreparedFields
+      ? message.replaceAll('Salva cloud resta disabilitato', 'Usa Salva per inviare esplicitamente la proposta') : message;
+    if (outcomeStatus.textContent !== displayedMessage) outcomeStatus.textContent = displayedMessage;
+    verifyOutcome.disabled = !!cloudTask || outcomeLost || !hasUncertainOutcome();
+    verifyOutcome.hidden = proposal?.status === 'conflict' || outcomeRebased;
+    if (realignOutcome) {
+      realignOutcome.hidden = proposal?.status !== 'conflict' || outcomeLost;
+      realignOutcome.disabled = !!cloudTask || !!conflictTask;
+    }
+    reloadOutcome.disabled = !!cloudTask || !!conflictTask || !!proposalChoiceTask;
+    outcomePanel.setAttribute('aria-busy', String(!!cloudTask || !!conflictTask || !!proposalChoiceTask));
+  }
+  function loseOutcome() {
+    proposalChoiceNotice = '';
+    proposalChoiceError = '';
+    const lost = cloudProposal?.leave();
+    outcomeLost = lost?.mayHaveCommitted === true || outcomeLost || wasUncertain;
+    wasUncertain = false;
+    outcomeConfirmed = false;
+    syncOutcome();
+  }
+  function discardKnownCloudDraft() {
+    proposalChoiceNotice = '';
+    proposalChoiceError = '';
+    cloudProposal?.leave();
+    wasUncertain = false;
+    outcomeConfirmed = false;
+    outcomeRebased = false;
+    conflictMessage = '';
+    syncOutcome();
+  }
+  function confirmCloudExit() {
+    if (cloudUiTask || cloudTask || conflictTask || proposalChoiceTask) return Promise.resolve(false);
+    if (!needsCloudExitConfirmation()) return Promise.resolve(true);
+    if (exitTask) return exitTask;
+    const uncertain = hasUncertainOutcome();
+    const context = cloudBoundary.applicationContext.getContext();
+    exitTask = dialog.confirm(uncertain ? { title: 'Uscire con esito non verificato?',
+      message: 'I dati potrebbero essere già stati salvati. Uscendo perdi la possibilità di verificare questo tentativo e la proposta in memoria. Non annulli la richiesta: prima di modificare ancora ricarica e riapri il calendario per leggerne lo stato.',
+      secondaryText: 'Resta e verifica', primaryText: 'Esci senza annullare il salvataggio'
+    } : { title: 'Scartare la proposta cloud?',
+      message: 'La proposta non salvata e gli eventuali nuovi valori nei campi andranno persi. Nessun nuovo salvataggio viene inviato. Puoi restare per conservarli.',
+      secondaryText: 'Resta qui', primaryText: 'Scarta proposta e continua'
+    }).then(confirmed => {
+      if (!cloudBoundary.applicationContext.isCurrent(context)) return false;
+      if (!confirmed) return false;
+      if (uncertain) loseOutcome();
+      else discardKnownCloudDraft();
+      return true;
+    }).finally(() => { exitTask = null; });
+    return exitTask;
+  }
+  const cloudFailure = code => ({ ok: false, code, outcome: 'not-sent' });
+  const cloudUiBlocked = () => !!cloudBoundary && cloudBoundary.applicationContext.getContext()?.backend !== 'local';
+  function syncSaveGuard() {
+    if (cloudBoundary) document.getElementById('saveEdit').disabled = cloudUiBlocked() && !canSaveCloudEdit();
+  }
+  function canSaveCloudEdit() {
+    if (!enableCloudEdit || !canEditCloudShift(state, cloudBoundary?.applicationContext.getContext())
+      || !loadedEditFields?.cloudContext || !cloudBoundary.applicationContext.isCurrent(loadedEditFields.cloudContext)
+      || !loadedEditFields.isCurrent() || outcomeLost || cloudUiTask || cloudTask || conflictTask || exitTask || proposalChoiceTask) return false;
+    const matches = getEntriesById(editEntryId);
+    if (matches.length !== 1 || matches[0].date !== editDateKey
+      || loadedEditFields.timed !== (matches[0].entry.kind === 'timed')) return false;
+    const proposal = cloudProposal.getProposal();
+    if (proposal && !['prepared', 'confirmed'].includes(proposal.status)) return false;
+    return proposal?.status === 'prepared' ? fieldsMatchProposal(proposal) : hasPendingEditFields();
+  }
   const stepMotion = createSharedAxisStepTransition(
     document.getElementById('editStepBody'), document.getElementById('editStepViewport')
   );
@@ -74,11 +238,13 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   const pendingDeletionIds = new Set();
 
   function hasPendingChanges() {
-    return pendingDeletionIds.size > 0 || hasPendingEditFields();
+    return cloudProposal?.hasPendingChanges() || pendingDeletionIds.size > 0 || hasPendingEditFields();
   }
 
   function hasPendingEditFields() {
     if (!loadedEditFields) return false;
+    if (loadedEditFields.cloudContext && cloudBoundary
+      && !cloudBoundary.applicationContext.isCurrent(loadedEditFields.cloudContext)) return false;
     if (editSelected !== loadedEditFields.typeId) return true;
     return loadedEditFields.timed
       && (document.getElementById('editStartTime').value !== loadedEditFields.startTime
@@ -86,6 +252,16 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   function resetTransientState() {
+    // Generic same-context navigation cannot discard an unresolved cloud handle.
+    if (cloudProposal?.hasPendingChanges()) return false;
+    if (cloudTask || wasUncertain) outcomeLost = true;
+    outcomeConfirmed = false;
+    outcomeRebased = false;
+    conflictMessage = '';
+    cloudProposal?.leave();
+    confirmedCloudOperation = null;
+    proposalChoiceNotice = '';
+    proposalChoiceError = '';
     calendarOperations.reset();
     editDateKey = null;
     editSelected = null;
@@ -99,6 +275,9 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     document.getElementById('currentShift').textContent = '';
     renderShiftEntries([]);
     document.getElementById('editChoices').replaceChildren();
+    syncSaveGuard();
+    syncOutcome();
+    return true;
   }
 
   function renderShiftEntries(currentShift) {
@@ -146,13 +325,14 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     const fields = document.getElementById('editTimedFields');
     const isTimed = entry?.kind === 'timed';
     fields.hidden = !isTimed;
-    document.getElementById('deleteSelectedShift').hidden = !entry;
+    document.getElementById('deleteSelectedShift').hidden = !entry || cloudUiBlocked();
     const startTime = document.getElementById('editStartTime');
     const endTime = document.getElementById('editEndTime');
     startTime.value = isTimed ? entry.startTime || '' : '';
     endTime.value = isTimed ? entry.endTime || '' : '';
     loadedEditFields = entry ? {
       isCurrent: calendarOperations.capture(),
+      cloudContext: cloudBoundary?.applicationContext.getContext(),
       typeId: entry.typeId,
       timed: isTimed,
       startTime: startTime.value,
@@ -175,8 +355,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     });
   }
 
-  function describeEntry(entry) {
-    const type = state.shiftTypes.find(item => isTypeRecord(item) && item.id === entry?.typeId);
+  function describeEntry(entry, types = state.shiftTypes) {
+    const type = types.find(item => isTypeRecord(item) && item.id === entry?.typeId);
     const typeLabel = type
       ? `${typeof type.code === 'string' ? type.code : entry.typeId} – ${typeof type.description === 'string' ? type.description : 'descrizione non disponibile'}`
       : String(entry?.typeId ?? 'tipologia non disponibile');
@@ -310,8 +490,10 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       button.addEventListener('click', () => {
         if (document.getElementById('editEntry').style.display === 'none'
           || !Array.from(container.children).includes(button)) return;
+        if (cloudProposal?.hasPendingChanges() && cloudProposal.getProposal()?.status !== 'prepared') return;
         editSelected = type.id;
         showChoices();
+        if (cloudBoundary) { proposalChoiceError = ''; syncOutcome(); }
       });
       container.appendChild(button);
     });
@@ -319,9 +501,12 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   function open() {
+    if (loadedEditFields?.cloudContext && cloudBoundary
+      && !cloudBoundary.applicationContext.isCurrent(loadedEditFields.cloudContext)) resetTransientState();
     hideSections();
     document.getElementById('editSetup').style.display = 'block';
     document.getElementById('editDate').value = state.selectedKey;
+    syncSaveGuard();
   }
 
   async function resolveShift(date, id) {
@@ -347,6 +532,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   async function selectShift(date, id, trigger, direct) {
+    if (loadedEditFields?.cloudContext && cloudBoundary
+      && !cloudBoundary.applicationContext.isCurrent(loadedEditFields.cloudContext)) resetTransientState();
     let motionTicket;
     let detailsTicket;
     let detailsChanged = false;
@@ -391,7 +578,15 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
         let match = await resolveShift(date, id);
         if (!canContinue() || !match) return trigger;
         const sameShift = editDateKey === date && editEntryId === id;
-        const pending = direct ? hasPendingChanges() : hasPendingEditFields();
+        const cloudPending = cloudProposal?.hasPendingChanges();
+        // No generic "discard" confirmation is sufficient for an uncertain commit.
+        if (cloudPending && (!sameShift || loadedEditFields?.timed !== (match.entry.kind === 'timed'))) {
+          if (fromSetup) dateField.value = editDateKey;
+          if (hasUncertainOutcome()) await dialog.warning({ title: 'Esito non verificato',
+            message: 'La proposta resta associata al turno attuale. Usa Verifica esito oppure ricarica la pagina e rileggi il calendario prima di cambiare turno. Il salvataggio potrebbe essere già avvenuto.' });
+          return;
+        }
+        const pending = cloudPending || (direct ? hasPendingChanges() : hasPendingEditFields());
         const sameKind = loadedEditFields?.timed === (match.entry.kind === 'timed');
         const preserveProposal = pending && sameShift && sameKind;
 
@@ -431,6 +626,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
         document.getElementById('currentShift').textContent = 'Turno attuale: ' + describeEntry(match.entry);
         const activeButton = renderShiftEntries(match.entries);
         showChoices();
+        syncSaveGuard();
         direct?.onOpen();
         detailsChanged = changedRecord;
         return activeButton;
@@ -508,6 +704,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   document.getElementById('deleteSelectedShift').addEventListener('click', async () => {
+    if (cloudUiBlocked()) return;
     const isCurrent = calendarOperations.capture();
     const operation = await operationCoordinator.run(async () => {
     if (!isCurrent()) return;
@@ -593,6 +790,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   });
 
   document.getElementById('saveEdit').addEventListener('click', async () => {
+    if (cloudUiBlocked()) return saveCloudFromUI(false);
     detailsMotion.cancel();
     const motionTicket = document.getElementById('editEntry').style.display !== 'none'
       ? stepMotion.prepare(1) : null;
@@ -727,7 +925,296 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     } finally { stepMotion.discard(motionTicket); }
   });
 
-  return { open, openForShift, hasPendingChanges, resetTransientState };
+  // Only this explicit UI path can start a cloud edit. Recovery replays the
+  // immutable attempt; neither conflict review nor proposal choice sends it.
+  function saveCloudFromUI(replay) {
+    if (cloudUiTask) return cloudUiTask;
+    if (!enableCloudEdit || !canEditCloudShift(state, cloudBoundary?.applicationContext.getContext())
+      || !loadedEditFields?.isCurrent() || !cloudBoundary.applicationContext.isCurrent(loadedEditFields.cloudContext)
+      || outcomeLost || cloudTask || conflictTask || exitTask || proposalChoiceTask
+      || (replay ? !hasUncertainOutcome() : !canSaveCloudEdit())) return Promise.resolve(cloudFailure('cloud-edit-unavailable'));
+    const context = loadedEditFields.cloudContext;
+    const date = editDateKey, id = editEntryId;
+    const originFocus = document.activeElement;
+    const current = () => cloudBoundary.applicationContext.isCurrent(context)
+      && loadedEditFields?.isCurrent() && editDateKey === date && editEntryId === id;
+    detailsMotion.cancel();
+    const ticket = stepMotion.prepare(1);
+    // Defer execution until the task is installed: reentrant clicks cannot
+    // allocate another operation, even while the coordinator toggles controls.
+    const task = Promise.resolve().then(() => operationCoordinator.run(async () => {
+      if (!current()) return cloudFailure('stale-context');
+      const pending = cloudProposal.getProposal();
+      if (!replay && (!pending || pending.status === 'confirmed')) {
+        outcomeConfirmed = false;
+        proposalChoiceError = '';
+        const prepared = prepareCloudEdit();
+        if (!prepared.ok) {
+          proposalChoiceError = 'Proposta non valida: controlla tipologia, orari e sovrapposizioni. Nessun dato è stato inviato.';
+          syncOutcome();
+          outcomeTitle?.focus();
+          return prepared;
+        }
+      }
+      return sendCloudEdit(replay);
+    })).then(operation => {
+      const result = operation.result;
+      if (!current()) return result;
+      if (result?.ok && cloudBoundary.cloudSave.isCurrent(result)
+        && cloudProposal.getProposal()?.status === 'confirmed' && !hasPendingEditFields()) {
+        const selected = parseKey(date);
+        state.selectedKey = date; state.shownYear = selected.getFullYear(); state.shownMonth = selected.getMonth();
+        hideSections();
+        document.getElementById('editDone').style.display = 'block';
+        stepMotion.play(ticket);
+        const target = document.getElementById('returnAfterEdit');
+        if (!document.getElementById('appDialog').open && target.isConnected && !target.disabled
+          && document.getElementById('editPanel').classList.contains('active') && target.getClientRects().length) target.focus();
+      } else if (result && !result.ok && originFocus === document.getElementById('saveEdit')
+        && (document.activeElement === originFocus || document.activeElement === document.body)) {
+        outcomeTitle?.focus();
+      }
+      return result;
+    }).finally(() => {
+      if (cloudUiTask === task) cloudUiTask = null;
+      stepMotion.discard(ticket);
+      syncOutcome();
+    });
+    cloudUiTask = task;
+    syncOutcome();
+    return task;
+  }
+  function prepareCloudEdit() {
+    if (conflictTask || exitTask || proposalChoiceTask) return cloudFailure('operation-pending');
+    if (outcomeLost) return cloudFailure('cloud-edit-reload-required');
+    if (!cloudProposal || !loadedEditFields?.cloudContext
+      || !cloudBoundary.applicationContext.isCurrent(loadedEditFields.cloudContext)
+      || !loadedEditFields.isCurrent()) return cloudFailure('cloud-edit-context-required');
+    const matches = getEntriesById(editEntryId);
+    if (matches.length !== 1 || matches[0].date !== editDateKey) return cloudFailure('invalid-edit-target');
+    const previous = cloudProposal.getProposal();
+    if (previous?.status === 'confirmed') cloudProposal.leave();
+    const candidate = { ...matches[0].entry, typeId: editSelected };
+    if (candidate.kind === 'timed') {
+      candidate.startTime = document.getElementById('editStartTime').value;
+      candidate.endTime = document.getElementById('editEndTime').value;
+      delete candidate.endDate;
+      const interval = getShiftInterval(editDateKey, candidate);
+      if (!interval.valid) return cloudFailure('invalid-interval');
+      if (interval.endDate !== editDateKey) candidate.endDate = interval.endDate;
+    }
+    const result = cloudProposal.prepare({ date: editDateKey, shiftId: editEntryId, entry: candidate });
+    if (result.ok) { outcomeConfirmed = false; proposalChoiceNotice = ''; proposalChoiceError = ''; syncOutcome(); }
+    return result;
+  }
+  function sendCloudEdit(replay) {
+    if (conflictTask || exitTask || proposalChoiceTask) return Promise.resolve(cloudFailure('operation-pending'));
+    if (outcomeLost) return Promise.resolve(cloudFailure('cloud-edit-reload-required'));
+    if (!cloudProposal) return Promise.resolve(cloudFailure('cloud-edit-context-required'));
+    if (cloudTask) return cloudTask;
+    const proposal = cloudProposal.getProposal();
+    if (!replay && proposal?.status === 'prepared' && !fieldsMatchProposal(proposal)) {
+      syncOutcome();
+      return Promise.resolve(cloudFailure('edit-proposal-changed'));
+    }
+    const task = (replay ? cloudProposal.replay() : cloudProposal.save()).then(result => {
+      const proposal = cloudProposal.getProposal();
+      if (result.ok && cloudBoundary.cloudSave.isCurrent(result) && proposal?.status === 'confirmed'
+        && result.operationId !== confirmedCloudOperation
+        && proposal.date === editDateKey && proposal.shiftId === editEntryId
+        && cloudBoundary.applicationContext.isCurrent(loadedEditFields?.cloudContext)) {
+        confirmedCloudOperation = result.operationId;
+        outcomeConfirmed = true;
+        outcomeRebased = false;
+        wasUncertain = false;
+        // Saved baseline is the frozen proposal, never newer unsaved field values.
+        loadedEditFields = { ...loadedEditFields, typeId: proposal.proposed.typeId,
+          timed: proposal.proposed.kind === 'timed', startTime: proposal.proposed.startTime ?? '',
+          endTime: proposal.proposed.endTime ?? '' };
+      }
+      return result;
+    }).finally(() => { if (cloudTask === task) cloudTask = null; syncOutcome(); });
+    cloudTask = task;
+    syncOutcome();
+    return task;
+  }
+  function realignCloudEdit() {
+    if (conflictTask) return conflictTask;
+    if (exitTask || proposalChoiceTask) return Promise.resolve(cloudFailure('operation-pending'));
+    if (!cloudProposal || cloudTask || outcomeLost || cloudProposal.getProposal()?.status !== 'conflict') {
+      return Promise.resolve(cloudFailure('edit-conflict-required'));
+    }
+    const date = editDateKey, id = editEntryId;
+    const context = loadedEditFields?.cloudContext;
+    const current = () => cloudBoundary.applicationContext.isCurrent(context)
+      && editDateKey === date && editEntryId === id;
+    const ownedFocus = !!realignOutcome && document.activeElement === realignOutcome;
+    if (ownedFocus) outcomeTitle.focus();
+    conflictMessage = '';
+    const task = (async () => {
+      const review = await cloudProposal.readConflict();
+      if (!current()) { cloudProposal.cancelConflict(review.review); return cloudFailure('stale-request'); }
+      if (!review.ok) {
+        conflictMessage = 'Impossibile rileggere il calendario aggiornato. La proposta è conservata; puoi riprovare il riallineamento o ricaricare la pagina.';
+        return review;
+      }
+      const describe = (entry, type) => entry ? describeEntry(entry, type ? [type] : []) : 'Turno non più presente';
+      const summary = `Turno originale: ${describe(review.original, review.originalType)}.\nOra sul server: ${describe(review.current, review.currentType)}.\nProposta conservata: ${describe(review.proposed, review.proposedType)}.`;
+      if (!review.canConfirm) {
+        const reason = { deleted: 'Il turno è stato eliminato altrove e non verrà ricreato.',
+          moved: 'Il turno è stato spostato a un’altra data.', ambiguous: 'Il turno non è identificabile in modo univoco.',
+          'kind-changed': 'Il turno ha cambiato modalità.' }[review.change]
+          ?? 'La proposta non è più applicabile: controlla tipologia, intervallo e sovrapposizioni.';
+        await dialog.warning({ title: 'Turno non più modificabile', message: `${reason}\n${summary}\nLa proposta resta conservata. Nessun dato è stato scritto.` });
+        cloudProposal.cancelConflict(review.review);
+        return cloudFailure('edit-review-not-applicable');
+      }
+      const accepted = await dialog.confirm({ title: 'Riallineare la proposta?',
+        message: `${review.change === 'unchanged' ? 'Il turno interessato è invariato; la revisione del calendario è avanzata.' : 'Il turno è stato modificato da un’altra sessione.'}\n${summary}\nConfermare aggiorna la base letta e prepara la proposta non salvata. ${enableCloudEdit ? 'Nessuna modifica viene inviata: usa poi Salva per confermare il nuovo tentativo.' : 'Nessuna modifica viene inviata; Salva cloud resta disabilitato.'}`,
+        secondaryText: 'Annulla', primaryText: 'Conferma proposta aggiornata' });
+      if (!current()) { cloudProposal.cancelConflict(review.review); return cloudFailure('stale-request'); }
+      if (!accepted) { cloudProposal.cancelConflict(review.review); return cloudFailure('aborted'); }
+      const result = cloudProposal.confirmConflict(review.review);
+      if (result.ok) {
+        outcomeRebased = true;
+        outcomeConfirmed = false;
+        confirmedCloudOperation = null;
+        wasUncertain = false;
+        // Keep the user's actual fields; update only the saved/read baseline.
+        loadedEditFields = { ...loadedEditFields, typeId: review.current.typeId,
+          timed: review.current.kind === 'timed', startTime: review.current.startTime ?? '', endTime: review.current.endTime ?? '' };
+        refreshSelectedShiftView();
+      } else conflictMessage = 'Il riallineamento non è stato applicato. La proposta è conservata: rileggi e confronta di nuovo prima di continuare.';
+      return result;
+    })().finally(() => {
+      if (conflictTask === task) conflictTask = null;
+      syncOutcome();
+      if (ownedFocus && document.activeElement === outcomeTitle && !realignOutcome.hidden && !realignOutcome.disabled) realignOutcome.focus();
+    });
+    conflictTask = task;
+    syncOutcome();
+    return task;
+  }
+  realignOutcome?.addEventListener('click', () => realignCloudEdit());
+  function applyProposalFields(proposal) {
+    if (!proposal || proposal.date !== editDateKey || proposal.shiftId !== editEntryId) return false;
+    editSelected = proposal.proposed.typeId;
+    document.getElementById('editStartTime').value = proposal.proposed.startTime ?? '';
+    document.getElementById('editEndTime').value = proposal.proposed.endTime ?? '';
+    showChoices();
+    return true;
+  }
+  function choosePreparedProposal(mode) {
+    if (!['prepared', 'current'].includes(mode)) return Promise.resolve(cloudFailure('invalid-proposal-choice'));
+    if (proposalChoiceTask) return proposalChoiceTask;
+    const proposal = cloudProposal?.getProposal();
+    if (!proposal || proposal.status !== 'prepared' || fieldsMatchProposal(proposal)
+      || cloudTask || conflictTask || exitTask || outcomeLost) return Promise.resolve(cloudFailure('edit-unsent-proposal-required'));
+    const context = loadedEditFields?.cloudContext, fingerprint = fieldFingerprint();
+    if (!cloudBoundary.applicationContext.isCurrent(context)) return Promise.resolve(cloudFailure('stale-request'));
+    const candidate = candidateForPrepared(proposal);
+    const button = mode === 'prepared' ? restorePrepared : revisePrepared;
+    const ownedFocus = !!button && document.activeElement === button;
+    if (ownedFocus) outcomeTitle.focus();
+    proposalChoiceError = '';
+    const summary = `Valori del tentativo preparato: ${describeEntry(proposal.proposed)}.\nModifiche successive nei campi: ${describeCandidateFields(candidate)}.`;
+    const task = (async () => {
+      const accepted = await dialog.confirm({
+        title: mode === 'prepared' ? 'Ripristinare la proposta preparata?' : 'Rivedere la proposta con i campi?',
+        message: summary + (mode === 'prepared'
+          ? '\nConfermare sostituisce i campi e scarta le modifiche successive. Il tentativo preparato resta lo stesso e non viene inviato.'
+          : '\nConfermare mantiene i campi e sostituisce il tentativo mai inviato con una nuova proposta preparata. Nessun salvataggio viene inviato.'),
+        secondaryText: 'Annulla', primaryText: mode === 'prepared' ? 'Ripristina proposta' : 'Usa i valori dei campi'
+      });
+      const current = cloudProposal?.getProposal();
+      if (!cloudBoundary.applicationContext.isCurrent(context) || current?.operationId !== proposal.operationId
+        || current.status !== 'prepared' || editDateKey !== proposal.date || editEntryId !== proposal.shiftId) return cloudFailure('stale-request');
+      if (!accepted) return cloudFailure('aborted');
+      if (fieldFingerprint() !== fingerprint) {
+        proposalChoiceError = 'I campi sono cambiati durante il confronto. Nessuna scelta applicata: confronta di nuovo i valori.';
+        return cloudFailure('stale-request');
+      }
+      if (mode === 'prepared') {
+        applyProposalFields(current);
+        proposalChoiceNotice = 'Proposta preparata ripristinata nei campi. Il tentativo è invariato e non è stato inviato. Salva cloud resta disabilitato.';
+        return { ok: true, outcome: 'proposal-restored', operationId: current.operationId };
+      }
+      const result = cloudProposal.revisePrepared(candidate);
+      if (result.ok) {
+        outcomeRebased = false;
+        outcomeConfirmed = false;
+        proposalChoiceNotice = 'Nuova proposta preparata con i valori dei campi, ma non salvata. Nessun invio eseguito; Salva cloud resta disabilitato.';
+      } else proposalChoiceError = 'I valori non possono essere preparati: controlla tipologia, orari e sovrapposizioni. Campi e tentativo precedente sono conservati.';
+      return result;
+    })().finally(() => {
+      if (proposalChoiceTask === task) proposalChoiceTask = null;
+      syncOutcome();
+      if (ownedFocus && document.activeElement === outcomeTitle && !proposalChoice?.hidden && !button.disabled) button.focus();
+    });
+    proposalChoiceTask = task;
+    syncOutcome();
+    return task;
+  }
+  restorePrepared?.addEventListener('click', () => choosePreparedProposal('prepared'));
+  revisePrepared?.addEventListener('click', () => choosePreparedProposal('current'));
+  for (const id of ['editStartTime', 'editEndTime']) {
+    for (const eventName of ['input', 'change']) document.getElementById(id).addEventListener(eventName, () => {
+      if (cloudBoundary?.applicationContext.getContext()?.backend === 'supabase') {
+        proposalChoiceError = '';
+        syncOutcome();
+      }
+    });
+  }
+  verifyOutcome?.addEventListener('click', async () => {
+    if (!hasUncertainOutcome() || cloudTask || conflictTask || proposalChoiceTask || outcomeLost) return;
+    const ownedFocus = document.activeElement === verifyOutcome;
+    if (ownedFocus) outcomeTitle.focus();
+    if (enableCloudEdit) await saveCloudFromUI(true);
+    else await sendCloudEdit(true);
+    if (ownedFocus && document.activeElement === outcomeTitle && !verifyOutcome.disabled && !outcomePanel.hidden) verifyOutcome.focus();
+  });
+  reloadOutcome?.addEventListener('click', async () => {
+    if (cloudTask || conflictTask || proposalChoiceTask || outcomePanel.hidden) return;
+    if (!await confirmCloudExit()) return;
+    reloadPage();
+  });
+  if (cloudBoundary && typeof pageTarget?.addEventListener === 'function') {
+    pageTarget.addEventListener('beforeunload', event => {
+      if (!needsCloudExitConfirmation() && cloudProposal?.getProposal()?.status !== 'saving') return;
+      event.preventDefault(); event.returnValue = '';
+    });
+    pageTarget.addEventListener('pagehide', event => {
+      if (!event.persisted && (hasUncertainOutcome() || cloudProposal?.getProposal()?.status === 'saving')) loseOutcome();
+      else if (!event.persisted && needsCloudExitConfirmation()) discardKnownCloudDraft();
+    });
+    pageTarget.addEventListener('pageshow', syncOutcome);
+  }
+  syncOutcome();
+  const cloudEdit = Object.freeze({ prepare: prepareCloudEdit,
+    save: () => sendCloudEdit(false), replay: () => sendCloudEdit(true),
+    getProposal: () => cloudProposal?.getProposal() ?? null,
+    hasUncertainOutcome, needsExitConfirmation: needsCloudExitConfirmation, confirmExit: confirmCloudExit,
+    realign: realignCloudEdit,
+    choosePrepared: choosePreparedProposal,
+    syncOutcome,
+    canUseRecoveryControl: id => ['editCloudOutcome', 'reloadCloudEditOutcome'].includes(id) ? !outcomePanel?.hidden
+      : id === 'editChoices' ? cloudProposal?.getProposal()?.status === 'prepared'
+      : ['verifyCloudEditOutcome', 'backEdit', 'editStartTime', 'editEndTime'].includes(id)
+        && (hasUncertainOutcome() || (id !== 'verifyCloudEditOutcome' && cloudProposal?.getProposal()?.status === 'prepared')),
+    restoreProposal() {
+      const proposal = cloudProposal?.getProposal();
+      if (!proposal || ['uncertain', 'saving'].includes(proposal.status)
+        || proposalChoiceTask || cloudTask || conflictTask || exitTask) return false;
+      const restored = applyProposalFields(proposal);
+      if (restored) {
+        proposalChoiceError = '';
+        proposalChoiceNotice = 'Valori della proposta ripristinati nei campi. Nessun nuovo invio.';
+        syncOutcome();
+      }
+      return restored;
+    }
+  });
+  return { open, openForShift, hasPendingChanges, resetTransientState, cloudEdit };
 }
 
 export function createConfigController(state, saveState, operationCoordinator, recoverConflict) {

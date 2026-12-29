@@ -1,22 +1,27 @@
 import { createCloudAuthSession } from './cloud-auth-session.js';
-import { createCloudReadAdapter } from './cloud-read-adapter.js';
+import { createCloudSaveAdapter } from './cloud-save-adapter.js';
 
 const failure = (code, retryable = false) => ({ ok: false, backend: 'supabase', code, retryable });
 
 // Isolated composition root. Consumers must check isCurrent before publishing.
 export function createCloudSessionProvider(options) {
   const auth = createCloudAuthSession(options);
-  const reader = createCloudReadAdapter(options);
+  // One verified adapter for reads and the explicit writer; no second Auth session.
+  const reader = createCloudSaveAdapter(options);
   let generation = 0;
   let ready = null;
   let refreshing = null;
   let loginEpoch = null;
+  let attempts = new WeakMap();
+  let confirmations = new WeakMap();
 
   function clearReader() {
     generation++;
     ready = null;
     refreshing = null;
     loginEpoch = null;
+    attempts = new WeakMap();
+    confirmations = new WeakMap();
     reader.setSession(null);
     return generation;
   }
@@ -47,7 +52,8 @@ export function createCloudSessionProvider(options) {
   function isCurrent(result) {
     const context = getContext();
     return result?.ok === true && context !== null
-      && result.context?.generation === context.generation && result.context?.userId === context.userId;
+      && result.context?.generation === context.generation && result.context?.userId === context.userId
+      && (!result.operationId || (confirmations.has(result) && reader.isCurrent(confirmations.get(result))));
   }
 
   async function signIn(email, password) {
@@ -95,8 +101,43 @@ export function createCloudSessionProvider(options) {
     return { ...result, context };
   }
 
+  function prepareSaveAttempt(calendarId, state, expectedRevision) {
+    const context = getContext();
+    if (!context) return { ...failure('session-required'), outcome: 'not-sent' };
+    const result = reader.prepareSaveAttempt(calendarId, state, expectedRevision);
+    if (!result.ok) return result;
+    if (!isCurrent({ ok: true, context }) || !reader.isCurrent(result)) return failure('stale-request');
+    attempts.set(result.attempt, context);
+    return { ...result, context };
+  }
+
+  async function saveAttempt(attempt, replay) {
+    const context = attempt && attempts.get(attempt);
+    if (!context || !isCurrent({ ok: true, context })) {
+      return { ...failure('invalid-save-attempt'), outcome: 'not-sent' };
+    }
+    const result = await reader[replay ? 'replaySaveAttempt' : 'saveCalendarState'](attempt);
+    if (context.generation === generation && result.code === 'session-invalid') {
+      invalidate();
+      return result;
+    }
+    if (!isCurrent({ ok: true, context })) {
+      return { ...failure('stale-request'), outcome: 'uncertain', replayRequired: true };
+    }
+    if (!result.ok) {
+      return result;
+    }
+    if (!reader.isCurrent(result)) return { ...failure('stale-request'), outcome: 'uncertain', replayRequired: true };
+    const confirmed = Object.freeze({ ...result, context });
+    confirmations.set(confirmed, result);
+    return confirmed;
+  }
+
   return Object.freeze({
     signIn, refresh, signOut, invalidate, getContext, isCurrent,
+    prepareSaveAttempt,
+    saveCalendarState: attempt => saveAttempt(attempt, false),
+    replaySaveAttempt: attempt => saveAttempt(attempt, true),
     listCalendars: () => read(() => reader.listCalendars()),
     loadCalendarState: id => read(() => reader.loadCalendarState(id))
   });

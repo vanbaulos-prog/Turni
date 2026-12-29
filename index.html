@@ -251,6 +251,24 @@
     </section>
 
     <section id="editPanel" class="panel" aria-label="Modifica turno">
+      <div class="card" id="editCloudOutcome" hidden>
+        <h3 id="editCloudOutcomeTitle" tabindex="-1">Esito del salvataggio cloud</h3>
+        <p id="editCloudOutcomeStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="editCloudProposalChoice" hidden>
+          <p id="editCloudPreparedValues"></p>
+          <p id="editCloudCurrentValues"></p>
+          <div class="panel-buttons">
+            <button class="secondary-btn" id="restoreCloudEditProposal" type="button">Ripristina proposta preparata</button>
+            <button class="primary-btn" id="reviseCloudEditProposal" type="button">Rivedi con i valori dei campi</button>
+          </div>
+        </div>
+        <p class="panel-intro">Proposta e tentativo vengono conservati solo finché rimani in questo contesto. Chiudendo o ricaricando perdi il tentativo in memoria: i dati potrebbero essere già stati salvati. Dopo una ricarica accedi e apri di nuovo il calendario per leggerne lo stato prima di modificarlo.</p>
+        <div class="panel-buttons">
+          <button class="primary-btn" id="verifyCloudEditOutcome" type="button">Verifica esito</button>
+          <button class="primary-btn" id="realignCloudEditProposal" type="button" hidden>Riallinea proposta</button>
+          <button class="secondary-btn" id="reloadCloudEditOutcome" type="button">Ricarica pagina e rileggi i dati</button>
+        </div>
+      </div>
       <div id="editStepViewport" class="motion-shared-axis-viewport">
       <div id="editStepBody" class="edit-step-body">
       <div class="card" id="editSetup">

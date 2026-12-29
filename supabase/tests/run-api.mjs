@@ -4,16 +4,26 @@ import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { createCloudSessionProvider } from '../../src/services/cloud-session-provider.js';
 import { createCloudReadAdapter } from '../../src/services/cloud-read-adapter.js';
+import { testRenameApi } from './support/rename-api-cases.mjs';
+import { testSaveAttemptApi } from './support/save-attempt-api-cases.mjs';
+import { testSnapshotSaveApi } from './support/snapshot-save-api-cases.mjs';
+import { testCloudSaveAdapterApi } from './support/cloud-save-adapter-api-cases.mjs';
 
 const executeFile = promisify(execFile);
 const projectRef = 'duksuhxqrdbzqojnbjku';
 const baseUrl = `https://${projectRef}.supabase.co`;
 const cliPath = process.argv[2];
+const renameOnly = process.argv[3] === '--rename-only';
+const saveAttemptOnly = process.argv[3] === '--save-attempt-only';
+const snapshotSaveOnly = process.argv[3] === '--snapshot-save-only';
+const saveAdapterOnly = process.argv[3] === '--save-adapter-only';
+if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly) throw new Error('Unsupported test selection.');
 const root = new URL('../../', import.meta.url);
 const runId = randomUUID();
 const roles = ['owner', 'editor', 'viewer', 'stranger'];
 const users = [];
 const calendars = Array.from({ length: 4 }, () => randomUUID());
+const extraFixtureCalendars = [];
 const origins = Array.from({ length: 4 }, () => randomUUID());
 const operationId = randomUUID();
 const checks = [];
@@ -110,18 +120,34 @@ async function prepare() {
       where n.nspname='public' and c.relname in ('profiles','calendars','calendar_members',
         'shift_types','shifts','calendar_invitations','operation_receipts') and c.relrowsecurity) as protected_tables,
     (select count(*)::int from supabase_migrations.schema_migrations
-      where version in ('20261222000100','20261222000200','20261222000300','20261222000400','20261222000500')) as migrations,
+      where version in ('20261222000100','20261222000200','20261222000300','20261222000400','20261222000500','20261222000600',
+        '20261222000700','20261222000800','20261222000900','20261222001000','20261222001100','20261222001200','20261222001300','20261222001400')) as migrations,
     has_table_privilege('authenticated','public.profiles','SELECT') as profile_table_select,
     has_column_privilege('authenticated','public.profiles','user_id','SELECT') as profile_id_select,
     has_column_privilege('authenticated','public.profiles','display_name','SELECT') as profile_name_select,
     has_column_privilege('authenticated','public.profiles','created_at','SELECT') as profile_created_select,
     has_column_privilege('authenticated','public.profiles','updated_at','SELECT') as profile_updated_select`, true);
   verify(metadata[0]?.protected_tables === 7, 'RLS enabled on all seven tables');
-  verify(metadata[0]?.migrations === 5, 'Five expected migrations recorded');
+  verify(metadata[0]?.migrations === 14, 'Fourteen expected migrations recorded before creating fixtures');
   verify(metadata[0].profile_table_select === false && metadata[0].profile_id_select === true
     && metadata[0].profile_name_select === true && metadata[0].profile_created_select === false
     && metadata[0].profile_updated_select === false, 'Effective profile privileges restricted to ID and name');
   observations.push({ databaseVersion: metadata[0].version, encoding: metadata[0].encoding });
+  const savePrivileges = await sql(`select
+    has_function_privilege('authenticated','turni_private.prepare_calendar_snapshot_save(uuid,uuid,bigint,jsonb,jsonb)','EXECUTE') as authenticated,
+    has_function_privilege('anon','turni_private.prepare_calendar_snapshot_save(uuid,uuid,bigint,jsonb,jsonb)','EXECUTE') as anonymous,
+    has_function_privilege('service_role','turni_private.prepare_calendar_snapshot_save(uuid,uuid,bigint,jsonb,jsonb)','EXECUTE') as service,
+    exists(select 1 from pg_proc p cross join lateral aclexplode(p.proacl) a
+      where p.oid='turni_private.prepare_calendar_snapshot_save(uuid,uuid,bigint,jsonb,jsonb)'::regprocedure
+        and a.grantee=0 and a.privilege_type='EXECUTE') as public_execute`, true);
+  verify(Object.values(savePrivileges[0] ?? {}).length === 4
+    && Object.values(savePrivileges[0]).every(value => value === false), 'Effective save preparation EXECUTE closed before fixtures');
+  const rpcPrivileges = await sql(`select
+    has_function_privilege('authenticated','public.save_calendar_snapshot(uuid,uuid,bigint,jsonb,jsonb)','EXECUTE') as allowed,
+    has_function_privilege('anon','public.save_calendar_snapshot(uuid,uuid,bigint,jsonb,jsonb)','EXECUTE') as anonymous,
+    has_function_privilege('service_role','public.save_calendar_snapshot(uuid,uuid,bigint,jsonb,jsonb)','EXECUTE') as service`, true);
+  verify(rpcPrivileges[0]?.allowed === true && rpcPrivileges[0].anonymous === false && rpcPrivileges[0].service === false,
+    'Effective snapshot save EXECUTE restricted before fixtures');
   const keys = await cli(['projects', 'api-keys', `--remote=${projectRef}`, '--reveal', '--output', 'json', '--agent', 'yes']);
   publicKey = keys.find(key => key.type === 'publishable')?.api_key ?? keys.find(key => key.name === 'anon')?.api_key;
   adminKey = keys.find(key => key.type === 'secret')?.api_key ?? keys.find(key => key.name === 'service_role')?.api_key;
@@ -477,7 +503,7 @@ async function cleanup() {
   phase = 'synthetic fixture cleanup';
   if (seeded) {
     const actorList = users.map(user => `'${user.id}'`).join(',');
-    const calendarList = calendars.map(id => `'${id}'`).join(',');
+    const calendarList = [...calendars, ...extraFixtureCalendars].map(id => `'${id}'`).join(',');
     await sql(`begin; delete from public.operation_receipts where actor_id in (${actorList});
       delete from public.shifts where calendar_id in (${calendarList});
       delete from public.shift_types where calendar_id in (${calendarList});
@@ -493,7 +519,7 @@ async function cleanup() {
   }
   if (seeded) {
     const actorList = users.map(user => `'${user.id}'`).join(',');
-    const calendarList = calendars.map(id => `'${id}'`).join(',');
+    const calendarList = [...calendars, ...extraFixtureCalendars].map(id => `'${id}'`).join(',');
     const remaining = await sql(`select (
       (select count(*) from public.profiles where user_id in (${actorList})) +
       (select count(*) from public.calendars where id in (${calendarList})) +
@@ -511,12 +537,36 @@ try {
   await prepare();
   await testUnicodeCompatibility();
   await createUsersAndFixtures();
-  await testUserPermissions();
-  await testCloudReadAdapter();
-  await testProfileColumnsAndRelationships();
-  await testAnonymousAndSessions();
-  await testCloudSessionProvider();
-  await testConsistencyAndRevocation();
+  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly) {
+    phase = 'isolated save adapter with ordinary JWTs';
+    console.log(JSON.stringify({ phase }));
+    await testCloudSaveAdapterApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id),
+      adapterOptions: { url: baseUrl, publishableKey: publicKey } });
+  }
+  if (!renameOnly && !saveAttemptOnly && !saveAdapterOnly) {
+    phase = 'ordinary JWT atomic snapshot save';
+    console.log(JSON.stringify({ phase }));
+    await testSnapshotSaveApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id) });
+  }
+  if (!renameOnly && !snapshotSaveOnly && !saveAdapterOnly) {
+    phase = 'ordinary JWT save preparation isolation';
+    console.log(JSON.stringify({ phase }));
+    await testSaveAttemptApi({ request, sql, users, calendars, verify });
+  }
+  if (!saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly) {
+    phase = 'ordinary JWT atomic rename';
+    console.log(JSON.stringify({ phase }));
+    await testRenameApi({ request, sql, users, verify,
+      trackCalendar: id => extraFixtureCalendars.push(id), reservedOperationId: operationId });
+  }
+  if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly) {
+    await testUserPermissions();
+    await testCloudReadAdapter();
+    await testProfileColumnsAndRelationships();
+    await testAnonymousAndSessions();
+    await testCloudSessionProvider();
+    await testConsistencyAndRevocation();
+  }
   completed = true;
 } catch (error) {
   console.error(JSON.stringify({ result: 'failed', phase, check: error.message, passedChecks: checks.length }));

@@ -1,5 +1,453 @@
 # TURNI — Schema cloud, passo 2
 
+## Stato corrente v77 — Modifica turno cloud abilitabile, da verificare
+
+Esiti comunicati v76: **416 test mirati e 1183 complessivi superati**. Salva è ora collegato al writer esistente soltanto per modificare un turno cloud esistente come owner/editor del calendario attivo. Gli altri comandi cloud e il lettore restano bloccati. Nessun aggiornamento ottimistico: ricevuta confermata, replay originale per incertezza, riallineamento esplicito per conflitto. Nessuna modifica SQL/IndexedDB, nuova migrazione o operazione remota. Cache v77/57 risorse; test scritti senza eseguirli. Le sezioni precedenti che descrivono Salva disabilitato sono storiche. Contratto, comandi e procedura con una fixture sintetica (predisposizione/rimozione a cura dell'utente, non eseguite qui) nel piano cloud §47. Nessuna nuova prova JWT reale, browser o PWA dichiarata.
+
+## Scelta proposta preparata / campi — v76, da verificare
+
+Esiti comunicati v75: **406 test mirati e 1173 complessivi superati**. La scelta UI ora confronta valori custoditi e campi successivi; ripristino o nuova proposta non inviata richiedono conferma. Nessuna trasformazione di un tentativo incerto: resta solo replay originale. **Salva cloud ancora disabilitato.** Contratto nel piano cloud §46, cache v76/57 risorse; SQL e IndexedDB invariati, nessuna nuova operazione remota.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/persistence-router-save.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Test scritti, non eseguiti dall'assistente. Nessun build, controllo sintattico, server, browser, comando remoto, commit o push.
+
+## Audit verticale Modifica cloud — v75, abilitazione bloccata
+
+Esiti comunicati v74: **400 test mirati e 1167 complessivi superati**. Corretti scarto implicito di bozze cloud all'uscita e invio di una proposta preparata diversa dai campi. Nessun nuovo ID nell'incertezza: replay invariato. **Salva cloud non abilitato** finché manca una scelta UI esplicita fra campi e proposta custodita divergenti. Piano cloud §45, cache v75/57 risorse. SQL, IndexedDB e altri comandi cloud invariati; nessuna operazione remota.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/calendar-permissions.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Test scritti, non eseguiti dall'assistente. Nessun build, controllo sintattico, server, browser, comando remoto, commit o push.
+
+## Riallineamento conflitto certo — v74, da verificare
+
+Esiti comunicati per Verifica esito/v73: **215 test mirati e 1153 complessivi superati**. La nuova lettura/conferma di riallineamento usa il contratto snapshot esistente e prepara un nuovo ID/revisione, senza salvare automaticamente. Proposta e campi conservati; incertezza separata, solo replay originale. Salva cloud ancora disabilitato. Piano cloud §44, cache v74/57 risorse. Nessuna migrazione/operazione remota o nuova prova JWT reale.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/calendar-permissions.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/persistence-contract.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Test scritti, non eseguiti dall'assistente. Nessun build, controllo sintattico, server, browser, comando remoto, commit o push.
+
+## Verifica esito incerto — v72, da verificare
+
+Esiti comunicati della v71: **208 test mirati e 1145 complessivi superati**. Aggiunti stato accessibile e «Verifica esito» in Modifica, solo replay del tentativo custodito; avvisi specifici per uscita/logout/cambio contesto e ricarica esplicita. Nessun recupero dopo reload: accedere e riaprire il calendario per leggere lo stato prima di modificare ancora. Salva cloud disabilitato, nessun invio iniziale da UI abilitato. Piano cloud §43, cache v72/57 risorse; SQL e IndexedDB invariati.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/calendar-permissions.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Test scritti, non eseguiti dall'assistente. Nessun build, controllo sintattico, server, browser, comando remoto, commit o push.
+
+## Controller Modifica — v71, Salva cloud disabilitato
+
+Esiti comunicati per il custode precedente: **176 test mirati e 1136 complessivi superati**. Integrato solo il controller con API tecnica per proposta/invio/replay/ripristino; nessun comando cloud UI abilitato. Mancano ancora verifica dell'esito accessibile, riallineamento guidato e uscita incerta: piano cloud §42. Cache v71/57 risorse. SQL e IndexedDB invariati; nessun nuovo collaudo remoto.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-edit-proposal.test.mjs tests/calendar-permissions.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Test scritti, non eseguiti dall'assistente. Nessun build, controllo sintattico, server, browser, comando remoto, commit o push.
+
+## Modifica cloud: solo custodia preliminare della proposta
+
+Il bootstrap v70 ha superato **120 test mirati e 1124 complessivi** secondo il resoconto dell'utente. Il controller Modifica non conserva ancora l'handle di una risposta incerta: prima di abilitare qualsiasi comando è stato realizzato solo `cloud-edit-proposal.js`, isolato dall'app. Nessuna modifica SQL, IndexedDB, UI o cache (v70/56 risorse); nessuna nuova prova remota. Contratto, esiti conservati, abbandono e prossima integrazione nel piano cloud §41.
+
+Test scritti, da eseguire localmente:
+
+```powershell
+node --test tests/cloud-edit-proposal.test.mjs tests/manual-types.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/persistence-router-save.test.mjs tests/cloud-save-adapter.test.mjs tests/persistence-contract.test.mjs
+node --test
+```
+
+Nessun test/build/controllo sintattico/server/browser/comando remoto avviato dall'assistente. Nessun commit/push.
+
+## Bootstrap writer — v70, nuove verifiche pendenti
+
+L'utente riferisce **89 test mirati e 1110 complessivi superati** per il router v69. Il bootstrap v70 collega ora il writer alla sessione verificata del provider ordinario e al percorso esplicito cloudSave, conservando read-only UI/API legacy. Non introduce nuove RPC o migrazioni: nessun dry run o collaudo remoto eseguito in questo intervento. Dettagli, invalidazione e limiti nel piano cloud §40. Cache v70 con 56 risorse; nessuna attivazione forzata.
+
+Verifiche locali a cura dell'utente (test scritti, non eseguiti dall'assistente):
+
+```powershell
+node --test tests/cloud-writer-bootstrap.test.mjs tests/cloud-session-provider.test.mjs tests/cloud-provider-hardening.test.mjs tests/cloud-lifecycle-integration.test.mjs tests/persistence-router-save.test.mjs tests/persistence-router.test.mjs tests/cloud-save-adapter.test.mjs tests/authentication-lifecycle.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Le sezioni v69 e precedenti sotto registrano il rispettivo stato storico; l'iniezione del writer è ora implementata, senza abilitazione dei controller. Nessun test/build/server/browser/comando remoto avviato, nessun commit/push.
+
+## Router di salvataggio esplicito — v69, verifiche pendenti
+
+Esiti comunicati dall'utente per il collaudo precedente: **1098 test applicativi, 112 controlli Data API mirati, 466 complessivi superati**, `cleanupComplete:true`. Il blocco qui sotto, originariamente predisposto al §38 del piano, è quindi collaudato secondo il resoconto ricevuto. Non sono risultati dei nuovi test del router.
+
+Nuovo percorso opzionale `boundary.cloudSave`, con adattatore verificato iniettato in createApplicationPersistence/createPersistenceRouter. Non modifica l'applicazione predefinita, i controller o le guardie legacy cloud. Preparazione/invio/replay condividono lo stesso handle, revisione e payload; conferma pubblicabile solo nel contesto valido. Incertezza e conflitto non avanzano lo stato; nessun retry automatico. Contratto e limiti nel piano cloud §39. Cache v69, 55 risorse; nessuna modifica alle migrazioni.
+
+Test locali, da eseguire a cura dell'utente:
+
+```powershell
+node --test tests/persistence-router-save.test.mjs tests/persistence-router.test.mjs tests/cloud-save-adapter.test.mjs tests/cloud-persistence.test.mjs tests/persistence-contract.test.mjs tests/authentication-lifecycle.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico o comando remoto eseguito dall'assistente. Nessun nuovo collaudo Data API del router rivendicato. Nessun commit/push.
+
+## Collaudo Data API dell'adattatore isolato — predisposto, non eseguito
+
+L'utente riferisce **67 test mirati e 1093 test complessivi superati** per l'adattatore isolato. RPC 014 già applicata e collaudata via Data API come riportato sotto. Questi esiti non certificano ancora il nuovo collaudo del modulo con rete reale.
+
+Aggiunto `tests/support/cloud-save-adapter-api-cases.mjs` e selezione `--save-adapter-only` nel runner esistente. Riusa target turni-dev/duksuhxqrdbzqojnbjku, preflight 001–014 e privilegi, chiave pubblicabile/JWT ordinari in memoria e account sintetici già confermati del runner. SQL amministrativo prepara e rimuove soltanto un calendario dedicato e le appartenenze: nessuna prova di scrittura utente usa il ruolo admin. Nessun trigger/funzione o migrazione aggiunto da questo nuovo blocco.
+
+Il modulo effettivo viene esercitato per salvataggi owner/editor, lettura coerente di dati/revisione, ordine/notte, replay dopo perdita simulata della risposta riuscita, conflitto e dinieghi lettore/estraneo. Un secondo controllo trattiene una risposta dopo il commit reale, verifica cambio account/Auth e rifiuto della pubblicazione tardiva. Non sono guasti fisici della rete. Il finally chiude le sessioni locali degli adattatori, rilascia i ritardi, attende i tentativi e rimuove/verifica tutte le righe dedicate; il runner continua a eliminare gli account sintetici e verificare i residui. Credenziali mai nei file/output, corpi sintetici solo in memoria per confronto del replay, header/JWT non registrati dal trasporto di prova.
+
+Prima, verifiche **locali** da eseguire a cura dell'utente:
+
+```powershell
+node --test tests/cloud-save-adapter-probe.test.mjs tests/cloud-save-adapter.test.mjs tests/cloud-read-adapter.test.mjs tests/cloud-persistence.test.mjs tests/persistence-router.test.mjs
+node --test
+```
+
+Il nuovo file locale verifica solo i meccanismi di perdita/ritardo con fetch finto: non crea utenti o fixture e non contatta Supabase. Collaudo **remoto successivo**, soltanto quando deciso dall'utente, con CLI già collegata al progetto di sviluppo:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --save-adapter-only
+# Regressione Data API completa, quando desiderata
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Il selettore conserva preflight, verifiche Unicode, preparazione e pulizia del runner, eseguendo solo i nuovi casi dell'adattatore; senza selettore il nuovo blocco precede quelli esistenti, con fixture rimosse prima delle regressioni. Nessuna migrazione o dry-run necessario. Dettagli in `docs/cloud-plan.md` §38. Nessun test, build, server, browser o comando remoto eseguito dall'assistente; nessun difetto dell'adattatore dichiarato riprodotto o corretto senza esecuzione. Adattatore, router, UI, SQL e cache invariati. Nessun commit/push.
+
+## Adattatore di salvataggio isolato — verifiche locali riferite dall'utente
+
+Aggiornamento: 67 test mirati e 1093 complessivi superati secondo il resoconto dell'utente. Il nuovo collaudo reale dell'adattatore resta da eseguire; i comandi e lo stato di preparazione sotto descrivono l'incarico precedente.
+
+L'utente riferisce 014 applicata/allineata su turni-dev, **1074 test applicativi, 1067 controlli SQL locali e 418 controlli Data API superati**, fixture rimosse. Non sono nuove esecuzioni dell'assistente.
+
+Solo microintervento client: `src/services/cloud-save-adapter.js`, fabbrica createCloudSaveAdapter che compone il lettore esistente e aggiunge prepareSaveAttempt / saveCalendarState(handle) / replaySaveAttempt(handle). Non è importato dal provider applicativo, non è nel precache e non è collegato a persistenza/router/UI: entrambi i blocchi di scrittura esistenti restano invariati. Nessun aggiornamento SQL, IndexedDB o cache necessario per questo modulo isolato.
+
+Ogni tentativo contiene in memoria un payload canonico immutabile e UUID stabile; non conserva JWT nel relativo handle. Risposta incerta: nessuna conferma e nessuna nuova operazione automatica; il replay riusa identici body, ID e revisione. Reautenticazione verificata dello stesso utente può risolvere il tentativo con JWT nuovo; cambio account, logout o invalidate lo rendono inutilizzabile. Nessuna cache offline persistente o recupero del tentativo dopo reload. Contratto completo e limiti in `docs/cloud-plan.md` §37.
+
+Test mirati controllati e guardie della sola lettura, da eseguire a cura dell'utente:
+
+```powershell
+node --test tests/cloud-save-adapter.test.mjs tests/cloud-read-adapter.test.mjs tests/cloud-persistence.test.mjs tests/persistence-router.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito. Nessuna prova del nuovo adattatore con JWT/rete reali dichiarata; i 418 controlli riferiti riguardano il backend già collaudato. Nessun commit o push.
+
+## RPC atomica dello snapshot — collaudo riferito dall'utente
+
+Aggiornamento: 014 applicata/allineata; 1074 test applicativi, 1067 controlli SQL locali e 418 controlli Data API superati, fixture rimosse secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+L'utente riferisce 013 applicata/allineata su turni-dev, **1074 test applicativi, 1011 controlli SQL locali e 381 controlli Data API superati**, cleanupComplete:true. Non sono nuove esecuzioni dell'assistente.
+
+Nuova migrazione `20261222001400_calendar_snapshot_save.sql`: `public.save_calendar_snapshot(p_operation_id uuid, p_calendar_id uuid, p_expected_revision bigint, p_shift_types jsonb, p_shifts jsonb) -> {ok:true, revision}`. EXECUTE solo authenticated; la 013 autorizza proprietario/editor attuali e legge il vecchio snapshot dal server sotto lock. Validatori 007–012, mapping righe, singolo incremento e ricevuta sono nella stessa transazione. Replay identico restituisce il risultato storico senza scrivere; payload diverso con ID già confermato o revisione obsoleta producono PT409. App/adattatore e UI restano in sola lettura.
+
+Il writer accetta soltanto i campi persistibili: tipi id/code/description/color/archived; voci id/typeId/kind/startTime/endTime/endDate. Proprietà extra rifiutate, non scartate. Archived omesso significa false, endDate è derivato dall'intervallo, campi all-day null e giornate vuote non producono colonne/righe temporali: la lettura restituisce la forma canonica SQL già esistente. Nessun dato del calendario (nome/origine/proprietario/access_revision) cambia salvo revision/updated_at. Regole, rollback, storico e limiti in `docs/cloud-plan.md` §36.
+
+Test nuovi predisposti, non eseguiti. Con gli strumenti PGlite esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 014_calendar_snapshot_save.sql
+# SQL completo
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Prima risultati locali, poi valutazione del dry-run: nessun comando remoto eseguito. Per la futura anteprima sono attesi solo 20261222001400_calendar_snapshot_save.sql e target turni-dev / duksuhxqrdbzqojnbjku; nessuna applicazione automatica autorizzata.
+
+Il runner Data API richiede ora 001–014 e verifica i grant prima di account/fixture. Aggiunto `--snapshot-save-only`; selezioni precedenti conservate. Solo dopo un'eventuale applicazione autorizzata della 014 e caricamento dello schema PostgREST:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --snapshot-save-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+`support/snapshot-save-api-cases.mjs` usa JWT ordinari per proprietario/editor, lettore, estraneo e anonimo; verifica commit/replay, conflitti, archivio/versioni, storico invariato, notti/ordine, rollback reale della RPC e retry dopo rollback/revoca. SQL amministrativo prepara soltanto calendario e storico sintetico e un trigger/funzione con nome univoco e filtro sulla sola ricevuta della prova, per indurre errore dopo le scritture. Trigger, funzione, ricevute, righe e calendario sono rimossi e la loro assenza verificata; gli account sono quelli già gestiti dal runner. Nessuna chiave o JWT nei file/output.
+
+Due richieste HTTP parallele verificano gli esiti ma non garantiscono contesa sui lock; il risultato di una chiamata riuscita viene ignorato per modellare la perdita della risposta, senza guasto di trasporto reale. Prestazioni, timeout/disconnessioni reali e concorrenza con revoca sotto barriera restano aperti. Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito dall'assistente; nessun account/fixture remoto creato. Nessuna modifica ad app, IndexedDB, recupero, cache o migrazioni applicate; nessun commit/push.
+
+## Preparazione privata del salvataggio — collaudo riferito dall'utente
+
+Aggiornamento: 013 applicata/allineata; 1074 test applicativi, 1011 controlli SQL locali e 381 controlli Data API superati, cleanupComplete:true secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+L'utente riferisce 012 applicata/allineata su turni-dev, **1074 test applicativi, 944 controlli SQL locali e 357 controlli Data API superati**, cleanupComplete:true. Non sono nuove esecuzioni dell'assistente.
+
+Nuovo solo blocco: `20261222001300_snapshot_save_attempt.sql`. La funzione privata `prepare_calendar_snapshot_save(operation_id, calendar_id, expected_revision, shift_types, shifts)` serializza autore/operazione, restituisce una ricevuta storica identica se presente, oppure blocca calendario, verifica proprietario/editor e revisione, legge lo snapshot corrente sul server e invoca 012 (che compone 007–011). **Non salva dati, non incrementa revisioni e non inserisce ricevute.** Il risultato prepared è un contesto interno per una futura scrittura nella stessa transazione, non un successo o una prenotazione durevole.
+
+Il nuovo vincolo limita le ricevute save-calendar a `{ok:true, revision}` con revisione positiva sicura e calendario non nullo. Non riscrive ricevute preesistenti: quelle incompatibili fanno fallire la migrazione. Rinomina e migrazioni applicate restano invariate. Contratto completo, hash, lock, retry e limiti in `docs/cloud-plan.md` §35.
+
+Localmente, con gli strumenti PGlite esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 013_snapshot_save_attempt.sql
+# SQL completo
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+I test SQL simulano una scrittura senza cambi di contenuto con aggiornamento revisione/ricevuta in una funzione temporanea, poi il replay dopo risposta scartata. Non sono la futura RPC o una prova di perdita HTTP reale. La fixture di ricevuta in 002_constraints.sql è adeguata al nuovo formato minimo; il test conserva la stessa verifica di protezione dalla pulizia fisica.
+
+Come richiesto: prima risultati locali, poi valutazione del dry-run. Nessun comando remoto eseguito. Per l'eventuale anteprima successiva sono attesi solo 20261222001300_snapshot_save_attempt.sql e target turni-dev / duksuhxqrdbzqojnbjku. Nessuna autorizzazione ad applicarla automaticamente.
+
+Il runner Data API richiede ora 001–013 **prima** di creare account o fixture e controlla i privilegi effettivi della preparazione. Aggiunto `--save-attempt-only`, mentre `--rename-only` resta selezione della rinomina; senza selettore vengono eseguiti entrambi i blocchi e le regressioni precedenti. Solo dopo un'eventuale applicazione autorizzata della 013, usando il percorso CLI già in uso:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --save-attempt-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Questi casi Data API con JWT ordinari verificano assenza del wrapper pubblico, schema privato escluso, scritture dirette negate, lettura RLS di una ricevuta minima sintetica su tombstone e hash non leggibile. La sola ricevuta viene preparata via SQL amministrativo e rimossa/verificata prima delle regressioni precedenti; non viene dichiarata un commit reale. Il runner già esistente prepara quattro account confermati senza email e li elimina verificando i residui. Credenziali in memoria, output sanitizzato. Non prova ancora un salvataggio autorizzato via Data API: quella RPC non esiste.
+
+Nessun test, build, controllo sintattico, server, browser o comando remoto eseguito in questo incarico. Nessuna modifica ad app, adattatore readonly, IndexedDB, recupero o cache. Nessun account/fixture remoto creato dall'assistente, commit o push.
+
+## Confronto privato dei turni — collaudo riferito dall'utente
+
+Aggiornamento: 012 applicata/allineata; 1074 test applicativi, 944 controlli SQL locali e 357 controlli Data API superati, cleanupComplete:true secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+L'utente riferisce 011 applicata su turni-dev, fixture remote rimosse e **1074 test applicativi, 905 controlli SQL locali e 358 controlli Data API superati**. Non sono nuove esecuzioni dell'assistente.
+
+Nuova migrazione `20261222001200_shift_transition_validation.sql`: `turni_private.validate_snapshot_shift_transition(p_old_types jsonb, p_old_shifts jsonb, p_new_types jsonb, p_new_shifts jsonb) -> jsonb`. Deriva gli ID candidati sul server e invoca 010; non riceve una lista di candidati. Riusa 011 e quindi 007–009 su entrambi gli snapshot. Il vecchio stato dovrà essere letto dal server sotto lock nella futura RPC, non scelto dal client.
+
+I turni aggiunti o con data/typeId/kind/intervallo cambiati sono candidati; le rimozioni no. Le variazioni di posizione sono rilevate ma non bastano a rendere candidato un turno, evitando che riordini o compattazione degli indici impongano una pulizia dello storico. EndDate esplicito o inferito con uguale intervallo è equivalente solo per il confronto: nessun input viene riscritto. Output interno con candidateIds, addedIds, modifiedIds, removedIds e orderChangedIds; non è una ricevuta pubblica. Contratto, esempi e limiti in `docs/cloud-plan.md` §34.
+
+`tests/012_shift_transition_validation.sql` è registrato in `tests/run.sql` e rilevato automaticamente dal runner PGlite. I test sono predisposti, non eseguiti. Con gli strumenti esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 012_shift_transition_validation.sql
+# SQL completo
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Come richiesto, prima verifiche locali e poi valutazione del dry-run remoto. Nessun comando remoto eseguito o nuova applicazione autorizzata in questo incarico. Quando si valuterà l'anteprima, attesi target turni-dev / duksuhxqrdbzqojnbjku e soltanto `20261222001200_shift_transition_validation.sql` pendente. Nessun test, build, controllo sintattico, server o browser avviato; nessun commit/push o account/fixture remoto creato. Funzione privata senza EXECUTE per PUBLIC e ruoli API; nessuna RPC pubblica, scrittura, modifica all'app o alla cache. Runner Data API invariato.
+
+## Transizioni delle tipologie private — collaudo riferito dall'utente
+
+Aggiornamento: 011 applicata; 1074 test applicativi, 905 controlli SQL locali e 358 controlli Data API superati, fixture remote rimosse secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+L'utente riferisce migrazioni 001–010 allineate su turni-dev, fixture rimosse e collaudo della 010 positivo: **849 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali**. Non sono nuove esecuzioni dell'assistente.
+
+Nuova migrazione `20261222001100_type_transition_validation.sql`: `turni_private.validate_snapshot_type_transition(p_old_types jsonb, p_old_shifts jsonb, p_new_types jsonb, p_new_shifts jsonb) -> void`. Protegge ID/sigla/descrizione/colore delle tipologie referenziate nel vecchio snapshot anche se i turni vengono rimossi nella stessa proposta; consente archiviazione e nuova versione con ID distinto. Le attive non referenziate possono essere modificate o eliminate; le archiviate richiedono riattivazione prima di modifica/eliminazione. I nuovi riferimenti ad archiviate sono rifiutati, le relazioni storiche turno/tipologia possono restare. Riattivazione e riuso sigle rispettano il catalogo 007.
+
+Riusa 009/007 e 008 su entrambi gli snapshot, senza normalizzarli, riscriverli o leggere dati applicativi. EXECUTE negato a PUBLIC e ruoli API; nessuna RPC pubblica. Il futuro chiamante dovrà leggere il vecchio snapshot dal server sotto lock: non fidarsi di dati vecchi forniti dal client. Il modello non conserva un contatore permanente di utilizzo né una parentela fra versioni: regole, limiti e differenze rispetto ai vincoli SQL in `docs/cloud-plan.md` §33.
+
+`tests/011_type_transition_validation.sql` è registrato in `tests/run.sql` e rilevato automaticamente dal runner PGlite. I test nuovi non sono stati eseguiti. Con gli strumenti esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 011_type_transition_validation.sql
+# SQL completo
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Solo anteprima remota, senza applicazione:
+
+```powershell
+if ((Get-Content 'supabase/.temp/project-ref' -Raw).Trim() -ne 'duksuhxqrdbzqojnbjku') {
+  throw 'Progetto Supabase inatteso'
+}
+npm exec --yes --package=supabase@3.8.0 -- supabase db push --dry-run --remote
+```
+
+Nell'anteprima del blocco tipologie era attesa soltanto `20261222001100_type_transition_validation.sql`, ora riferita applicata; per il nuovo intervento prima verifiche locali, poi valutazione dell'anteprima della dodicesima migrazione. Il dry-run non esegue il contenuto SQL. PGlite non prova configurazione PostgREST/JWT, concorrenza o lettura del vecchio stato sotto lock da parte di una RPC non ancora implementata.
+
+## Sovrapposizioni private — collaudo riferito dall'utente
+
+Aggiornamento: 001–010 allineate; 849 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati, fixture rimosse secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+L'utente riferisce migrazioni 001–009 allineate su turni-dev, fixture rimosse e collaudo della 009 positivo: **800 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali**. Non sono nuove esecuzioni dell'assistente.
+
+Nuova migrazione `20261222001000_shift_overlap_validation.sql`: `turni_private.validate_snapshot_overlaps(p_shift_types jsonb, p_shifts jsonb, p_candidate_ids jsonb) -> void`. Il terzo argomento è un array obbligatorio di ID esistenti, distinti ed esatti: seleziona i candidati da confrontare con ogni altra voce, esclusa se stessa. Tutti gli ID controllano l'intero snapshot; una lista vuota conserva eventuali sovrapposizioni storiche senza dispensare dai controlli strutturali/temporali. È la distinzione di findShiftConflicts(), non un'autorizzazione per il client a decidere cosa non controllare: la futura RPC dovrà determinare i candidati sul server.
+
+Riusa la 009, che chiama la 007, e il blocco temporale 008. Nessuna normalizzazione, scrittura o confronto delle versioni. Funzione privata senza EXECUTE per PUBLIC o ruoli API; nessun wrapper pubblico o modifica all'app/cache. Differenze reali dal JavaScript e semantica dei candidati in `docs/cloud-plan.md` §32.
+
+Nuovo test `tests/010_shift_overlap_validation.sql`, registrato in `tests/run.sql` e rilevato automaticamente dal runner PGlite. I test sono da eseguire; nessun test, build, controllo sintattico o comando remoto avviato dall'assistente. Con gli strumenti esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 010_shift_overlap_validation.sql
+# SQL completo
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Solo anteprima remota, senza applicazione:
+
+```powershell
+if ((Get-Content 'supabase/.temp/project-ref' -Raw).Trim() -ne 'duksuhxqrdbzqojnbjku') {
+  throw 'Progetto Supabase inatteso'
+}
+npm exec --yes --package=supabase@3.8.0 -- supabase db push --dry-run --remote
+```
+
+Nell'anteprima del blocco sovrapposizioni era attesa soltanto `20261222001000_shift_overlap_validation.sql`, ora riferita applicata; per il nuovo dry-run seguire la sezione dell'undicesima migrazione. Il dry-run non esegue il contenuto SQL. PGlite non prova configurazione reale degli schemi Data API/JWT, concorrenza o tempi su grandi snapshot. Nessun nuovo limite di quantità/dimensione introdotto.
+
+## Identità e ordine privati — collaudo riferito dall'utente
+
+Aggiornamento: 001–009 allineate; 800 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati, fixture rimosse secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+L'utente riferisce migrazioni 001–008 allineate su turni-dev e collaudo della 008 positivo: **745 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali**. Non sono nuove esecuzioni dell'assistente.
+
+Nuova migrazione `20261222000900_shift_identity_order_validation.sql`: funzione privata `validated_snapshot_shift_layout(p_shift_types jsonb, p_shifts jsonb)`, che valida identità e associazione alla data e restituisce soltanto `(id text, day date, type_id text, position integer)`. Riusa la 007 per catalogo/riferimenti e il parser della 008 per le date, compresi giorni vuoti. Posizione derivata dall'indice dell'array, ID univoci nell'intero snapshot. Nessun aggiornamento dell'input o tabella. Non è un salvataggio o una proiezione completa dei campi del turno.
+
+Le voci non possono dichiarare day, date o position alternativi, nemmeno null o uguali alla fonte canonica: chiave della mappa e indice sono le sole fonti. I campi aggiuntivi diversi da questi rimangono invariati e non sono oggetto di un mapping completo. Contratto, confronto locale/SQL e limiti in `docs/cloud-plan.md` §31. Nessun confronto con vecchi dati, intervallo, sovrapposizione o versione; niente RPC pubblica o UI cloud. EXECUTE negato ai ruoli API e PUBLIC, con verifica dei privilegi effettivi. Migrazioni precedenti, IndexedDB, recupero e cache invariati.
+
+`tests/009_shift_identity_order_validation.sql` è registrato in `tests/run.sql` e scoperto automaticamente dal runner PGlite. I test nuovi non sono stati eseguiti. Con gli strumenti esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 009_shift_identity_order_validation.sql
+# SQL completo
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Solo anteprima remota, senza applicazione:
+
+```powershell
+if ((Get-Content 'supabase/.temp/project-ref' -Raw).Trim() -ne 'duksuhxqrdbzqojnbjku') {
+  throw 'Progetto Supabase inatteso'
+}
+npm exec --yes --package=supabase@3.8.0 -- supabase db push --dry-run --remote
+```
+
+Nell'anteprima del blocco identità/ordine era attesa soltanto `20261222000900_shift_identity_order_validation.sql`, ora riferita applicata; per il nuovo dry-run seguire la sezione della decima migrazione. Il dry-run non esegue il corpo SQL. Il runner Data API resta invariato. PGlite non verifica la configurazione reale degli schemi esposti da PostgREST.
+
+## Date e intervalli privati — collaudo riferito dall'utente
+
+Aggiornamento: 001–008 allineate; 745 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati, secondo il resoconto dell'utente. Lo stato di preparazione sotto descrive l'incarico precedente.
+
+Esito del blocco 007 riferito dall'utente: **619 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati**, fixture rimosse e migrazioni 001–007 allineate su turni-dev. Non sono esecuzioni dell'assistente.
+
+Nuova migrazione `20261222000800_shift_interval_validation.sql`: parser privato delle date civili esatte 0001..9999, calcolo di un intervallo tsrange semiaperto senza fuso e validazione temporale della mappa turni. Nessun salvataggio, controllo fra turni, verifica di versioni, wrapper public o EXECUTE per ruoli API. Non cambia migrazioni applicate, applicazione, IndexedDB, recupero o cache. Confronto delle regole, limiti e confini in `docs/cloud-plan.md` §30. Il rifiuto cloud dell'anno 0000 è una decisione approvata; il locale rimane invariato.
+
+Il test `tests/008_shift_interval_validation.sql` è registrato in `tests/run.sql`; il runner locale lo scopre automaticamente. Tutti i nuovi test sono da eseguire: nessun test, build, controllo sintattico o comando remoto avviato dall'assistente.
+
+Con gli strumenti PGlite esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# Test SQL mirati
+node supabase/tests/run-local.mjs $sqlTools 008_shift_interval_validation.sql
+# Suite SQL completa
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Anteprima remota, senza applicazione:
+
+```powershell
+if ((Get-Content 'supabase/.temp/project-ref' -Raw).Trim() -ne 'duksuhxqrdbzqojnbjku') {
+  throw 'Progetto Supabase inatteso'
+}
+npm exec --yes --package=supabase@3.8.0 -- supabase db push --dry-run --remote
+```
+
+Nell'anteprima del blocco temporale era attesa soltanto `20261222000800_shift_interval_validation.sql`, ora riferita applicata; per il nuovo dry-run seguire la sezione della nona migrazione. Il dry-run non esegue il contenuto SQL. PGlite non verifica la configurazione reale degli schemi esposti da PostgREST; i test controllano anche privilegi effettivi ed esecuzione negata alle tre funzioni per anon, authenticated e service_role. Il runner Data API precedente rimane invariato.
+
+## Validatori privati, blocco 1 — collaudo riferito dall'utente
+
+Aggiornamento: 007 applicata e allineata; 619 controlli SQL locali, 1074 test applicativi e 357 controlli Data API reali superati, fixture rimosse, secondo il resoconto dell'utente. Le istruzioni e lo stato di preparazione sotto descrivono l'incarico precedente.
+
+L'utente ha riferito l'esito positivo della rinomina: **1074 test applicativi, 510 controlli SQL locali e 355 controlli Data API reali**, fixture rimosse e migrazioni 001–006 allineate. Non sono nuove esecuzioni dell'assistente.
+
+Nuovo intervento limitato a `20261222000700_snapshot_type_validation.sql`: `turni_private.validate_snapshot_type_data(p_shift_types jsonb, p_shifts jsonb) -> void`. Valida catalogo tipologie e riferimenti typeId, senza cambiare input o tabelle. Non valida ancora date, ID dei turni, intervalli, sovrapposizioni o versionamento: **non è un validatore completo dello snapshot**. Nessuna RPC pubblica, grant client, modifica a rinomina, app, IndexedDB, recupero o cache. Contratto, confronto locale/SQL, decisioni aperte e blocchi successivi in `docs/cloud-plan.md` §29.
+
+La funzione SECURITY INVOKER è nello schema privato, con search_path vuoto ed EXECUTE revocato a PUBLIC, anon, authenticated e service_role. Il grant USAGE esistente di authenticated, necessario agli helper RLS, resta invariato. La migrazione controlla anche i privilegi effettivi ereditati. Nessun wrapper nello schema public o modifica alle impostazioni degli schemi esposti.
+
+Il test `tests/007_snapshot_type_validation.sql` è registrato in `tests/run.sql`; il runner PGlite lo individua automaticamente e confronta anche la funzione effettiva con trim/toLowerCase JavaScript sulle 16 coppie Unicode esistenti. Non sono stati eseguiti test, controlli sintattici, build o comandi remoti per questo blocco.
+
+Con gli strumenti PGlite esterni già installati:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+# Solo il nuovo file, dopo applicazione delle migrazioni in memoria
+node supabase/tests/run-local.mjs $sqlTools 007_snapshot_type_validation.sql
+# Suite SQL completa
+node supabase/tests/run-local.mjs $sqlTools
+# Suite applicativa
+node --test
+```
+
+Solo anteprima remota, senza applicazione:
+
+```powershell
+if ((Get-Content 'supabase/.temp/project-ref' -Raw).Trim() -ne 'duksuhxqrdbzqojnbjku') {
+  throw 'Progetto Supabase inatteso'
+}
+npm exec --yes --package=supabase@3.8.0 -- supabase db push --dry-run --remote
+```
+
+Nell'anteprima del blocco 1 era attesa soltanto `20261222000700_snapshot_type_validation.sql`, ora riferita applicata; per il nuovo dry-run seguire la sezione dell'ottava migrazione. Il dry-run non esegue il corpo SQL. PGlite verifica SQL, privilegi e rollback nel motore locale; non dimostra l'esclusione dello schema nella configurazione Data API reale. Il runner Data API della rinomina rimane invariato e richiede le sei migrazioni del proprio contratto, non la settima privata.
+
+## Rinomina atomica isolata — collaudo riferito dall'utente
+
+Esito successivo riferito dall'utente: 1074 test applicativi, 510 controlli SQL locali e 355 controlli Data API reali superati, fixture rimosse e migrazioni 001–006 allineate. La preparazione originaria era stata svolta senza eseguire verifiche dall'assistente. Contratto completo in `docs/cloud-plan.md` §28. Applicazione, router di sola lettura, IndexedDB, recupero v68 e cache restano invariati.
+
+La nuova RPC `rename_calendar(p_operation_id uuid, p_calendar_id uuid, p_expected_revision bigint, p_name text)` richiede un JWT authenticated e il proprietario attuale per una nuova operazione. Restituisce soltanto `{ok:true, changed:boolean, revision:number}`. Il replay del medesimo tentativo restituisce l'esito storico anche dopo la perdita dell'accesso. `read_calendar_operation_receipt(p_operation_id uuid)` restituisce soltanto gli identificativi dell'operazione/calendario, il tipo e questo risultato; `null` non prova che una richiesta ancora pendente sia fallita. Non restituisce il nome o il contenuto corrente. Nessun comando cloud è collegato alla UI.
+
+I test SQL aggiunti sono `tests/006_calendar_rename.sql`; i casi Data API sono in `tests/support/rename-api-cases.mjs`. Il runner reale richiede ora tutte le sei migrazioni **prima di creare account o fixture**. `--rename-only` mantiene preflight, verifica Unicode, creazione/pulizia e soli casi della rinomina; senza selettore esegue anche le regressioni Data API precedenti. Le asserzioni di autorizzazione usano JWT ordinari, mentre la CLI amministrativa serve solo a metadati, preparazione, perdita sintetica della proprietà e pulizia. Gli account vengono creati già confermati, senza email.
+
+Comandi da eseguire a cura dell'utente, dalla radice del repository; gli strumenti PGlite esterni devono essere già installati come descritto sotto:
+
+```powershell
+$sqlTools = Join-Path $env:TEMP 'turni-step2-sql'
+node supabase/tests/run-local.mjs $sqlTools 006_calendar_rename.sql
+node supabase/tests/run-local.mjs $sqlTools
+node --test
+```
+
+Anteprima remota, senza applicazione:
+
+```powershell
+if ((Get-Content 'supabase/.temp/project-ref' -Raw).Trim() -ne 'duksuhxqrdbzqojnbjku') {
+  throw 'Progetto Supabase inatteso'
+}
+npm exec --yes --package=supabase@3.8.0 -- supabase db push --dry-run --remote
+```
+
+Nell'anteprima originaria era attesa soltanto `20261222000600_calendar_rename.sql`, ora riferita applicata; per il nuovo dry-run seguire la sezione della settima migrazione. Il vincolo sulle ricevute preesistenti di rinomina e i controlli dei privilegi effettivi possono interrompere l'applicazione; nessuna correzione automatica o riscrittura dei dati è prevista. Il dry-run non esegue il corpo SQL.
+
+Solo dopo revisione e successiva applicazione autorizzata della sesta migrazione, impostare `$supabaseCli` al percorso del binario CLI già utilizzato e avviare:
+
+```powershell
+$supabaseCli = '<percorso locale di supabase.exe>'
+node supabase/tests/run-api.mjs $supabaseCli --rename-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Collaudo positivo riferito dall'utente con fixture rimosse, nei conteggi riportati sopra. PGlite non verifica Auth/JWT/PostgREST o la contesa fra connessioni. Le coppie di richieste HTTP parallele verificano gli esiti ma, senza barriera, non dimostrano l'effettiva sovrapposizione sui lock. Restano aperte la contesa deterministica con due connessioni e la revoca concorrente durante l'attesa; la perdita della proprietà nei test è sequenziale. La risposta persa è modellata ignorando una risposta riuscita, senza interrompere realmente il trasporto. Non si attribuiscono al collaudo prove ulteriori non confermate.
+
 ## Nota Auth v66 — proposta password, non applicata
 
 La documentazione presente non attesta il minimo o la composizione password attualmente configurati. Per il client senza MFA si propone minimo **15 caratteri**, come NIST SP 800-63B-4 §3.1.1.2: turni-dev → Authentication → Sign In / Providers → Email → Minimum password length. La dashboard non è stata modificata; nessuna migrazione SQL imposta questa policy Auth. Non rendere i consigli UI requisiti dichiarati attivi. Dettagli, distinzione fra policy server e guida locale, fonti e prove contingentate per non consumare email in `docs/cloud-plan.md` §25. Il client non impone un massimo né tronca password lunghe; Auth può rifiutarle secondo i propri limiti. Nessuna promessa di accettazione o di robustezza basata soltanto sul feedback.

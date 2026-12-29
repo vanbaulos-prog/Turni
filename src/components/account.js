@@ -39,7 +39,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     form.hidden = !!getCloudContext();
     document.getElementById('accountDescription').textContent = recoveryMode ? 'Richiedi un link per recuperare l’accesso.'
       : registrationMode ? 'Crea un account con email e password. Nessun invio finché non confermi.'
-        : getCloudContext() ? 'Sessione cloud attiva. I calendari sono attualmente in sola lettura.' : 'Accedi ai tuoi calendari cloud e condivisi.';
+        : getCloudContext() ? 'Sessione cloud attiva. Proprietari ed editor possono modificare turni esistenti; le altre scritture cloud non sono ancora disponibili.' : 'Accedi ai tuoi calendari cloud e condivisi.';
     document.getElementById('accountTitle').textContent = recoveryMode ? 'Recupero password' : registrationMode ? 'Crea account' : 'Account Turni';
     document.getElementById('accountPasswordField').hidden = recoveryMode;
     document.getElementById('accountProviders').hidden = recoveryMode || registrationMode;
@@ -113,7 +113,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     panel.hidden = false;
     const signedIn = !!getCloudContext();
     form.hidden = signedIn;
-    document.getElementById('accountDescription').textContent = signedIn ? 'Sessione cloud attiva. I calendari sono attualmente in sola lettura.' : 'Accedi ai tuoi calendari cloud e condivisi.';
+    document.getElementById('accountDescription').textContent = signedIn ? 'Sessione cloud attiva. Proprietari ed editor possono modificare turni esistenti; le altre scritture cloud non sono ancora disponibili.' : 'Accedi ai tuoi calendari cloud e condivisi.';
     local.textContent = signedIn ? 'Esci e torna in locale' : 'Continua in locale';
     close.hidden = isSuspended();
     status.textContent = message;

@@ -39,13 +39,19 @@ import { createPersistenceRouter } from './persistence-router.js';
  * Creates an isolated persistence boundary for an application lifecycle.
  * No global backend mutation, authentication, storage access or UI side effects.
  * The caller owns session transitions and must coordinate UI publication.
+ * cloudSaveAdapter is an optional, already authenticated isolated adapter.
+ * cloudSave is a separate capability: legacy saveCalendarState and UI guards
+ * remain read-only in cloud mode. Confirmed results require cloudSave.isCurrent
+ * immediately before a future controller publishes data or advances revision.
  */
-export function createApplicationPersistence({ cloudProvider, local = localPersistence } = {}) {
+export function createApplicationPersistence({ cloudProvider, local = localPersistence, cloudSaveAdapter = null } = {}) {
   const applicationContext = createApplicationContext({ cloudProvider });
   const cloud = createCloudPersistence({ provider: cloudProvider, applicationContext });
-  const router = createPersistenceRouter({ applicationContext, local, cloud });
+  const router = createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter });
   return Object.freeze({
     persistence: router.persistence,
+    // Explicit route only; existing UI/legacy mutations stay guarded.
+    cloudSave: router.cloudSave,
     applicationContext,
     transition: router.transition,
     get busy() { return router.busy; }
@@ -53,7 +59,9 @@ export function createApplicationPersistence({ cloudProvider, local = localPersi
 }
 
 // One stable boundary for all existing consumers. No cloud session is configured.
-export const applicationPersistence = createApplicationPersistence({ cloudProvider: applicationCloud });
+export const applicationPersistence = createApplicationPersistence({
+  cloudProvider: applicationCloud, cloudSaveAdapter: applicationCloud
+});
 export const persistence = applicationPersistence.persistence;
 
 // Read-only context access for publication guards in existing consumers.

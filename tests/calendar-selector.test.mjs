@@ -4167,6 +4167,13 @@ test('Permessi: dettaglio con turno conserva informazioni e nasconde modifica', 
   assert.match(element('dayDetail').innerHTML, /Intera giornata/);
   assert.equal(detailEdit(element), undefined);
   assert.equal(detailAdd(element), undefined);
+  state.canEditExistingShifts = true;
+  updateDayDetail(state);
+  assert.ok(detailEdit(element), 'v77: capacità specifica espone solo Modifica di un turno esistente');
+  assert.equal(detailAdd(element), undefined);
+  state.canEditExistingShifts = false;
+  updateDayDetail(state);
+  assert.equal(detailEdit(element), undefined);
   state.canWrite = true;
   updateDayDetail(state);
   assert.ok(detailEdit(element));

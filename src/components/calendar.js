@@ -388,7 +388,7 @@ export function updateDayDetail(state) {
         timeLabel += `, termina il ${formatDate(interval.endDate)}`;
       }
     }
-    const edit = state.canWrite === false ? '' : id && interval.valid && isUsableTypeRecord(type)
+    const edit = state.canWrite === false && state.canEditExistingShifts !== true ? '' : id && interval.valid && isUsableTypeRecord(type)
       ? `<button type="button" class="outline-btn" data-day-action="edit" data-date="${escapeHtml(date)}"${id} aria-label="${escapeHtml(`Modifica ${code}, ${timeLabel}`)}">Modifica</button>`
       : '<span class="day-detail-description">Modifica non disponibile</span>';
 

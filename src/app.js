@@ -1,5 +1,5 @@
 import { createAccountInterface } from './components/account.js';
-import { applyCalendarPermissions } from './services/calendar-permissions.js';
+import { applyCalendarPermissions, canEditCloudShift } from './services/calendar-permissions.js';
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
 import { applicationPersistence, persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
 import {
@@ -38,6 +38,7 @@ let calendarInterfaceSuspended = false;
 let contextTransition;
 let authenticationLifecycle;
 let sessionScheduler;
+let editRecoveryController;
 
 let accountUi;
 function initializeAccountInterface(recovery) {
@@ -65,24 +66,32 @@ function authenticationAvailable() {
 
 export async function authenticateCloud(email, password) {
   if (!authenticationAvailable() || authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy) return { ok: false, code: 'operation-pending' };
+  if (editRecoveryController && !await editRecoveryController.cloudEdit.confirmExit()) return { ok: false, code: 'aborted' };
   sessionScheduler.stop();
   const result = await authenticationLifecycle.signIn(email, password);
   if (result.ok) sessionScheduler.start();
   return result;
 }
 export async function refreshCloudSession() {
+  // Background refresh must not silently discard a cloud draft or its replay context.
+  if (editRecoveryController?.cloudEdit.hasUncertainOutcome() || editRecoveryController?.cloudEdit.needsExitConfirmation()) return { ok: false, code: 'operation-pending' };
   return authenticationAvailable() ? authenticationLifecycle.refresh() : { ok: false, code: 'operation-pending' };
 }
 export async function logoutCloud() {
   if (!authenticationAvailable()) return { ok: false, code: 'operation-pending' };
   if (!authenticationLifecycle.refreshing && (authenticationLifecycle.busy || coordinator.busy || applicationPersistence.busy || contextTransition.busy)) return { ok: false, code: 'operation-pending' };
+  if (editRecoveryController && !await editRecoveryController.cloudEdit.confirmExit()) return { ok: false, code: 'aborted' };
   sessionScheduler.stop();
   return authenticationLifecycle.signOut();
 }
 export async function expireCloudSession() {
   if (!authenticationAvailable()) return { ok: false, code: 'operation-pending' };
+  const uncertain = editRecoveryController?.cloudEdit.hasUncertainOutcome()
+    || editRecoveryController?.cloudEdit.getProposal()?.status === 'saving';
   const result = await authenticationLifecycle.expire();
-  if (result.code === 'session-expired') accountUi?.show('Sessione scaduta. Accedi nuovamente o continua in locale.');
+  if (result.code === 'session-expired') accountUi?.show(uncertain
+    ? 'Sessione scaduta. Il salvataggio potrebbe essere avvenuto: ricarica, accedi e riapri il calendario per leggerne lo stato prima di modificare ancora.'
+    : 'Sessione scaduta. Accedi nuovamente o continua in locale.');
   return result;
 }
 
@@ -125,8 +134,13 @@ function canMutateCalendar() {
 }
 
 export async function openShiftFromCalendar(date, shiftId, control) {
-  if (!canMutateCalendar()) return false;
+  if (!canMutateCalendar() && !canEditActiveCloudShift()) return false;
   return requestShiftEditor ? requestShiftEditor(date, shiftId, control) : false;
+}
+
+function canEditActiveCloudShift() {
+  return !calendarInterfaceBlocked && !calendarInterfaceSuspended
+    && canEditCloudShift(state, capturePersistenceContext());
 }
 
 function setStateOperationBusy(busy) {
@@ -152,6 +166,8 @@ function setStateOperationBusy(busy) {
     });
   }
   setStateOperationBusy.disabledControls = null;
+  // A dialog/exit may have changed recovery availability while controls were held.
+  editRecoveryController?.cloudEdit.syncOutcome();
   if (!calendarInterfaceBlocked) backupUi?.sync();
 }
 
@@ -169,6 +185,17 @@ const stateOperationCoordinator = {
 function guardCalendarInterface(event) {
   if (!calendarInterfaceBlocked && !calendarInterfaceSuspended) {
     if (canMutateCalendar()) return;
+    if (canEditActiveCloudShift()) {
+      const edit = event.target.closest?.('[data-day-action="edit"]');
+      if (edit && document.getElementById('dayDetail').contains(edit)) return;
+      if (event.type === 'keydown' && event.key === 'Tab' && event.target.closest?.('#editPanel')) return;
+      const editorControl = event.target.closest?.('#editStartTime, #editEndTime, #editChoices, #editTimedEntries, #editDate, #loadEdit, #backEdit, #cancelEdit, #returnAfterEdit, #saveEdit');
+      if (editorControl && document.getElementById('editPanel').contains(editorControl)) return;
+    }
+    if (event.type === 'keydown' && event.key === 'Tab'
+      && event.target.closest?.('#editPanel') && editRecoveryController?.cloudEdit.canUseRecoveryControl('editCloudOutcome')) return;
+    const recovery = event.target.closest?.('#editCloudOutcome, #backEdit, #editStartTime, #editEndTime, #editChoices');
+    if (recovery && editRecoveryController?.cloudEdit.canUseRecoveryControl(recovery.id)) return;
     const mutation = event.target.closest?.('[data-day-action], [data-empty-add], [data-calendar-action], [data-calendar-menu], #openConfig, #openShare, #createCalendarFromSettings, #downloadBackup, #restoreBackup, #restoreFile, #manualPanel, #editPanel, #configPanel');
     if (!mutation) return;
   }
@@ -421,7 +448,9 @@ function registerPanelTransitions(panels) {
         const leaving = panels[from]?.controller;
         const entering = panels[to]?.controller;
         const enteringHasDraft = entering?.hasPendingChanges();
-        if (leaving?.hasPendingChanges() || enteringHasDraft) {
+        const cloudDraftLeaving = leaving?.cloudEdit?.needsExitConfirmation();
+        if (cloudDraftLeaving && !await leaving.cloudEdit.confirmExit()) return false;
+        if ((!cloudDraftLeaving && leaving?.hasPendingChanges()) || enteringHasDraft) {
           const confirmed = await confirmDiscardChanges({
             title: 'Uscire senza salvare?', primaryText: 'Scarta e continua'
           });
@@ -429,8 +458,8 @@ function registerPanelTransitions(panels) {
         }
 
         // Reset also invalidates callbacks from the outgoing flow on the same calendar.
-        leaving?.resetTransientState();
-        if (enteringHasDraft) entering.resetTransientState();
+        if (leaving?.resetTransientState() === false) return false;
+        if (enteringHasDraft && entering.resetTransientState() === false) return false;
         if (entering) {
           entering.open();
         }
@@ -496,7 +525,9 @@ function registerPanelTransitions(panels) {
 
   return async (date, shiftId, control) => {
     const calendarId = state.activeCalendarId;
+    const captured = capturePersistenceContext();
     const canOpen = () => !calendarInterfaceBlocked && activePanelId() === calendarPanel
+      && isPersistenceContextCurrent(captured) && (canMutateCalendar() || canEditActiveCloudShift())
       && state.activeCalendarId === calendarId && state.selectedKey === date
       && (!control || detail.contains(control));
     if (!canStart() || !canOpen()) return false;
@@ -624,7 +655,14 @@ function confirmDiscardChanges({ title, primaryText }) {
 }
 
 async function confirmPendingCalendarChange(controllers, options) {
-  if (!controllers.some(controller => controller.hasPendingChanges())) return true;
+  const approvedCloudDrafts = new Set();
+  for (const controller of controllers) {
+    if (controller.cloudEdit?.needsExitConfirmation()) {
+      if (!await controller.cloudEdit.confirmExit()) return false;
+      approvedCloudDrafts.add(controller);
+    }
+  }
+  if (!controllers.some(controller => !approvedCloudDrafts.has(controller) && controller.hasPendingChanges())) return true;
   return confirmDiscardChanges(options);
 }
 
@@ -1202,8 +1240,10 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
       editingOrigin = undefined;
     },
     stateOperationCoordinator,
-    recoverCalendar
+    recoverCalendar,
+    { cloudBoundary: applicationPersistence, enableCloudEdit: true }
   );
+  editRecoveryController = editController;
   const configController = createConfigController(
     state,
     saveActiveCalendarState,

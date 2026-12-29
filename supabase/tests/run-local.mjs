@@ -6,6 +6,8 @@ import { verifyProfileMigration } from './support/profile-migration-cases.mjs';
 
 // Test tooling lives outside the application. No network or persistent database is used here.
 const toolsDirectory = process.argv[2];
+const selectedTest = process.argv[3];
+if (selectedTest && !/^\d[\w-]*\.sql$/.test(selectedTest)) throw new Error('Invalid SQL test selection.');
 if (!toolsDirectory) throw new Error('Provide the external directory containing PGlite and pglite-icu-full.');
 const requireTools = createRequire(resolve(toolsDirectory, 'package.json'));
 const { PGlite } = requireTools('@electric-sql/pglite');
@@ -30,7 +32,9 @@ try {
     console.log('Applied ' + migration);
   }
   await db.exec(await readSql('tests/support/assertions.sql'));
-  const tests = (await readdir(new URL('tests/', sqlRoot))).filter(name => /^\d.*\.sql$/.test(name)).sort();
+  const tests = (await readdir(new URL('tests/', sqlRoot)))
+    .filter(name => /^\d.*\.sql$/.test(name) && (!selectedTest || name === selectedTest)).sort();
+  if (tests.length === 0) throw new Error('SQL test not found.');
   let checks = migrationChecks;
   console.log(`Profile migration guard checks: ${migrationChecks} passed`);
   for (const file of tests) {
@@ -67,6 +71,23 @@ try {
     checks++;
   }
   console.log(`Type-code comparisons against JavaScript: ${pairs.length} passed`);
+  for (const [left, right] of pairs) {
+    const expectedDuplicate = left.trim().toLowerCase() === right.trim().toLowerCase();
+    const types = [left, right].map((code, index) => ({
+      id: `parity-${index}`, code, description: 'Synthetic parity fixture', color: '#123456'
+    }));
+    let duplicate = false;
+    try {
+      await db.query('select turni_private.validate_snapshot_type_data($1::jsonb, $2::jsonb)',
+        [JSON.stringify(types), '{}']);
+    } catch (error) {
+      if (error.code !== '22023' || error.message !== 'duplicate-active-type-code') throw error;
+      duplicate = true;
+    }
+    assert.equal(duplicate, expectedDuplicate, 'Private validator type-code parity: ' + JSON.stringify([left, right]));
+    checks++;
+  }
+  console.log(`Private type-validator comparisons against JavaScript: ${pairs.length} passed`);
   assert.equal((await db.query('select count(*)::int as count from public.calendars')).rows[0].count, 0);
   console.log(`Total SQL and name-comparison checks: ${checks}; fixtures rolled back`);
 } catch (error) {
