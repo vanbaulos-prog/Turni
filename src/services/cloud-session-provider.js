@@ -39,7 +39,7 @@ export function createCloudSessionProvider(options) {
       return linked.ok ? failure('session-invalid') : linked;
     }
     ready = { auth: access.context, reader: linked.context };
-    return { ok: true, context: getContext() };
+    return { ok: true, context: getContext(), ...(result.persistence ? { persistence: result.persistence } : {}) };
   }
 
   function getContext() {
@@ -77,15 +77,22 @@ export function createCloudSessionProvider(options) {
     return task;
   }
 
+  async function restore() {
+    const epoch = clearReader();
+    loginEpoch = epoch;
+    try { return await connect(await auth.restore(), epoch); }
+    finally { if (loginEpoch === epoch) loginEpoch = null; }
+  }
+
   async function signOut() {
     clearReader();
     const result = await auth.signOut();
     return { ...result, backend: 'supabase' };
   }
 
-  function invalidate() {
+  function invalidate(options) {
     clearReader();
-    auth.invalidate();
+    auth.invalidate(options);
   }
 
   async function read(operation) {
@@ -134,7 +141,10 @@ export function createCloudSessionProvider(options) {
   }
 
   return Object.freeze({
-    signIn, refresh, signOut, invalidate, getContext, isCurrent,
+    signIn, restore, refresh, signOut, invalidate, getContext, isCurrent,
+    hasStoredSession: auth.hasStoredSession,
+    storedSessionChanged: auth.storedSessionChanged,
+    observeStoredSession: auth.observeStoredSession,
     prepareSaveAttempt,
     saveCalendarState: attempt => saveAttempt(attempt, false),
     replaySaveAttempt: attempt => saveAttempt(attempt, true),

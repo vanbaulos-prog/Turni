@@ -30,6 +30,12 @@ test('failed login does not publish or fall back to local', async () => {
   assert.equal((await lifecycle.signIn()).code, 'unauthorized');
   assert.equal(calls.some(x => x.startsWith('publish:')), false);
 });
+
+test('v79: ordinary restore uses the lifecycle and preserves the persistence result', async () => {
+  const f = setup(); f.cloud.restore = async () => { f.calls.push('restore'); return { ok: true, persistence: 'persistent' }; };
+  assert.deepEqual(await f.lifecycle.restore(), { ok: true, persistence: 'persistent' });
+  assert.deepEqual(f.calls, ['suspend', 'clear', 'boundary:supabase', 'invalidate', 'restore', 'publish:supabase']);
+});
 test('refresh clears old presentation before publishing renewed context', async () => {
   const { lifecycle, calls } = setup();
   assert.equal((await lifecycle.refresh()).ok, true);
@@ -38,8 +44,14 @@ test('refresh clears old presentation before publishing renewed context', async 
 test('logout returns explicitly to local even if remote revocation fails', async () => {
   const { lifecycle, cloud, calls } = setup();
   cloud.signOut = async () => ({ ok: false, localCleared: true });
-  assert.deepEqual(await lifecycle.signOut(), { ok: true, remoteLogoutOk: false });
+  assert.deepEqual(await lifecycle.signOut(), { ok: true, remoteLogoutOk: false, sessionWarning: 'remote-logout-unconfirmed' });
   assert.equal(calls.at(-1), 'publish:local');
+});
+
+test('v79: confirmed server revocation remains distinct from failed local storage removal', async () => {
+  const { lifecycle, cloud } = setup();
+  cloud.signOut = async () => ({ ok: false, code: 'session-storage-clear-failed', remoteRevoked: true });
+  assert.deepEqual(await lifecycle.signOut(), { ok: true, remoteLogoutOk: true, sessionWarning: 'session-storage-clear-failed' });
 });
 test('expiry clears presentation without fallback', async () => {
   const { lifecycle, calls } = setup();

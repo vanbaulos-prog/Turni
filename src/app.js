@@ -1423,13 +1423,35 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   sessionScheduler = createSessionScheduler({
     getContext: applicationCloud.getContext,
     refresh: refreshCloudSession,
-    expire: expireCloudSession
+    expire: expireCloudSession,
+    recoverExpired: true
+  });
+  applicationCloud.observeStoredSession(() => {
+    if (!applicationCloud.storedSessionChanged()) return;
+    if (capturePersistenceContext()?.backend === 'local' && !authenticationLifecycle.busy) return;
+    sessionScheduler.stop();
+    applicationCloud.invalidate({ preserveStored: true });
+    applicationPersistence.applicationContext.invalidate();
+    dialog.cancelContext();
+    contextHooks.suspend();
+    contextHooks.clear();
+    accountUi?.show('Accesso terminato o account cambiato in un’altra finestra. Accedi di nuovo o continua in locale. Un salvataggio già inviato potrebbe essere avvenuto: rileggi il calendario prima di modificarlo.');
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void sessionScheduler.check();
   });
 
   renderCalendarView(state);
+  if (applicationCloud.hasStoredSession()) {
+    const restored = await authenticationLifecycle.restore();
+    if (restored.ok) {
+      sessionScheduler.start();
+      if (restored.persistence === 'memory') accountUi?.show('Accesso ripristinato solo per questa pagina: il browser non consente di conservarlo. Dopo una ricarica dovrai accedere di nuovo.');
+    }
+    else accountUi?.show(restored.retryable
+      ? 'Impossibile verificare l’accesso salvato senza connessione. Riprova l’accesso oppure continua in locale.'
+      : 'L’accesso salvato non è più valido. Accedi di nuovo oppure continua in locale.');
+  }
 }
 
 let initializationPromise;

@@ -141,8 +141,14 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     status.textContent = 'Operazione in corso…';
     try {
       const result = await action();
-      if (result.ok && successMessage) show(successMessage);
+      if (result.ok && result.sessionWarning) show(result.sessionWarning === 'session-storage-clear-failed'
+        ? `Accesso chiuso in questa pagina, ma il browser non consente di cancellare i dati di accesso salvati. Cancella i dati del sito prima di lasciare un dispositivo condiviso. ${result.remoteLogoutOk ? 'La revoca sul server è confermata.' : 'La revoca sul server non è confermata.'}`
+        : 'Accesso chiuso su questo dispositivo. La revoca sul server non è confermata: verifica la connessione prima di lasciare un dispositivo condiviso.');
+      else if (result.ok && result.persistence === 'memory') show('Accesso riuscito solo per questa pagina: il browser non consente di conservare e coordinare la sessione. Dopo una ricarica dovrai accedere di nuovo.');
+      else if (result.ok && successMessage) show(successMessage);
       else if (result.ok) { busy = false; hide(); }
+      else if (result.code === 'session-storage-clear-failed') show('Il browser non consente di rimuovere i dati di accesso precedenti. Nessun nuovo accesso è stato completato: controlla le autorizzazioni o cancella i dati del sito in questo profilo, oppure continua in locale.');
+      else if (result.code === 'session-storage-unavailable') show('Conservazione o coordinamento dell’accesso non disponibili. Riprova oppure continua in locale.');
       else show(result.code === 'operation-pending' ? 'Operazione in corso. Riprova.' : 'Accesso non disponibile. Riprova o continua in locale.');
     } catch { show('Operazione non riuscita. Riprova.'); }
     finally {

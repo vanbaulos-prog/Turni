@@ -52,6 +52,13 @@ function callback(store) {
     verifierStore: store, replaceUrl: url => assert.equal(url, redirectTo) });
 }
 
+test('v79: ordinary bootstrap restore does not invalidate the independent recovery verifier', async () => {
+  const s = setup();
+  await s.lifecycle.requestPasswordRecovery(email, redirectTo); const before = [...s.values.entries()];
+  s.cloud.restore = async () => ({ ok: true, persistence: 'persistent' });
+  assert.equal((await s.lifecycle.restore()).ok, true); assert.deepEqual([...s.values.entries()], before);
+});
+
 test('lifecycle preserves verifier through successful send until one-time callback consumption', async () => {
   const s = setup();
   const context = s.cloud.getContext();

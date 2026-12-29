@@ -245,6 +245,19 @@ function promptDialog({ validate, title, primaryText, initialValue, errorMessage
 }
 
 export const dialog = Object.freeze({
+  cancelContext() {
+    // Security boundary: no outgoing copy or queued dialog from the old account.
+    for (const request of requests.splice(0)) request.resolve(cancellationResult(request));
+    titleElement.textContent = 'Accesso terminato';
+    messageElement.textContent = '';
+    actionsElement.replaceChildren();
+    if (activeRequest) {
+      activeRequest.opener = null;
+      activeRequest.closeResult = cancellationResult(activeRequest);
+      finish(cancellationResult(activeRequest));
+    }
+    motion.cancel();
+  },
   show: showDialog,
   info: options => showDialog({ ...options, type: 'info' }),
   success: options => showDialog({ ...options, type: 'success' }),

@@ -2,7 +2,7 @@
 export function createSessionScheduler({
   getContext, refresh, expire, now = Date.now,
   setTimer = setTimeout, clearTimer = clearTimeout,
-  leadMs = 60000, retryMs = 1000
+  leadMs = 60000, retryMs = 1000, recoverExpired = false
 }) {
   let timer = null;
   let deadline = null;
@@ -41,6 +41,12 @@ export function createSessionScheduler({
       const remaining = deadline - now();
       const context = getContext();
       if (remaining <= 0 || (!context && !recovering)) {
+        if (recoverExpired && remaining <= 0) {
+          const restored = await refresh();
+          if (epoch !== generation) return;
+          if (restored?.ok && getContext()) { start(); return; }
+          if (restored?.code === 'operation-pending') { schedule(retryMs); return; }
+        }
         const result = await expire();
         if (epoch !== generation) return;
         if (result?.code === 'operation-pending') schedule(retryMs);

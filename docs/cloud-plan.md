@@ -255,6 +255,7 @@ La lettura IndexedDB che prima era interna a `backup-preview.js` è trasferita s
 | `src/services/backup-preview.js` | Import di `suggestImportedCalendarName` | Regola pura per i nomi già condivisa con l'importazione locale, senza I/O |
 | `src/app.js` | LocalStorage della preferenza tema | Preferenza di interfaccia del dispositivo, estranea ai dati dei calendari |
 | `src/services/calendar-preferences.js` | LocalStorage dell'ultimo calendario attivo | Preferenza di apertura del dispositivo, conservata nel servizio dedicato |
+| `src/services/cloud-session-storage.js` (v79) | LocalStorage della sola sessione Auth ordinaria, attivato dal bootstrap cloud | Credenziali e marker di sessione separati dai dati dei calendari; contratto, rischi e limiti al §49. Non è un accesso diretto a `src/services/storage.js` |
 | Test di basso livello e fixture | API storage e IndexedDB simulato diretti | Verificano primitive, errori, upgrade e compatibilità o preparano i dati per le integrazioni. I nuovi test di contratto esercitano l'adattatore attraverso il confine applicativo |
 
 Il test del confine controlla gli import applicativi di `storage.js` e ammette soltanto i tre helper puri fuori dall'adattatore. Verifica inoltre che gli accessi IndexedDB nel codice applicativo restino confinati a `storage.js`.
@@ -1983,6 +1984,88 @@ Dopo esito positivo dei test, ricostruire l'artefatto per distribuire la v78; le
 
 ```powershell
 node --test tests/cloud-calendar-activation.test.mjs tests/context-transition.test.mjs tests/context-publication.test.mjs tests/cloud-lifecycle-integration.test.mjs tests/cloud-auth-session.test.mjs tests/calendar-permissions.test.mjs tests/calendar-selector.test.mjs tests/manual-types.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/service-worker.test.mjs
+node --test
+node scripts/build-static.mjs
+```
+
+## 49. v79 — Persistenza esplicita della sessione ordinaria nel client statico
+
+### Scelta e perimetro autorizzato
+
+L'utente conferma sul client pubblicato che Modifica turno funziona e il dato resta salvato dopo reload. Resta distinto il problema Auth: la v78 conservava i token soltanto in memoria. Questa fase autorizza esplicitamente la persistenza della sessione, senza password, bozze o tentativi incerti. Non è stato comunicato un nuovo conteggio di test per la v78; non viene inventato alcun esito automatico.
+
+Scelta implementata per il client attuale, che resta statico: **localStorage, esclusivamente sull'origine HTTPS esatta `https://turni-cloud-dev.pages.dev` e per il progetto `https://duksuhxqrdbzqojnbjku.supabase.co`**, con Web Locks per le operazioni Auth concorrenti. Nessuna nuova dipendenza, backend, dashboard o configurazione hosting. La proposta BFF del §48 rimane la direzione più protetta rispetto all'esposizione persistente dei token, ma non viene introdotta implicitamente: richiede un altro incarico e infrastruttura. Questa scelta client-only è un compromesso esplicito, non equivalente a cookie HttpOnly.
+
+L'interfaccia Account spiega che l'accesso viene mantenuto sul browser/PWA e che Esci lo rimuove; la password non viene conservata. Nessuna persistenza su GitHub Pages, localhost, preview Pages o altre origini. Un browser senza Web Locks usa solo la sessione in memoria, con avviso dopo l'accesso: non viene inventato un lock basato su timeout empirici.
+
+### Contenuto e isolamento
+
+Nuovo `src/services/cloud-session-storage.js`, iniettato soltanto nella composizione ordinaria di `application-cloud.js`. La chiave applicativa è `turni:ordinary-auth:duksuhxqrdbzqojnbjku:v1`, con un marker `:intent` privo di credenziali per invalidare intenzioni precedenti. Il record versionato contiene esclusivamente `userId`, access token, refresh token ed `expiresAt`; la scrittura ricostruisce questi campi da valori verificati, senza serializzare lo stato dell'app. Stamp e marker servono a rilevare risposte obsolete, non sono nuove credenziali.
+
+Esclusi password, email, codici/verifier PKCE, sessione temporanea recovery, calendari, turni, snapshot, bozze e ID/payload dei tentativi di salvataggio. Nessun token è scritto in file, URL, log o artefatto statico. Il Service Worker precachea soltanto il modulo JavaScript, non il suo contenuto runtime; Auth/API e callback mantengono le esclusioni precedenti. IndexedDB resta invariato.
+
+La durata non è fissata arbitrariamente a un numero di giorni: l'accesso può essere ripristinato finché Supabase accetta il refresh e lo storage esiste, oppure fino a logout/cancellazione dei dati del sito. Eventuali limiti assoluti o di inattività vanno configurati e verificati separatamente sul server; nessuna modifica Supabase in questo incarico. La scadenza JWT memorizzata non autorizza da sola il ripristino.
+
+### Avvio, verifica e rotazione
+
+Il bootstrap inizializza il percorso locale esistente e, se trova una sessione ordinaria salvata, passa dal nuovo `authenticationLifecycle.restore`. La presentazione precedente viene sospesa/pulita; non vengono mostrati calendari cloud sulla sola base del record locale. Il provider ripristinato riusa lettore e writer verificati e la selezione calendario/ruolo corretta dalla v78.
+
+Il ripristino **esegue sempre refresh server-side**, anche con JWT salvato non scaduto, poi verifica l'identità tramite Auth `/user`, ruolo authenticated, conferma email e identità attesa. Soltanto dopo verifica salva la coppia ruotata, pubblica il contesto, rilegge catalogo/snapshot e avvia lo scheduler. Un refresh revocato, input malformato o identità inattesa non installano la sessione. Non vengono resuscitati handle cloud dalla pagina precedente.
+
+Web Locks serializza refresh/ripristini fra contesti della stessa origine. Ogni tentativo verifica generazione in memoria, versione e intenzione persistente prima della scrittura; logout/cambio account spostano l'intenzione e impediscono la resurrezione di una risposta vecchia anche in caso di interleaving fra controllo e setItem. Un login già in coda non può sovrascrivere un'intenzione più recente. Una semplice rotazione dello stesso utente, con la stessa intenzione, non disconnette le altre schede: queste mantengono il proprio JWT ancora valido e usano il refresh token corrente solo sotto lock alla prossima rotazione. Un nuovo login, anche dello stesso utente, è invece una nuova intenzione.
+
+I refresh continuano a rispettare le guardie delle bozze e dei tentativi incerti. Alla ripresa dopo sospensione/PWA, se il JWT è scaduto lo scheduler prova il refresh prima di considerare terminato l'accesso; nessuna operazione di salvataggio viene ripetuta automaticamente. La scadenza/revoca può comunque rendere inutilizzabile un contesto e il suo handle in memoria: non viene promesso il recupero del tentativo dopo logout/reload.
+
+### Logout, altri contesti e risposte tardive
+
+Logout invalida subito la generazione e pulisce le credenziali persistenti con marker di cancellazione; invia la revoca Supabase con scope local, senza terminare automaticamente sessioni su dispositivi indipendenti. Se l'access token non consente più il logout, può usare il refresh esclusivamente per ottenere la credenziale da revocare: non installa né salva quella sessione.
+
+Gli eventi storage pertinenti e i controlli sincroni di contesto invalidano accesso e pubblicazione dopo logout o cambio account in un'altra finestra che condivide lo storage. I dati precedenti sono rimossi, i dialoghi attivi/accodati del vecchio contesto vengono annullati senza conservarne copie visive e l'utente riceve un percorso di nuovo accesso/locale. I controlli delle ricevute già presenti continuano a escludere risposte tardive. Un commit remoto già inviato non viene annullato da logout; l'avviso invita a rileggere il calendario prima di nuove modifiche.
+
+Il trasporto pulisce anche credenziali ordinarie arrivate dopo abort/timeout e quelle divenute obsolete durante la verifica. Nessun errore include token o risposta Auth grezza. Revoca remota non raggiungibile: la sessione viene chiusa localmente e viene mostrato un avviso, senza dichiarare riuscita la revoca. Se il browser impedisce anche la pulizia dello storage, l'errore è esplicito: cancellare i dati del sito prima di lasciare un dispositivo condiviso. Non è tecnicamente possibile garantire la revoca server offline o cancellare uno storage negato dal browser.
+
+I JWT eventualmente già copiati non vengono resi immediatamente inutilizzabili dalla sola revoca del refresh; restano soggetti alla loro scadenza e ai controlli RLS. Nessuna promessa di cancellazione globale di tutte le sessioni Supabase.
+
+### Errori, offline e recovery
+
+Rete assente al reload: nessun contesto cloud verificato e nessuna nuova cache offline di calendari; il record non consumato viene conservato per un ripristino esplicito successivo, con messaggio recuperabile e possibilità di continuare in locale. Se il server ha già ruotato il token ma la successiva verifica di identità fallisce, il vecchio refresh consumato non viene riutilizzato: il record viene rimosso e serve un nuovo accesso. Questo caso non viene falsamente dichiarato un ripristino riuscito.
+
+Storage non scrivibile: sessione solo in memoria quando è stato possibile rimuovere i dati precedenti, con avviso; se neppure la pulizia è possibile, il login fallisce in modo esplicito per evitare il ritorno silenzioso di un altro account. Record malformati non vengono installati. Senza supporto al coordinamento Web Locks la persistenza è disabilitata, lasciando disponibile il percorso locale e il login in memoria.
+
+`restore` non invalida il verifier indipendente del recupero password. La pagina `/recovery/` non importa lo storage ordinario e non installa la sessione temporanea come login. Login esplicito, logout e gli altri cambi contesto mantengono le invalidazioni del recupero già previste; nessuna password o tentativo incerto viene aggiunto alla persistenza.
+
+### Rischi e fonti
+
+localStorage è leggibile da JavaScript nella stessa origine: XSS, estensioni compromesse, accesso al profilo del dispositivo e dispositivi condivisi restano rischi concreti. La cifratura con chiave disponibile allo stesso JavaScript non risolverebbe l'esposizione. OWASP raccomanda di evitare token in Web Storage; questo intervento soddisfa il ripristino nel client statico accettandone esplicitamente il limite. Per ridurre l'esposizione persistente serve il BFF con cookie HttpOnly descritto al §48, non un'etichetta “sicuro” o un cookie impostato dal browser.
+
+Fonti ufficiali: [Supabase — sessioni](https://supabase.com/docs/guides/auth/sessions), [Supabase — logout e scope](https://supabase.com/docs/guides/auth/signout), [Supabase — limiti della revoca JWT](https://supabase.com/docs/reference/javascript/auth-signout), [OWASP — Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html). Il trasporto vanilla proprio non eredita automaticamente il persistSession del client supabase-js.
+
+Browser e PWA condividono la sessione solo se il sistema condivide lo stesso storage dell'origine. Profili, contenitori privati o installazioni isolate possono richiedere login separato; nessun trasferimento automatico di credenziali fra contenitori/dispositivi. Il sistema può eliminare lo storage, e non viene promesso che la PWA mantenga sempre l'accesso in presenza di eviction o policy private.
+
+### Test predisposti e distribuzione
+
+Nuovo `tests/cloud-session-persistence.test.mjs`: reload con verifica server, token scaduto e revocato, rete assente, errore dopo rotazione, logout/remoto non confermato, logout con JWT scaduto, rimozione bloccata, più contesti browser/PWA, cambio account, vecchie risposte/invii in coda, interleaving al setItem, storage indisponibile, origine esclusa/Web Locks assente, partizione PWA isolata, identità inattesa, provider reale con trasporto controllato e assenza di persistenza recovery/handle.
+
+Aggiornati test lifecycle (ripristino e avviso logout), recovery (verifier conservato durante restore), hardening Auth (revoca della credenziale tardiva distinta), scheduler (ripresa dopo scadenza), dialoghi (annullamento/scrubbing del vecchio account) e precache. Test tutti scritti ma **non eseguiti**. Nessun browser, server, build o operazione remota avviato; nessun deploy, commit o push.
+
+Cache **turni-gloria-v79**, **58 risorse** con il nuovo modulo distribuito. Strategia network-first e attivazione differita invariate. Non modificati SQL, regole dei turni, IndexedDB, RPC o custode del salvataggio.
+
+### Procedura manuale da eseguire dopo i test e la distribuzione autorizzata
+
+Usare soltanto gli account sintetici e la fixture già presenti; non cancellarli e non inviare nuove email. Non mostrare valori dello storage, URL Auth, JWT, refresh token o intestazioni Authorization in screenshot/log condivisi.
+
+1. Sul client cloud di sviluppo v79 accedere con l'account sintetico A; aprire il calendario/turno già usati. Ricaricare con rete disponibile: atteso ripristino dopo verifica Auth e lettura cloud, nessuna password richiesta. Modificare/salvare il turno e ricaricare: dato persistito, una sola revisione per il salvataggio confermato.
+2. Chiudere e riaprire browser/PWA nello stesso profilo: atteso ripristino se storage e sessione server sono ancora disponibili. Provare la PWA installata realmente; se ha un contenitore distinto, atteso login separato, non importazione delle credenziali del browser.
+3. Aprire due finestre della stessa origine; ricaricarle ravvicinate e lasciare avvenire il refresh. Atteso nessun passaggio a un altro account e nessuna disconnessione dovuta a una normale rotazione dello stesso utente. Dopo sospensione oltre la scadenza JWT, riaprire con rete: atteso tentativo di refresh prima della terminazione; non modificare l'orologio o incollare token per questa prova.
+4. In una finestra premere Esci e torna in locale; nell'altra atteso rimozione della vecchia presentazione e richiesta di accesso/locale. Reload non deve ripristinare A. Accedere come B: nessun calendario/proposta di A deve essere pubblicato. Sessioni su dispositivi indipendenti non vengono dichiarate revocate da scope local.
+5. Dopo un login valido, provare un reload offline: atteso messaggio di accesso non verificato, nessun dato cloud inventato come cache autenticata. Tornare online e riprovare l'accesso; il locale resta utilizzabile. Un logout offline deve avvertire della revoca remota non confermata, senza ripristino automatico delle credenziali locali cancellate.
+6. In un profilo di prova con storage bloccato o senza Web Locks, atteso avviso di sessione solo in memoria oppure errore esplicito se non si possono rimuovere dati precedenti. Non bloccare/cancellare lo storage del profilo personale per simulare il caso. Le prove controllate dei token revocati, interleaving e risposte perse sono nei test e non richiedono email.
+7. Con una proposta non salvata o un esito incerto, verificare protezioni di uscita e Verifica esito invariati; logout/reload non promettono di conservare proposta o ID. Dopo rientro rileggere il calendario prima di creare una nuova operazione. Controllare focus, annunci, dialoghi interrotti, mobile e movimento ridotto; nessuna di queste prove reali è già dichiarata superata.
+
+Comandi a cura dell'utente:
+
+```powershell
+node --test tests/cloud-session-persistence.test.mjs tests/cloud-auth-session.test.mjs tests/cloud-auth-transport.test.mjs tests/cloud-auth-hardening.test.mjs tests/cloud-session-provider.test.mjs tests/authentication-lifecycle.test.mjs tests/authentication-recovery.test.mjs tests/session-scheduler.test.mjs tests/dialog.test.mjs tests/cloud-lifecycle-integration.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/manual-types.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
 node --test
 node scripts/build-static.mjs
 ```

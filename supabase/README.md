@@ -1,5 +1,9 @@
 # TURNI — Schema cloud, passo 2
 
+## Stato corrente v79 — sessione ordinaria persistente, verifiche aperte
+
+La sessione può ora essere conservata e ripristinata sul solo client `https://turni-cloud-dev.pages.dev`, con refresh/Auth `/user` prima di pubblicare catalogo e calendario. Storage separato dal recupero temporaneo, nessuna password, bozza o operazione incerta persistita; rotazione con Web Locks, invalidazione account/logout e revoca locale Supabase con esito remoto dichiarato. Il compromesso localStorage/XSS è esplicito e non sostituisce un futuro BFF HttpOnly. Nessuna modifica al progetto remoto, SQL, dati sintetici o IndexedDB. Cache v79/58 risorse, test scritti ma non eseguiti; contratto e prove manuali nel piano cloud §49. La conferma dell'utente su Modifica e dati dopo reload riguarda il client precedente, non questa revisione Auth. Non inviare email o creare nuove fixture per il collaudo.
+
 ## Correzione v78 — selezione applicativa del calendario
 
 Il blocco di Modifica segnalato sulla v77 dipendeva dal mancato collegamento del calendario/ruolo al contesto applicativo dopo la lettura, non dai dati sintetici o dai privilegi SQL. Login/refresh e cambio calendario ora associano il catalogo letto al contesto prima della pubblicazione. Owner/editor mantengono soltanto Modifica turno; viewer e scritture generiche restano bloccati. Nessuna migrazione o operazione remota; conservare la fixture del §47 del piano cloud. Cache v78/57 risorse, test predisposti senza eseguirli. Sessione ordinaria ancora solo in memoria: reload richiede nuovo login; proposta di persistenza con BFF da approvare nel piano cloud §48, nessun token persistito in questo intervento.

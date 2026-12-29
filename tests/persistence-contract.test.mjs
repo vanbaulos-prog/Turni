@@ -335,6 +335,23 @@ test('compatibilità: API legacy restano disponibili con il loro salvataggio e c
   assert.deepEqual(restored.shiftTypes, shiftTypes);
 });
 
+function calendarStorageImports(source) {
+  // Match the exact module basename, not cloud-session-storage.js or other
+  // services whose names happen to end with "storage.js".
+  return [...source.matchAll(/import\s+\{([^}]+)\}\s+from\s+['"](?:[^'"]*\/)?storage\.js['"]/g)]
+    .flatMap(match => match[1].split(',').map(value => value.trim()));
+}
+
+test('confine: distingue storage.js dei calendari dai moduli Auth con suffisso simile', () => {
+  assert.deepEqual(calendarStorageImports(`
+    import { createCloudSessionStorage } from './cloud-session-storage.js';
+    import { unrelated } from '../services/other-storage.js';
+    import { saveCalendarState, createInitialState } from '../services/storage.js';
+    import { deleteCalendar } from './storage.js';
+  `), ['saveCalendarState', 'createInitialState', 'deleteCalendar']);
+  assert.deepEqual(calendarStorageImports(`import { loadState } from 'storage.js';`), ['loadState']);
+});
+
 test('confine: i chiamanti applicativi usano il contratto per ogni operazione persistente', () => {
   const sourceRoot = new URL('../src/', import.meta.url);
   const helpers = new Set(['createDefaultShiftTypes', 'createInitialState', 'suggestImportedCalendarName']);
@@ -345,10 +362,8 @@ test('confine: i chiamanti applicativi usano il contratto per ogni operazione pe
     if (entry.name === 'storage.js') continue;
     assert.doesNotMatch(source, /\bindexedDB\b/, path);
     if (entry.name === 'local-persistence.js') continue;
-    for (const match of source.matchAll(/import\s+\{([^}]+)\}\s+from\s+['"][^'"]*storage\.js['"]/g)) {
-      for (const name of match[1].split(',').map(value => value.trim())) {
-        assert.ok(helpers.has(name), `${path}: accesso diretto ${name}`);
-      }
+    for (const name of calendarStorageImports(source)) {
+      assert.ok(helpers.has(name), `${path}: accesso diretto ${name}`);
     }
   }
 });

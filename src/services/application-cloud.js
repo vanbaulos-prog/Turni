@@ -1,8 +1,9 @@
 import { cloudPublicConfig } from './cloud-public-config.js';
 import { createCloudAuthTransport } from './cloud-auth-transport.js';
 import { createCloudSessionProvider } from './cloud-session-provider.js';
+import { createCloudSessionStorage } from './cloud-session-storage.js';
 
-// Configuration is explicit; startup remains local and makes no network requests.
+// Configuration performs no Auth requests; the application bootstrap owns restore.
 export function createApplicationCloud(factory = createCloudSessionProvider) {
   let provider;
   let registration;
@@ -19,9 +20,13 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
     register: async (...args) => registration ? registration.register(...args) : unavailable(),
     requestPasswordRecovery: async (...args) => registration ? registration.requestPasswordRecovery(...args) : unavailable(),
     signIn: async (...args) => provider ? provider.signIn(...args) : unavailable(),
+    restore: async () => provider?.restore ? provider.restore() : unavailable(),
+    hasStoredSession: () => provider?.hasStoredSession?.() === true,
+    storedSessionChanged: () => provider?.storedSessionChanged?.() === true,
+    observeStoredSession: callback => provider?.observeStoredSession?.(callback) ?? (() => {}),
     refresh: async () => provider ? provider.refresh() : unavailable(),
     signOut: async () => provider ? provider.signOut() : unavailable(),
-    invalidate: () => provider?.invalidate(),
+    invalidate: options => provider?.invalidate(options),
     prepareSaveAttempt: (...args) => provider?.prepareSaveAttempt ? provider.prepareSaveAttempt(...args) : unavailable(),
     saveCalendarState: async attempt => provider?.saveCalendarState ? provider.saveCalendarState(attempt) : unavailable(),
     replaySaveAttempt: async attempt => provider?.replaySaveAttempt ? provider.replaySaveAttempt(attempt) : unavailable(),
@@ -33,4 +38,5 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
 export const applicationCloud = createApplicationCloud();
 
 // Public frontend configuration for the development project. RLS enforces access.
-applicationCloud.configure(cloudPublicConfig);
+applicationCloud.configure({ ...cloudPublicConfig,
+  sessionStore: createCloudSessionStorage({ projectUrl: cloudPublicConfig.url }) });

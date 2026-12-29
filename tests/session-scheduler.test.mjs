@@ -30,6 +30,18 @@ test('expired session is cleared rather than refreshed', async () => {
   await s.scheduler.check();
   assert.deepEqual(s.calls, ['expire']);
 });
+
+for (const succeeds of [true, false]) test(`v79: foreground after PWA suspension attempts expired-token refresh (${succeeds})`, async () => {
+  let time = 0, context = { expiresAt: 120000 };
+  const calls = [];
+  const scheduler = createSessionScheduler({ recoverExpired: true, now: () => time,
+    getContext: () => context, setTimer: () => 1, clearTimer: () => {},
+    refresh: async () => { calls.push('refresh'); if (succeeds) context = { expiresAt: time + 120000 }; return { ok: succeeds }; },
+    expire: async () => { calls.push('expire'); context = null; return { code: 'session-expired' }; }
+  });
+  scheduler.start(); time = 130000; context = null;
+  await scheduler.check(); assert.deepEqual(calls, succeeds ? ['refresh'] : ['refresh', 'expire']); scheduler.stop();
+});
 test('invalidated session is cleared on foreground check', async () => {
   const s = setup();
   s.scheduler.start();

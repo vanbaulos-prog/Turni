@@ -36,14 +36,17 @@ test('timeout also bounds response body parsing', async () => {
 test('logout during pending refresh attempts remote revocation and rejects late result', async () => {
   let release;
   let revocations = 0;
+  let resolveLate;
+  const lateRevoked = new Promise(resolve => { resolveLate = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
   const auth = createCloudAuthSession({ ...config, fetch: async (url, init) => {
-    if (url.includes('grant_type=refresh_token')) { await gate; return json(tokens()); }
+    if (url.includes('grant_type=refresh_token')) { await gate; return json({ ...tokens(), access_token: 'access-late' }); }
     if (url.includes('/token?')) return json(tokens());
     if (url.includes('/user')) return user();
     if (url.includes('/logout')) {
       revocations++;
-      assert.equal(init.headers.Authorization, 'Bearer access-A');
+      assert.equal(init.headers.Authorization, revocations === 1 ? 'Bearer access-A' : 'Bearer access-late');
+      if (revocations === 2) resolveLate();
       return new Response(null, { status: 204 });
     }
     assert.fail('Unexpected request');
@@ -54,7 +57,8 @@ test('logout during pending refresh attempts remote revocation and rejects late 
   try { logout = await auth.signOut(); } finally { release(); }
   assert.equal((await pending).code, 'stale-request');
   assert.equal(auth.getContext(), null);
-  assert.equal(revocations, 1);
+  await lateRevoked;
+  assert.equal(revocations, 2, 'The late rotated credential is revoked as well as the original session');
   assert.equal(logout.remoteRevoked, true);
 });
 

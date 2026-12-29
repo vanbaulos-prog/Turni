@@ -97,11 +97,13 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
     },
     signIn(email, password, signal) {
       if (!nonempty(email) || !nonempty(password)) return Promise.resolve(failure('invalid-input'));
-      return request('token?grant_type=password', { body: { email, password }, signal });
+      return request('token?grant_type=password', { body: { email, password }, signal,
+        onLateToken: token => { void request('logout?scope=local', { token, empty: true }); } });
     },
     refresh(refreshToken, signal) {
       if (!validToken(refreshToken)) return Promise.resolve(failure('invalid-input'));
-      return request('token?grant_type=refresh_token', { body: { refresh_token: refreshToken }, signal });
+      return request('token?grant_type=refresh_token', { body: { refresh_token: refreshToken }, signal,
+        onLateToken: token => { void request('logout?scope=local', { token, empty: true }); } });
     },
     getUser(accessToken, signal) {
       if (!validToken(accessToken)) return Promise.resolve(failure('invalid-input'));

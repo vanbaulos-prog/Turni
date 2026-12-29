@@ -113,6 +113,17 @@ test('dialoghi generali accodati risolvono una volta e la chiusura nativa preced
   assert.equal(ui.modal.closeCount, 2);
 });
 
+test('v79: account invalidation cancels active and queued dialogs without showing old content', async t => {
+  const ui = await setup(t);
+  const active = ui.dialog.confirm({ title: 'Old account', message: 'Old shift details' });
+  const queued = ui.dialog.prompt({ title: 'Old queued prompt', initialValue: 'Old value' });
+  ui.dialog.cancelContext();
+  assert.equal(ui.modal.open, false); assert.equal(ui.title.textContent, 'Accesso terminato');
+  assert.equal(ui.actions.children.length, 0); assert.equal(await active, false); assert.equal(await queued, null);
+  const next = ui.dialog.info({ title: 'New context' });
+  assert.equal(ui.title.textContent, 'New context'); ui.actions.children[0].click(); await next;
+});
+
 test('chiusura nativa esterna conserva il risultato di annullamento e la coda', async t => {
   const ui = await setup(t);
   const first = ui.dialog.confirm({ title: 'Chiusa esternamente' });

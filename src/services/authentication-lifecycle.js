@@ -20,11 +20,11 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
   }
   const withRecoveryCleanup = (result, cleanup) => cleanup.ok ? result : { ...result, recoveryCleanup: cleanup };
 
-  async function run(operation) {
+  async function run(operation, { keepRecovery = false } = {}) {
     if (pending || boundary.busy || coordinator.busy || transition.busy) return failure('operation-pending');
     pending = true;
     cancellation = false;
-    const cleanup = invalidateRecovery();
+    const cleanup = keepRecovery ? { ok: true } : invalidateRecovery();
     try {
       suspend();
       clear();
@@ -43,7 +43,8 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
     if (cancellation) return failure('stale-request');
     if (!result?.ok) return { ...failure(result?.code ?? 'authentication-failed'), retryable: result?.retryable === true };
     if (!cloud.getContext()) return failure('session-required');
-    return transition.change('supabase');
+    const changed = await transition.change('supabase');
+    return { ...changed, ...(result.persistence ? { persistence: result.persistence } : {}) };
   }
   return Object.freeze({
     async requestPasswordRecovery(email, redirectTo, signal) {
@@ -68,6 +69,7 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
       return recoveryRequest ? invalidateRecovery() : failure('recovery-not-configured');
     },
     signIn: (email, password) => run(() => authenticate(() => cloud.signIn(email, password))),
+    restore: () => run(() => authenticate(() => cloud.restore()), { keepRecovery: true }),
     refresh() {
       if (refreshTask) return refreshTask;
       const task = run(async () => {
@@ -96,14 +98,16 @@ export function createAuthenticationLifecycle({ cloud, boundary, coordinator, tr
         await refreshTask;
         const result = await run(async () => {
           const local = await transition.change('local');
-          return local.ok ? { ...local, remoteLogoutOk: revoked?.ok === true } : local;
+          return local.ok ? { ...local, remoteLogoutOk: revoked?.remoteRevoked === true || revoked?.ok === true,
+            ...(!revoked?.ok ? { sessionWarning: revoked?.code === 'session-storage-clear-failed' ? 'session-storage-clear-failed' : 'remote-logout-unconfirmed' } : {}) } : local;
         });
         return withRecoveryCleanup(result, cleanup);
       }
       return run(async () => {
         const result = await cloud.signOut();
         const local = await transition.change('local');
-        return local.ok ? { ...local, remoteLogoutOk: result?.ok === true } : local;
+        return local.ok ? { ...local, remoteLogoutOk: result?.remoteRevoked === true || result?.ok === true,
+          ...(!result?.ok ? { sessionWarning: result?.code === 'session-storage-clear-failed' ? 'session-storage-clear-failed' : 'remote-logout-unconfirmed' } : {}) } : local;
       });
     },
     expire() {
