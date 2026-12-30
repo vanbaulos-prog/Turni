@@ -1,6 +1,7 @@
 import { createCloudAuthSession } from './cloud-auth-session.js';
 import { createCloudSaveAdapter } from './cloud-save-adapter.js';
 import { createCloudCreateAdapter } from './cloud-create-adapter.js';
+import { createCloudProfile } from './cloud-profile.js';
 
 const failure = (code, retryable = false) => ({ ok: false, backend: 'supabase', code, retryable });
 
@@ -10,6 +11,8 @@ export function createCloudSessionProvider(options) {
   // One verified adapter for reads and the explicit writer; no second Auth session.
   const reader = createCloudSaveAdapter(options);
   const creator = createCloudCreateAdapter(options);
+  const profile = createCloudProfile({ ...options, enabled: options.profileEnabled === true,
+    getAccess: () => auth.getVerifiedAccess(), getContext: () => getContext(), isCurrent: result => isCurrent(result) });
   let createEpoch = 0, creatorReady = null, creatorLink = null;
   let createAttempts = new WeakMap(), createConfirmations = new WeakMap();
   function invalidateCreateAttempts() {
@@ -201,6 +204,7 @@ export function createCloudSessionProvider(options) {
   }
 
   return Object.freeze({
+    readProfile: profile.read, saveProfile: profile.save,
     signIn, restore, refresh, signOut, invalidate, getContext, isCurrent,
     hasStoredSession: auth.hasStoredSession,
     storedSessionChanged: auth.storedSessionChanged,

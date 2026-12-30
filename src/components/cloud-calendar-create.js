@@ -2,7 +2,8 @@
  * Publication changes the catalog, never the active snapshot or editor drafts.
  */
 export function createCloudCalendarInterface({ document, boundary, dialog, initialTypes, publishCatalog,
-  canStart = () => true, run = async work => ({ started: true, result: await work() }), pageTarget = globalThis }) {
+  canStart = () => true, run = async work => ({ started: true, result: await work() }), pageTarget = globalThis,
+  openCreatedCalendar, hasActiveCalendar = () => true }) {
   const context = boundary.applicationContext;
   const route = boundary.cloudCreate;
   const create = document.getElementById('createCalendarFromSettings');
@@ -11,6 +12,9 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
   const verify = document.getElementById('cloudCreateVerify');
   const read = document.getElementById('cloudCreateRead');
   const refresh = document.getElementById('cloudCreateRefresh');
+  const openCreated = document.getElementById('cloudCreateOpen');
+  const stay = document.getElementById('cloudCreateStay');
+  let createdId = null, choiceDone = false, opening = false;
   let epoch = 0, attempt = null, captured = null, mode = 'idle', busy = false, name = '';
   let receipt = null;
   let catalogNotice = '';
@@ -31,6 +35,7 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
     catalogError: 'Elenco non aggiornato. Riprova Aggiorna elenco prima di creare un altro calendario.'
   };
   function contextChanged() {
+    createdId = null; choiceDone = false;
     const lost = needsExit() || mode === 'lost' || mode === 'catalogError';
     epoch++; attempt = null; receipt = null; captured = null; name = ''; catalogNotice = '';
     mode = lost ? 'lost' : 'idle';
@@ -38,6 +43,7 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
   }
   function sync() {
     if (captured && !context.isCurrent(captured)) {
+      createdId = null; choiceDone = false;
       // Do not retain account-specific handles/fields in another context.
       const lost = needsExit();
       epoch++; attempt = null; receipt = null; captured = null; name = ''; catalogNotice = '';
@@ -46,13 +52,15 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
     const enabled = cloud();
     if (panel) { panel.hidden = !enabled; panel.setAttribute('aria-busy', String(busy)); }
     if (message) message.textContent = (texts[mode] ?? texts.error) + catalogNotice;
-    if (enabled && create) create.disabled = busy || ['uncertain', 'unread', 'lost', 'catalogError'].includes(mode);
+    if (enabled && create) create.disabled = busy || opening || ['uncertain', 'unread', 'lost', 'catalogError'].includes(mode);
     if (verify) { verify.hidden = !enabled || mode !== 'uncertain'; verify.disabled = busy; }
     if (read) { read.hidden = !enabled || mode !== 'unread'; read.disabled = busy; }
-    if (refresh) refresh.disabled = busy || !enabled;
+    if (refresh) refresh.disabled = busy || opening || !enabled;
+    if (openCreated) { openCreated.hidden = !enabled || mode !== 'success' || !createdId || choiceDone || !openCreatedCalendar; openCreated.disabled = busy || opening; }
+    if (stay) { stay.hidden = !enabled || mode !== 'success' || !createdId || choiceDone || !hasActiveCalendar(); stay.disabled = busy || opening; }
   }
   async function perform(work, focusControl) {
-    if (busy || !cloud() || !canStart()) return false;
+    if (busy || opening || !cloud() || !canStart()) return false;
     busy = true; sync();
     const ticket = epoch;
     try { return await run(() => work(ticket)); }
@@ -77,6 +85,7 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
       if (result.refresh?.ok && result.data) {
         // Synchronous publication after both provenance/context checks.
         publishCatalog(result.data.catalog);
+        createdId = result.calendarId; choiceDone = false;
         mode = 'success'; attempt = null;
       }
     } else if (receipt) mode = 'unread';
@@ -152,6 +161,20 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
   verify?.addEventListener('click', () => recover('replayCreateAttempt', 'uncertain', verify));
   read?.addEventListener('click', () => recover('readCreatedCalendar', 'unread', read));
   refresh?.addEventListener('click', refreshCatalog);
+  openCreated?.addEventListener('click', async () => {
+    if (busy || opening || !canStart() || mode !== 'success' || !createdId || !captured || !context.isCurrent(captured)) return;
+    const id = createdId, origin = captured, owned = document.activeElement === openCreated; opening = true; sync();
+    try { await openCreatedCalendar?.(id, openCreated); }
+    finally {
+      opening = false; sync();
+      if (owned && context.isCurrent(origin) && !openCreated.hidden && !openCreated.disabled
+        && (!document.activeElement?.isConnected || document.activeElement === document.body)) openCreated.focus();
+    }
+  });
+  stay?.addEventListener('click', () => {
+    if (busy || opening || mode !== 'success' || !captured || !context.isCurrent(captured)) return;
+    choiceDone = true; sync(); if (create && !create.disabled) create.focus();
+  });
   pageTarget?.addEventListener?.('beforeunload', event => {
     if (!needsExit()) return;
     event.preventDefault(); event.returnValue = '';

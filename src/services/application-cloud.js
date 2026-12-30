@@ -7,17 +7,24 @@ import { createCloudSessionStorage } from './cloud-session-storage.js';
 export function createApplicationCloud(factory = createCloudSessionProvider) {
   let provider;
   let registration;
+  let profilesEnabled = false;
   const unavailable = () => ({ ok: false, backend: 'supabase', code: 'cloud-not-configured', retryable: false });
   function configure(options) {
     if (provider) throw new Error('Cloud già configurato.');
     provider = factory(options);
+    profilesEnabled = options?.profileEnabled === true;
     if (options?.url && options?.publishableKey) registration = createCloudAuthTransport(options);
   }
   return Object.freeze({
     configure,
     getContext: () => provider?.getContext() ?? null,
     isCurrent: result => provider?.isCurrent(result) === true,
-    register: async (...args) => registration ? registration.register(...args) : unavailable(),
+    // Migration 016 is deliberately not deployed/enabled by this change.
+    profileAvailable: () => profilesEnabled,
+    readProfile: async () => provider?.readProfile ? provider.readProfile() : unavailable(),
+    saveProfile: async values => profilesEnabled && provider?.saveProfile ? provider.saveProfile(values) : { ok: false, code: 'profile-not-deployed' },
+    register: async (...args) => args[3] && !profilesEnabled ? { ok: false, code: 'profile-not-deployed' }
+      : registration ? registration.register(...args) : unavailable(),
     requestPasswordRecovery: async (...args) => registration ? registration.requestPasswordRecovery(...args) : unavailable(),
     signIn: async (...args) => provider ? provider.signIn(...args) : unavailable(),
     restore: async () => provider?.restore ? provider.restore() : unavailable(),

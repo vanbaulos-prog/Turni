@@ -1,5 +1,11 @@
 # TURNI — Schema cloud, passo 2
 
+## Migrazione 016 — profilo pubblico/privato, NON applicata
+
+`20261222001600_user_profile.sql` aggiunge la tabella privata RLS `turni_private.profile_details` e le sole RPC autenticate `read_my_profile`/`complete_my_profile`. Nessuna modifica alle migrazioni applicate o ai grant/policy di `public.profiles`: collaboratori solo user_id/display_name. Verifica email contro Auth DB; i metadata di registrazione sono una bozza privata recuperabile dopo accesso, mai un'etichetta pubblica automatica. `profileEnabled` rimane false nel client: nuova registrazione con profilo e Salva profilo non disponibili fino a distribuzione/attivazione esplicitamente autorizzate. Login e vecchie letture restano operativi.
+
+Test locale predisposto: `node supabase/tests/run-local.mjs $sqlTools 016_user_profile.sql`; suite SQL completa con il comando senza selettore. Nessun test eseguito dall'assistente. Il bootstrap PGlite ora include email_confirmed_at/raw_user_meta_data per simulare il contratto Auth reale. Data API predisposta con `--profile-only` e preflight della 016 prima di creare fixture; non eseguirla prima di avere autorizzato/applicato la nuova migrazione in un altro incarico. Prova con JWT ordinari e rimozione di tutti i profili sintetici tramite la pulizia degli account del runner. Nessuna operazione remota eseguita qui. Contratto, gate, limiti e prove browser nel piano cloud §64.
+
 ## Creazione cloud dalla UI — v81 predisposta, da verificare
 
 Esiti comunicati v80: **170 test mirati e 1296 complessivi superati**; 015 applicata e adattatore già collaudato con JWT reali. La UI ora offre Crea calendario agli autenticati tramite il solo cloudCreate: prompt del nome, tipologie standard, calendario privato vuoto e catalogo aggiornato dopo ricevuta. Non cambia automaticamente calendario; preserva bozze e Modifica. Verifica esito usa ID/payload originali; Riprova caricamento invia soltanto letture dopo conferma. Nessuna modifica SQL, Auth o IndexedDB, nessuna nuova operazione remota eseguita qui. Cache v81/60 risorse. Piano cloud §54: contratto, comandi locali e procedura browser con pulizia circoscritta al solo calendario sintetico. Nuovi test scritti senza eseguirli; nessuna build/server/browser/commit/push.

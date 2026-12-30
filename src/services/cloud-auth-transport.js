@@ -90,9 +90,12 @@ export function createCloudAuthTransport({ url, publishableKey, fetch: fetchRequ
       const result = await request('user', { method: 'PUT', token: accessToken, body: { password }, signal, empty: true, passwordPolicy: true });
       return result.ok ? { ok: true } : result;
     },
-    async register(email, password, signal) {
+    async register(email, password, signal, profile) {
       if (!nonempty(email) || !nonempty(password)) return failure('invalid-input');
-      const result = await request('signup', { body: { email, password }, signal, passwordPolicy: true });
+      if (profile && !['first_name','last_name','display_name'].every(key => typeof profile[key] === 'string' && profile[key].trim())) return failure('invalid-profile');
+      const result = await request('signup', { body: { email, password, ...(profile ? { data: { turni_profile: {
+        first_name: profile.first_name, last_name: profile.last_name, display_name: profile.display_name
+      } } } : {}) }, signal, passwordPolicy: true });
       return result.ok ? { ok: true } : result;
     },
     signIn(email, password, signal) {

@@ -1,9 +1,10 @@
 import { createPasswordFields } from '../services/password-fields.js';
 import { recoveryDiagnosticText } from '../services/recovery-pkce.js';
+import { createProfileInterface } from './profile.js';
 
 export function createAccountInterface({ document, getCloudContext, getPersistenceContext, isSuspended, canOpen, signIn, signOut, register, motion, cancelCalendarMotion = () => {},
   recoveryAvailable = () => false, requestRecovery, cancelRecovery = () => ({ ok: true }), isPersistenceContextCurrent = () => true,
-  recoveryDiagnostic = () => null }) {
+  recoveryDiagnostic = () => null, profileCloud, profileAvailable = () => false, registrationProfileAvailable = () => false }) {
   const panel = document.getElementById('accountPanel');
   const opener = document.getElementById('openAccount');
   if (!panel || !opener) return;
@@ -25,6 +26,8 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   let registrationMode = false;
   let registrationAttempt = null;
   let recoveryAttempt = null;
+  const profile = profileCloud ? createProfileInterface({ document, cloud: profileCloud, available: profileAvailable }) : null;
+  const registrationFields = ['accountFirstName','accountLastName','accountDisplayName'].map(id => document.getElementById(id));
   function showRecoveryDiagnostic() {
     let snapshot;
     try { snapshot = recoveryDiagnostic(); } catch { /* No raw diagnostics. */ }
@@ -39,13 +42,15 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     form.hidden = !!getCloudContext();
     document.getElementById('accountDescription').textContent = recoveryMode ? 'Richiedi un link per recuperare l’accesso.'
       : registrationMode ? 'Crea un account con email e password. Nessun invio finché non confermi.'
-        : getCloudContext() ? 'Sessione cloud attiva. Proprietari ed editor possono modificare turni esistenti; le altre scritture cloud non sono ancora disponibili.' : 'Accedi ai tuoi calendari cloud e condivisi.';
+        : getCloudContext() ? 'Sessione cloud attiva. Qui trovi il profilo e l’uscita; le azioni sui calendari dipendono dal tuo ruolo.' : 'Accedi ai tuoi calendari cloud e condivisi.';
     document.getElementById('accountTitle').textContent = recoveryMode ? 'Recupero password' : registrationMode ? 'Crea account' : 'Account Turni';
     document.getElementById('accountPasswordField').hidden = recoveryMode;
     document.getElementById('accountProviders').hidden = recoveryMode || registrationMode;
     document.getElementById('accountRegistrationFields').hidden = !registrationMode;
     confirmation.required = registrationMode;
     confirmation.disabled = !registrationMode || busy;
+    registrationFields.forEach(control => { control.required = registrationMode; control.disabled = !registrationMode || busy; });
+    document.getElementById('accountProfileDeployment').hidden = registrationProfileAvailable();
     password.autocomplete = registrationMode ? 'new-password' : 'current-password';
     password.setAttribute('aria-describedby', registrationMode ? 'accountPasswordHelp accountPasswordError' : '');
     document.getElementById('accountRecoveryInstructions').hidden = !recoveryMode;
@@ -65,6 +70,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
       recoveryCancel.disabled = close.disabled = local.disabled = false;
     }
     if (registrationMode) close.disabled = local.disabled = false;
+    if (registrationMode && !registrationProfileAvailable()) submit.disabled = true;
   }
   function stopRegistration() {
     const attempt = registrationAttempt;
@@ -100,6 +106,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   });
   let busy = false;
   function show(message = '') {
+    if (getCloudContext()) void profile?.refresh();
     stopRegistration();
     if (registrationMode) resetPassword();
     registrationMode = false;
@@ -113,7 +120,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     panel.hidden = false;
     const signedIn = !!getCloudContext();
     form.hidden = signedIn;
-    document.getElementById('accountDescription').textContent = signedIn ? 'Sessione cloud attiva. Proprietari ed editor possono modificare turni esistenti; le altre scritture cloud non sono ancora disponibili.' : 'Accedi ai tuoi calendari cloud e condivisi.';
+    document.getElementById('accountDescription').textContent = signedIn ? 'Sessione cloud attiva. Qui trovi il profilo e l’uscita; le azioni sui calendari dipendono dal tuo ruolo.' : 'Accedi ai tuoi calendari cloud e condivisi.';
     local.textContent = signedIn ? 'Esci e torna in locale' : 'Continua in locale';
     close.hidden = isSuspended();
     status.textContent = message;
@@ -252,6 +259,10 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
   registerCancel.addEventListener('click', cancelRegistrationView);
   async function sendRegistration() {
     if (!registrationMode || busy || panel.hidden || getCloudContext() || !register) return;
+    if (!registrationProfileAvailable()) { status.textContent = 'Registrazione con profilo non ancora attivata sul server. I campi restano conservati.'; return; }
+    const missing = registrationFields.find(control => !control.value.trim());
+    if (missing) { missing.setAttribute('aria-invalid', 'true'); status.textContent = 'Compila nome, cognome e nome visualizzato.'; missing.focus(); return; }
+    registrationFields.forEach(control => control.setAttribute('aria-invalid', 'false'));
     if (!email.reportValidity() || !fields.validate() || !form.reportValidity()) return;
     const captured = getPersistenceContext();
     const attempt = { controller: new AbortController() };
@@ -264,7 +275,9 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     status.textContent = 'Creazione account in corso…';
     if ([password, confirmation, submit].includes(document.activeElement)) registerCancel.focus();
     try {
-      const task = register(email.value.trim(), password.value, attempt.controller.signal);
+      const task = register(email.value.trim(), password.value, attempt.controller.signal, {
+        first_name: registrationFields[0].value.trim(), last_name: registrationFields[1].value.trim(), display_name: registrationFields[2].value.trim()
+      });
       resetPassword();
       const result = await task;
       if (!current()) return;
@@ -297,7 +310,9 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     if (getPersistenceContext()?.backend === 'local' && !isSuspended()) hide();
     else void run(signOut);
   });
-  return { show, contextChanged() {
+  return { show, refreshProfile: () => profile?.refresh(), contextChanged() {
+    profile?.clear();
+    registrationFields.forEach(control => { control.value = ''; });
     stopRegistration();
     registrationMode = false;
     stopRecovery(recoveryMode && recoveryAvailable());

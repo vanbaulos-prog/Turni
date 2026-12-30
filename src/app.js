@@ -53,6 +53,8 @@ function initializeAccountInterface(recovery) {
     canOpen: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy && !authenticationLifecycle.busy && !applicationPersistence.busy && !contextTransition.busy && !document.querySelectorAll('dialog[open]').length,
     signIn: authenticateCloud, signOut: logoutCloud,
     register: applicationCloud.register,
+    profileCloud: applicationCloud, profileAvailable: applicationCloud.profileAvailable,
+    registrationProfileAvailable: applicationCloud.profileAvailable,
     recoveryAvailable: () => recovery.available,
     requestRecovery: (email, signal) => authenticationLifecycle.requestPasswordRecovery(email, recovery.redirectTo, signal),
     cancelRecovery: () => authenticationLifecycle.cancelPasswordRecovery(),
@@ -301,8 +303,8 @@ function showPanel(panelId) {
   closeCalendarActions();
   document.querySelectorAll('.panel').forEach(panel => panel.classList.remove('active'));
   document.getElementById(panelId).classList.add('active');
-  const destination = { configPanel: 'openConfig', settingsPanel: 'openSettings' }[panelId] ?? 'openCalendar';
-  for (const id of ['openCalendar', 'openConfig', 'openSettings']) {
+  const destination = { configPanel: 'openSettings', settingsPanel: 'openSettings' }[panelId] ?? 'openCalendar';
+  for (const id of ['openCalendar', 'openSettings']) {
     document.getElementById(id).setAttribute('aria-current', id === destination ? 'page' : 'false');
   }
   themeIndicator?.sync({ animate: false });
@@ -337,6 +339,8 @@ function initializeNavigation() {
 
 function syncCalendarPermissions() {
   applyCalendarPermissions(state, capturePersistenceContext(), document);
+  document.getElementById('typesSettingsDescription').textContent = capturePersistenceContext()?.backend === 'supabase'
+    ? 'La gestione delle tipologie cloud non è ancora disponibile.' : 'Gestisci le tipologie del calendario attivo.';
   manualRecoveryController?.cloudInsert.syncOutcome();
   cloudCreateUi?.sync();
 }
@@ -345,6 +349,11 @@ function showCalendar() {
   syncCalendarPermissions();
   showPanel('calendarPanel');
   renderCalendarView(state);
+  const empty = capturePersistenceContext()?.backend === 'supabase' && !state.activeCalendarId;
+  document.getElementById('cloudEmptyCalendar').hidden = !empty;
+  document.getElementById('calendarContentCard').hidden = empty;
+  document.getElementById('calendar').hidden = empty;
+  if (empty) document.getElementById('dayDetail').hidden = true;
 }
 
 function activePanelId() {
@@ -524,6 +533,11 @@ function registerPanelTransitions(panels) {
           manualOrigin = undefined;
           return;
         }
+        if (to === 'settingsPanel' && from === 'configPanel' && control.id === 'cancelConfig') {
+          const opener = document.getElementById('openConfig');
+          if (!opener.hidden && !opener.disabled && opener.getClientRects().length) opener.focus();
+          return;
+        }
         const focusId = to === 'configPanel' ? (state.shiftTypes.length ? 'configTitle' : 'typeCode')
           : panels[to]?.focusId ?? (to === 'settingsPanel' ? 'settingsTitle'
           : requiredFrom ? panels[from].openId : 'openCalendar');
@@ -540,7 +554,7 @@ function registerPanelTransitions(panels) {
 
   for (const [panelId, { openId, exitIds }] of Object.entries(panels)) {
     if (openId) bind(openId, panelId, panelId === 'configPanel' ? undefined : calendarPanel);
-    for (const exitId of exitIds) bind(exitId, calendarPanel, panelId);
+    for (const exitId of exitIds) bind(exitId, panelId === 'configPanel' ? 'settingsPanel' : calendarPanel, panelId);
   }
   bind('openCalendar', calendarPanel);
   bind('openSettings', 'settingsPanel');
@@ -587,6 +601,9 @@ function registerPanelTransitions(panels) {
 
 function closeCalendarActions(restoreFocus = false) {
   if (!calendarActions) return;
+  if (calendarActions.close) {
+    const active = calendarActions; calendarActions = undefined; active.close(restoreFocus); return;
+  }
   const { toggle, menu, motion } = calendarActions;
   calendarActions = undefined;
   toggle.setAttribute('aria-expanded', 'false');
@@ -606,7 +623,12 @@ function renderCalendarManagement(calendars) {
     const name = document.createElement('span');
     name.className = 'calendar-management-name';
     name.textContent = calendar.name;
+    if (calendar.ownerId && calendar.ownerId !== capturePersistenceContext()?.userId) {
+      name.textContent += ` — ${calendar.ownerDisplayName || calendar.ownerId}`;
+    }
+    const calendarLabel = name.textContent;
     const action = document.createElement('span');
+    let openCalendarButton;
     if (calendar.id === state.activeCalendarId) {
       action.className = 'calendar-management-current';
       action.textContent = 'Attivo';
@@ -616,13 +638,10 @@ function renderCalendarManagement(calendars) {
       button.className = 'outline-btn';
       button.textContent = 'Apri';
       button.dataset.calendarId = calendar.id;
-      button.setAttribute('aria-label', `Apri calendario ${calendar.name}`);
-      action.append(button);
+      button.setAttribute('aria-label', `Apri calendario ${calendarLabel}`);
+      openCalendarButton = button;
     }
-    if (capturePersistenceContext()?.canWrite !== true) {
-      row.append(name, action);
-      return row;
-    }
+    const localActions = capturePersistenceContext()?.canWrite === true;
     const actions = document.createElement('div');
     actions.className = 'calendar-actions';
     const toggle = document.createElement('button');
@@ -630,12 +649,15 @@ function renderCalendarManagement(calendars) {
     toggle.className = 'outline-btn calendar-actions-toggle';
     toggle.textContent = '⋮';
     toggle.dataset.calendarMenu = calendar.id;
-    toggle.setAttribute('aria-label', `Azioni calendario ${calendar.name}`);
+    toggle.setAttribute('aria-label', `Azioni calendario ${calendarLabel}`);
     toggle.setAttribute('aria-expanded', 'false');
     const menu = document.createElement('div');
     menu.id = `calendar-actions-${index}`;
     menu.className = 'calendar-actions-menu';
     const menuMotion = createMaterialMenuMotion(menu);
+    const heading = document.createElement('p'); heading.className = 'calendar-actions-help'; heading.textContent = calendarLabel;
+    menu.append(heading);
+    if (openCalendarButton) menu.append(openCalendarButton);
     menu.hidden = true;
     toggle.setAttribute('aria-controls', menu.id);
     const rename = document.createElement('button');
@@ -644,34 +666,79 @@ function renderCalendarManagement(calendars) {
     rename.textContent = 'Rinomina';
     rename.dataset.calendarId = calendar.id;
     rename.dataset.calendarAction = 'rename';
+    rename.disabled = !localActions;
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger-btn';
     remove.textContent = 'Elimina';
     remove.dataset.calendarId = calendar.id;
     remove.dataset.calendarAction = 'delete';
-    remove.disabled = calendars.length === 1;
+    remove.disabled = !localActions || calendars.length === 1;
     menu.append(rename, remove);
     if (remove.disabled) {
       const help = document.createElement('p');
       help.id = `calendar-delete-help-${index}`;
       help.className = 'calendar-actions-help';
-      help.textContent = 'L’ultimo calendario non può essere eliminato.';
+      help.textContent = localActions ? 'L’ultimo calendario non può essere eliminato.' : 'Rinomina ed eliminazione cloud non ancora disponibili.';
       remove.setAttribute('aria-describedby', help.id);
       toggle.setAttribute('aria-describedby', help.id);
       menu.append(help);
     }
+    const mobile = window.matchMedia('(width < 600px)');
+    const sheet = document.createElement('dialog'); sheet.className = 'calendar-toolbar-sheet catalog-actions-sheet';
+    sheet.id = `calendar-action-sheet-${index}`;
+    sheet.setAttribute('aria-label', `Azioni calendario ${calendarLabel}`);
+    const sheetMotion = createDaySheetMotion(sheet);
+    const closeMenu = document.createElement('button'); closeMenu.type = 'button'; closeMenu.className = 'secondary-btn'; closeMenu.textContent = 'Chiudi';
+    menu.append(closeMenu);
+    const resize = () => closeCalendarActions(true);
+    const closeSurface = restore => {
+      mobile.removeEventListener?.('change', resize);
+      sheetMotion.cancel();
+      if (sheet.open) sheet.close();
+      else menuMotion.close();
+      toggle.setAttribute('aria-expanded', 'false'); menu.hidden = true;
+      if (restore && toggle.isConnected && !toggle.disabled && toggle.getClientRects().length) toggle.focus();
+    };
+    const dismiss = () => mobile.matches ? sheetMotion.dismiss(() => closeCalendarActions(true)) : closeCalendarActions(true);
+    closeMenu.addEventListener('click', dismiss);
+    sheet.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
+    sheet.addEventListener('close', () => { if (!sheet.open && calendarActions?.toggle === toggle) closeCalendarActions(true); });
+    const onBackdrop = event => {
+      if (event.target !== sheet) return false;
+      const rect = sheet.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom;
+    };
+    let pressedBackdrop = false;
+    sheet.addEventListener('pointerdown', event => { pressedBackdrop = onBackdrop(event); });
+    sheet.addEventListener('click', event => { const pressed = pressedBackdrop; pressedBackdrop = false; if (pressed && onBackdrop(event)) dismiss(); });
+    menu.addEventListener('keydown', event => {
+      const controls = [openCalendarButton, rename, remove, closeMenu].filter(control => control && !control.disabled);
+      const index = controls.indexOf(document.activeElement);
+      if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
+        event.preventDefault();
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + controls.length) % controls.length;
+        controls[next]?.focus();
+      }
+    });
     toggle.addEventListener('click', () => {
       if (calendarInterfaceBlocked || coordinator.busy || document.getElementById('appDialog').open) return;
       const alreadyOpen = calendarActions?.toggle === toggle;
       closeCalendarActions();
       if (alreadyOpen) return;
-      calendarActions = { toggle, menu, motion: menuMotion, container: actions };
+      calendarActions = { toggle, menu, motion: menuMotion, container: actions, close: closeSurface, sheet };
       toggle.setAttribute('aria-expanded', 'true');
+      if (mobile.matches) toggle.setAttribute('aria-haspopup', 'dialog');
+      else toggle.removeAttribute('aria-haspopup');
+      toggle.setAttribute('aria-controls', mobile.matches ? sheet.id : menu.id);
       menu.hidden = false;
-      menuMotion.open();
+      mobile.addEventListener?.('change', resize);
+      if (mobile.matches) { menu.classList.add('calendar-toolbar-menu'); sheet.appendChild(menu); sheet.showModal(); sheetMotion.open(); }
+      else { menu.classList.remove('calendar-toolbar-menu'); actions.appendChild(menu); menuMotion.open(); }
+      (openCalendarButton ?? (localActions ? rename : closeMenu)).focus();
     });
-    actions.append(toggle, menu);
+    actions.append(toggle, menu, sheet);
     row.append(name, action, actions);
     return row;
   });
@@ -1336,16 +1403,24 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
       canStart: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy
         && !authenticationLifecycle?.busy && !contextTransition?.busy && !document.querySelectorAll('dialog[open]').length,
       run: work => stateOperationCoordinator.run(work),
+      openCreatedCalendar: (id, button) => changeActiveCalendar(id, button, calendars, controllers),
+      hasActiveCalendar: () => !!state.activeCalendarId,
       publishCatalog(catalog) {
         calendars.splice(0, calendars.length, ...catalog);
         renderCalendarManagement(calendars);
       }
+    });
+    document.getElementById('createFirstCloudCalendar').addEventListener('click', async () => {
+      if (calendarInterfaceBlocked || coordinator.busy || capturePersistenceContext()?.backend !== 'supabase' || state.activeCalendarId) return;
+      showPanel('settingsPanel');
+      await cloudCreateUi.start();
     });
     document.addEventListener('click', event => {
       if (calendarActions && !calendarActions.container.contains(event.target)) closeCalendarActions();
     });
     document.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !calendarActions || document.getElementById('appDialog').open) return;
+      if (calendarActions.sheet?.open) return; // Native cancel owns the modal sheet choreography.
       event.preventDefault();
       closeCalendarActions(true);
     });
@@ -1362,7 +1437,10 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
           if (action === 'delete') await deleteCalendarFromSettings(calendarId, calendars, controllers, calendarManagementList);
           else if (action === 'rename') await renameCalendarFromSettings(calendarId, calendars, calendarManagementList);
         } else {
-          await changeActiveCalendar(calendarId, button, calendars, controllers);
+          const opener = calendarActions?.toggle ?? [...calendarManagementList.querySelectorAll('[data-calendar-menu]')]
+            .find(control => control.dataset.calendarMenu === calendarId) ?? button;
+          closeCalendarActions(true);
+          await changeActiveCalendar(calendarId, opener, calendars, controllers);
         }
       } catch (error) {
         if (action) await dialog.error({ title: action === 'delete' ? 'Calendario non eliminato' : 'Calendario non rinominato', message: error.message });
@@ -1459,6 +1537,7 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
     },
     resume() {
       if (!resumeCalendarInterface()) throw new Error('Interfaccia non riattivata.');
+      void accountUi?.refreshProfile();
     }
   };
   contextTransition = createContextTransition({

@@ -2893,3 +2893,52 @@ node --test
 ```
 
 Prova manuale residua: sul solo calendario sintetico del §62 verificare owner/editor, ingresso in Preparazione, prima giornata, aggiunta alla bozza e seconda giornata: Completa deve essere utilizzabile appena libero il coordinatore. Durante invio resta bloccato; conflitto, incertezza e divergenza richiedono i recuperi già documentati. Confermare soltanto dopo aver controllato la bozza; pulizia circoscritta secondo i conteggi reali della fixture, senza applicare la procedura standard se sono cambiati.
+
+## 64. Profilo, navigazione e catalogo — v90, da verificare
+
+L'utente comunica la v89 collaudata, senza nuovi conteggi attribuiti a questa revisione. Branch verificato `5.-feature/sviluppo-cloud`; working tree inizialmente pulito, modifiche dell'intervento conservate senza commit. Consultati AGENTS, Design System, specifica motion, Auth/sessione, catalogo/creazione, controller e migrazioni applicate. Nessun test, build, controllo sintattico, browser/server o comando remoto eseguito.
+
+### Profilo pubblico e privato: migrazione 016 NON applicata
+
+Nuova `20261222001600_user_profile.sql`, senza alterare 001–015. Nome e cognome vivono soltanto in `turni_private.profile_details`, con RLS attiva e nessun privilegio diretto per PUBLIC/anon/authenticated/service_role. Nessun nuovo dato personale richiesto. `public.profiles` conserva esclusivamente il contratto condiviso esistente: colonne leggibili user_id/display_name e policy di righe della 002/004 invariate. Nessun grant SELECT aggiuntivo, nessuna visibilità dei timestamp o dei nomi privati ai collaboratori.
+
+Due RPC autenticate, SECURITY DEFINER con search_path vuoto e autore ricavato da auth.uid(): `read_my_profile()` e `complete_my_profile(p_first_name,p_last_name,p_display_name)`. Verificano nel database Auth che l'email dell'utente sia confermata; non accettano un target_user del client e non si fidano di metadata/JWT per certificare la verifica. La scrittura aggiorna insieme dati privati e nome pubblico nella stessa transazione. Valori testuali non vuoti, senza controlli o spazi esterni; display_name mantiene il limite SQL esistente di 100 caratteri. Non introdotti limiti numerici arbitrari per nome/cognome. Le modifiche esplicite del proprio profilo usano upsert: fra due aggiornamenti simultanei dello stesso utente prevale l'ultimo commit; non è un protocollo di revisione dei calendari.
+
+La registrazione predisposta invia i tre campi in Auth `data.turni_profile`, senza installare sessioni restituite da signup. Questi sono **dati privati di preparazione**, non un profilo pubblico. Dopo conferma email e accesso ordinario verificato, read_my_profile permette di riprendere la preparazione solo al suo autore. Il form richiede conferma esplicita per salvarla come profilo: i dati Auth non vengono promossi automaticamente a public.profiles. Account già esistenti senza nomi privati risultano incompleti, mantenendo il nome pubblico già presente; il form non sovrascrive i campi modificati durante una rilettura. Prima dell'invio la bozza di registrazione è soltanto in memoria; cancellazioni/Esc e fallimenti conservano i nomi, cambio account/logout li ripulisce. Nessuna nuova persistenza locale di dati personali/password.
+
+**Gate effettivo:** configurazione di produzione/dev frontend `profileEnabled` assente, quindi false. Registrazione con profilo e Salva profilo restano disabilitati con spiegazione; un submit sintetico non aggira il gate. Login, recupero e sessione esistenti restano disponibili. Il provider predisposto accetta profileEnabled:true solo in un successivo intervento autorizzato dopo verifica/applicazione della 016. Non inserire quel flag adesso: non basta pubblicare il client per rendere disponibile il nuovo SQL.
+
+In assenza della 016, la sola lettura già lecita dei propri user_id/display_name da public.profiles alimenta l'intestazione: nome e iniziali derivano dal dato DB, mai dai metadata Auth. Se non c'è nome pubblico compare Completa profilo. Con la 016 attiva verranno usate le RPC. Trasporto solo con accesso ordinario già verificato dal provider, no-store, niente chiavi amministrative. Risposte dopo logout/account/generazione cambiati sono scartate, header e campi precedenti puliti immediatamente. Header apre Account, profilo e uscita; la sessione temporanea del recupero non entra nel servizio.
+
+### Navigazione e stato senza calendari
+
+Due sole destinazioni: Calendario e Impostazioni. Tipologie è un comando delle Impostazioni, riusa lo stesso controller e guardie della bozza, ed esce nuovamente nelle Impostazioni; aria-current rimane su Impostazioni. Le animazioni già approvate sono riutilizzate, nessun parametro nuovo. La gestione Tipologie cloud resta bloccata dal permesso esistente: spostare il comando non abilita la scrittura. Statistiche è spazio progettuale futuro delle destinazioni, senza placeholder o destinazione inattiva.
+
+Con sessione cloud senza calendario attivo, Calendario espone uno stato vuoto e Crea calendario; non mostra la griglia vuota come se fosse IndexedDB. Il pulsante apre la creazione nelle Impostazioni; nessun passaggio implicito al provider locale. Permessi già basati su calendarId/revisione impediscono Inserimento e Modifica finché non viene aperto un calendario valido. Il nome del calendario attivo resta nell'intestazione; il catalogo distingue i calendari altrui anche con il nome del proprietario, o il suo ID pubblico se manca il nome.
+
+### Creazione, scelta e superfici delle azioni
+
+Dopo ricevuta confermata **e** catalogo/snapshot riletti, la creazione offre Apri il nuovo calendario e Resta in quello attivo. Senza calendario attivo si offre solo l'apertura del primo. Nessuna selezione automatica: aprire riusa changeActiveCalendar e le guardie delle bozze, rileggendo lo stato corrente; annullamento conserva il calendario attivo. Doppio clic deduplicato, risposta obsoleta senza opzione di apertura nel nuovo contesto. Incertezza conserva solo Verifica esito; lettura fallita conserva solo Riprova caricamento. Né apertura né scelta Resta ripetono create_calendar.
+
+Ogni riga ha un unico comando ⋮; Apri è dentro la superficie, Attivo rimane un'etichetta. Desktop: menu ancorato con profilo Material Web Menu W-M esistente, senza blur. Smartphone: dialog sheet nativa dal basso con createDaySheetMotion AndroidX e backdrop/blur approvati. Nome, azioni, Chiudi, Esc, backdrop, frecce/Home/End e ritorno al comando; cambio larghezza o contesto chiude tecnicamente la superficie senza attendere l'effetto. La scelta di un'azione non attende la chiusura visiva. Nessun ruolo ARIA complesso aggiunto ai pulsanti nativi.
+
+Rinomina/Elimina locali riusano codice e guardia dell'ultimo calendario. Nel cloud sono disabilitati con testo esplicito, anche per owner: **nessun successo simulato**. La 006 di rinomina esiste sul server, ma manca ancora il percorso client completo con tentativo stabile/replay/conflitto/catalogo e UI dedicata; non viene collegata in questa fase. Eliminazione richiederà una nuova RPC atomica owner-only con revisione/lock/ricevuta, tombstone e rimozione dei contenuti secondo decisioni già discusse, più adattatore e UI. Prima di abilitarla occorre fissare esplicitamente l'eliminazione dell'ultimo calendario: pubblicare catalogo vuoto, invalidare selezione/editor e mostrare questo stato cloud senza creare un calendario locale. La presenza dello stato vuoto qui non autorizza quella cancellazione né la pulizia fisica.
+
+### Test, comandi e prove residue
+
+Scritti senza eseguirli: SQL 016 per conferma Auth, recupero dati privati, completamento/incompletezza, grant/RLS pubblici e privati, estraneo/anonimo e rollback; il bootstrap PGlite simula soltanto due colonne Auth realmente presenti su Supabase. Il runner locale scopre automaticamente migrazione e test. Data API: nuovo `--profile-only`, con preflight 016 prima delle fixture, JWT ordinari, dati sintetici e verifica rimozione anche della tabella privata via cancellazione degli account del runner. Il test richiede un successivo incarico remoto: **non eseguirlo prima di avere approvato e applicato la migrazione**. La regressione Data API ordinaria non obbliga implicitamente a distribuire la 016.
+
+Test applicativi: gate della registrazione e conservazione campi, tre campi espliciti, servizio profilo senza SQL nuovo quando disabilitato, JWT/contesto, risposta obsoleta, intestazione e logout, dati Auth non promossi e bozze conservate; scelta dopo creazione/nessuna creazione ripetuta, primo calendario, navigazione Tipologie e sheet/focus/guardie locali. Aggiornati helper dei test catalogo per cercare le azioni nel menu e non dipendere dalla loro precedente posizione nella riga. Restano le suite già esistenti per recupero, sessione e IndexedDB.
+
+Cache **turni-gloria-v90**, **63 risorse**: aggiunti soltanto i moduli distribuiti cloud-profile.js e components/profile.js. SQL, test e documenti non entrano nella cache/build. Strategia aggiornamenti, esclusioni Auth/API/recovery e attivazione differita invariate.
+
+```powershell
+node --test tests/account-interface.test.mjs tests/cloud-profile.test.mjs tests/cloud-session-provider.test.mjs tests/cloud-create-bootstrap.test.mjs tests/calendar-selector.test.mjs tests/manual-types.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node supabase/tests/run-local.mjs $sqlTools 016_user_profile.sql
+node supabase/tests/run-local.mjs $sqlTools
+node --test
+```
+
+Solo dopo approvazione/applicazione remota della 016, in un nuovo incarico: `node supabase/tests/run-api.mjs $supabaseCli --profile-only`. Nessun token, chiave o password nei file o nel resoconto.
+
+Prove browser ancora aperte: header durante refresh/cambio account, campi profilo incompleto e conferma email reale (dopo gate autorizzato); navigazione con bozza Tipologie, layout mobile/desktop e forced colors; catalogo vuoto e creazione del primo calendario, opzioni dopo successo/rilettura fallita, bozze all'apertura; sheet/menu con tastiera, Esc/backdrop, rotazione e sovrapposizioni native, screen reader e PWA. Usare soltanto la fixture sintetica dei §§54/62 e la relativa pulizia circoscritta: nessuna fixture creata da questo intervento. Limiti dichiarati, nessuna verifica automatica o visiva attribuita a codice soltanto scritto.

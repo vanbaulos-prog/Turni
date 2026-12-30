@@ -10,6 +10,7 @@ import { testSnapshotSaveApi } from './support/snapshot-save-api-cases.mjs';
 import { testCloudSaveAdapterApi } from './support/cloud-save-adapter-api-cases.mjs';
 import { testCreateCalendarApi } from './support/create-api-cases.mjs';
 import { testCloudCreateAdapterApi } from './support/cloud-create-adapter-api-cases.mjs';
+import { testUserProfileApi } from './support/profile-api-cases.mjs';
 
 const executeFile = promisify(execFile);
 const projectRef = 'duksuhxqrdbzqojnbjku';
@@ -21,7 +22,8 @@ const snapshotSaveOnly = process.argv[3] === '--snapshot-save-only';
 const saveAdapterOnly = process.argv[3] === '--save-adapter-only';
 const createOnly = process.argv[3] === '--create-only';
 const createAdapterOnly = process.argv[3] === '--create-adapter-only';
-if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) throw new Error('Unsupported test selection.');
+const profileOnly = process.argv[3] === '--profile-only';
+if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly && !profileOnly) throw new Error('Unsupported test selection.');
 const root = new URL('../../', import.meta.url);
 const runId = randomUUID();
 const roles = ['owner', 'editor', 'viewer', 'stranger'];
@@ -543,13 +545,25 @@ async function cleanup() {
       (select count(*) from public.operation_receipts where actor_id in (${actorList})))::int as remaining`);
     verify(remaining[0]?.remaining === 0, 'All seven tables cleared of this run fixtures');
   }
+  if (profileOnly && users.length) {
+    const remaining = await sql(`select count(*)::int as remaining from turni_private.profile_details
+      where user_id in (${users.map(user => `'${user.id}'`).join(',')})`, true);
+    verify(remaining[0]?.remaining === 0, 'Private synthetic profiles removed by account cleanup');
+  }
   cleanupComplete = true;
 }
 
 try {
   await prepare();
+  if (profileOnly) {
+    const installed = await sql("select exists(select 1 from supabase_migrations.schema_migrations where version='20261222001600') as ready", true);
+    verify(installed[0]?.ready === true, 'Profile migration 016 must be applied before profile fixtures');
+  }
   await testUnicodeCompatibility();
   await createUsersAndFixtures();
+  if (profileOnly) {
+    await testUserProfileApi({ request, users, verify });
+  } else {
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly) {
     phase = 'isolated create adapter with ordinary JWTs';
     console.log(JSON.stringify({ phase }));
@@ -590,6 +604,7 @@ try {
     await testAnonymousAndSessions();
     await testCloudSessionProvider();
     await testConsistencyAndRevocation();
+  }
   }
   completed = true;
 } catch (error) {

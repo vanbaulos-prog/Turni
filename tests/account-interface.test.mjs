@@ -21,6 +21,7 @@ function fixture(overrides = {}) {
   const document = { getElementById: element, querySelector: element, activeElement: null };
   const ui = createAccountInterface({
     document,
+    registrationProfileAvailable: () => true,
     getCloudContext: () => null, getPersistenceContext: () => ({ backend: 'local' }),
     isSuspended: () => false, canOpen: () => true,
     signIn: async () => ({ ok: true }), signOut: async () => ({ ok: true }),
@@ -28,9 +29,32 @@ function fixture(overrides = {}) {
       play(ticket, incoming) { events.push(['play', incoming]); } },
     ...overrides
   });
+  element('accountFirstName').value = 'Test'; element('accountLastName').value = 'Persona'; element('accountDisplayName').value = 'Test P';
   return { element, events, ui, document };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('profile registration deployment gate preserves fields and prevents any signup', async () => {
+  const s = fixture({ registrationProfileAvailable: () => false, register: () => assert.fail('SQL-dependent signup must stay blocked') });
+  s.element('openAccount').fire('click'); s.element('accountRegister').fire('click');
+  assert.equal(s.element('accountSubmit').disabled, true);
+  s.element('accountForm').fire('submit'); await settle();
+  assert.equal(s.element('accountFirstName').value, 'Test');
+  assert.match(s.element('accountStatus').textContent, /non ancora attivata/);
+});
+
+test('profile registration requires each name and sends explicit private/public fields', async () => {
+  const calls = [];
+  const s = fixture({ register: async (...args) => { calls.push(args); return { ok: true }; } });
+  s.element('openAccount').fire('click'); s.element('accountRegister').fire('click');
+  s.element('accountFirstName').value = ''; s.element('accountForm').fire('submit');
+  assert.equal(calls.length, 0); assert.equal(s.document.activeElement, s.element('accountFirstName'));
+  s.element('accountFirstName').value = 'Test'; s.element('accountEmail').value = 'synthetic@example.invalid';
+  s.element('accountPassword').value = s.element('accountConfirmation').value = 'a synthetic long password';
+  s.element('accountForm').fire('submit'); await settle();
+  assert.deepEqual(calls[0][3], { first_name: 'Test', last_name: 'Persona', display_name: 'Test P' });
+  assert.equal(s.element('accountFirstName').value, 'Test');
+});
 
 test('local recovery details refresh during a pending send without another request or secret output', async () => {
   let release, sends = 0;

@@ -26,14 +26,19 @@ function detailAdd(element) {
 
 // Read the rendered catalog and drive its real Settings actions.
 function settingsCatalog(element) {
-  const rows = () => element('calendarManagementList').children;
-  const button = id => rows().find(row => row.dataset.calendarId === id)?.children[1].children[0];
+  const rows = () => element('calendarManagementList').children.filter(row => row.dataset.calendarId);
+  const openAction = id => {
+    const row = rows().find(row => row.dataset.calendarId === id);
+    const descendants = node => node ? node.children.flatMap(child => [child, ...descendants(child)]) : [];
+    return descendants(row).find(control => control.dataset.calendarId === id && !control.dataset.calendarAction);
+  };
+  const button = id => rows().find(row => row.dataset.calendarId === id)?.children[2]?.children[0];
   return {
     button,
     get entries() { return rows().map(row => ({ id: row.dataset.calendarId, name: row.children[0].textContent })); },
     get activeId() { return rows().find(row => row.children[1].className === 'calendar-management-current')?.dataset.calendarId; },
     get disabled() { return element('createCalendarFromSettings').disabled; },
-    open(id, options) { return button(id)?.dispatch('click', options) ?? Promise.resolve(); }
+    open(id, options) { return openAction(id)?.dispatch('click', options) ?? Promise.resolve(); }
   };
 }
 
@@ -229,18 +234,18 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
       assert.fail('Unexpected selector: ' + selector);
     },
     querySelectorAll(selector) {
-      if (selector === 'dialog[open]') return [...elements.values()].filter(item => item.tag === 'dialog' && item.open);
+      const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
+      const catalogNodes = descendants(element('calendarManagementList'));
+      const catalogSheets = catalogNodes.filter(node => node.classList.contains('calendar-toolbar-sheet'));
+      if (selector === 'dialog[open]') return [...elements.values()].filter(item => item.tag === 'dialog' && item.open).concat(catalogSheets.filter(node => node.open));
       if (selector === '.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet') {
-        return ['appDialog', 'shareDialog', 'calendarActionsSheet', 'dayDetailSheet'].map(element);
+        return ['appDialog', 'shareDialog', 'calendarActionsSheet', 'dayDetailSheet'].map(element).concat(catalogSheets);
       }
       if (selector === '.panel') return panels;
       if (selector === 'input[name="manualInsertionMode"]') return [radio];
       if (selector.startsWith('#dayDetail button, ')) {
         return ['createCalendarFromSettings', 'toggleNavigation', 'openCalendar', 'openConfig', 'openSettings', 'theme-system', 'theme-light', 'theme-dark', 'finishManual', 'saveEdit', 'saveType']
-          .map(element).concat(element('dayDetail').children, element('calendarManagementList').children.flatMap(row => {
-            const [toggle, menu] = row.children[2].children;
-            return [...row.children[1].children, toggle, ...menu.children];
-          }));
+          .map(element).concat(element('dayDetail').children, catalogNodes.filter(node => node.type === 'button' || node.tag === 'button'));
       }
       if (selector === '.app button, .app input, .app select') {
         return [...elements.values()].filter(item => item.parent === app && ['button', 'input', 'select'].includes(item.tag));
@@ -1457,10 +1462,82 @@ async function setupCalendarCreation(t, scenario, { secondary = false, storage, 
   };
 }
 
+test('v90 catalog: an empty cloud selection shows creation and cannot enter the editors', async t => {
+  const element = installBrowser(t, new FakeIndexedDB());
+  const { applyCalendarPermissions, canInsertCloudShift, canEditCloudShift } = await import('../src/services/calendar-permissions.js');
+  const context = { backend: 'supabase', userId: 'synthetic', calendarId: null, role: null, canWrite: false };
+  const state = { activeCalendarId: null, calendarRevision: null, shifts: {}, shiftTypes: [] };
+  const source = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const show = source.slice(source.indexOf('function showCalendar()'), source.indexOf('function activePanelId()'));
+  let renders = 0;
+  new Function('document', 'state', 'capturePersistenceContext', 'syncCalendarPermissions', 'renderCalendarView', 'showPanel',
+    `${show}; showCalendar();`)(document, state, () => context,
+      () => applyCalendarPermissions(state, context, document), () => { renders++; }, () => {});
+  assert.equal(element('cloudEmptyCalendar').hidden, false); assert.equal(element('calendarContentCard').hidden, true);
+  assert.equal(canInsertCloudShift(state, context), false); assert.equal(canEditCloudShift(state, context), false);
+  assert.equal(state.activeCalendarId, null); assert.equal(state.canWrite, false); assert.equal(renders, 1);
+});
+
+test('v90 cloud catalog: reader sheet keeps rename/delete disabled and restores focus', async t => {
+  const mobile = new EventTarget(); mobile.matches = true;
+  const element = installBrowser(t, new FakeIndexedDB(), undefined, undefined, undefined, mobile);
+  const { createMaterialMenuMotion } = await import('../src/services/surface-motion.js');
+  const { createDaySheetMotion } = await import('../src/services/sheet-motion.js');
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const source = app.slice(app.indexOf('function renderCalendarManagement('), app.indexOf('async function confirmPendingCalendarChange('));
+  const render = new Function('document', 'window', 'createMaterialMenuMotion', 'createDaySheetMotion', `
+    let calendarActions;
+    const state = { activeCalendarId: 'other' }, coordinator = { busy: false }, calendarInterfaceBlocked = false;
+    const capturePersistenceContext = () => ({ backend: 'supabase', userId: 'reader', canWrite: false });
+    const closeCalendarActions = () => { calendarActions?.close(true); calendarActions = undefined; };
+    ${source}
+    renderCalendarManagement([{ id: 'synthetic', name: 'Condiviso', ownerId: 'owner', ownerDisplayName: 'Owner', role: 'viewer' }]);
+    return closeCalendarActions;
+  `)(document, window, createMaterialMenuMotion, createDaySheetMotion);
+  const { toggle, menu, rename, remove } = calendarMenu({ element, localId: 'synthetic' });
+  await toggle.dispatch('click');
+  assert.equal(menu.parent.open, true); assert.equal(rename.disabled, true); assert.equal(remove.disabled, true);
+  assert.equal(menu.children.some(control => control.dataset.calendarId === 'synthetic' && !control.dataset.calendarAction), true);
+  render(); assert.equal(document.activeElement, toggle);
+});
+
+test('v90 catalog: a single command opens a mobile sheet and restores focus without changing local data', async t => {
+  const mobile = new EventTarget(); mobile.matches = true;
+  const ui = await setupCalendarCreation(t, 'catalog-sheet-v90', { mobile });
+  await ui.element('openSettings').dispatch('click');
+  const { toggle, menu, rename, remove } = calendarMenu(ui);
+  const row = ui.element('calendarManagementList').children.find(item => item.dataset.calendarId === ui.localId);
+  assert.equal(row.children[1].children.length, 0, 'No separate Open button competes with the action command');
+  await toggle.dispatch('click');
+  const sheet = menu.parent;
+  assert.equal(sheet.open, true); assert.equal(toggle.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(document.activeElement, rename); assert.equal(remove.disabled, true, 'Local last-calendar guard remains');
+  await sheet.dispatch('cancel');
+  assert.equal(sheet.open, false); assert.equal(document.activeElement, toggle);
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
+test('v90 navigation: Types belongs to Settings and preserves the existing guarded controller', async t => {
+  const ui = await setupCalendarCreation(t, 'types-settings-v90');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const navigation = html.slice(html.indexOf('<nav'), html.indexOf('</nav>'));
+  assert.doesNotMatch(navigation, /id="openConfig"/); assert.doesNotMatch(navigation, /Statistiche/);
+  await ui.element('openSettings').dispatch('click'); await ui.element('openConfig').dispatch('click');
+  assert.equal(ui.element('configPanel').classList.contains('active'), true);
+  assert.equal(ui.element('openSettings').getAttribute('aria-current'), 'page');
+  await ui.element('cancelConfig').dispatch('click');
+  assert.equal(ui.element('settingsPanel').classList.contains('active'), true);
+  assert.equal(document.activeElement, ui.element('openConfig'));
+  assert.deepEqual(await loadCalendarState(ui.localId), ui.before);
+});
+
 function calendarMenu(ui, id = ui.localId) {
   const row = ui.element('calendarManagementList').children.find(item => item.dataset.calendarId === id);
-  const [toggle, menu] = row.children[2].children;
-  return { toggle, menu, rename: menu.children[0], remove: menu.children[1] };
+  const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
+  const toggle = row.children[2].children[0];
+  const menu = descendants(row.children[2]).find(node => node.classList.contains('calendar-actions-menu'));
+  return { toggle, menu, rename: descendants(menu).find(control => control.dataset.calendarAction === 'rename'),
+    remove: descendants(menu).find(control => control.dataset.calendarAction === 'delete') };
 }
 
 async function openDelete(ui, id) {
@@ -3123,7 +3200,7 @@ test('espandere la navigazione conserva la bozza, i listener e lo snapshot', asy
     await toggle.dispatch('click');
     assert.equal(nav.dataset.expanded, expanded);
     assert.equal(toggle.attributes.get('aria-expanded'), expanded);
-    assert.equal(element('openConfig').attributes.get('aria-current'), 'page');
+    assert.equal(element('openSettings').attributes.get('aria-current'), 'page');
     assert.equal(element('typeDescription').value, 'Bozza');
     assert.strictEqual(element('saveType').listeners.get('click'), listeners);
   }
@@ -3197,7 +3274,7 @@ test('9.9.6: tutte le coppie principali animano dopo il commit con focus, aria-c
     await element(control).dispatch('click');
     assert.equal(motion.animations.length, count + 3);
     assert.equal(element(panel).classList.contains('active'), true);
-    assert.equal(element(control).getAttribute('aria-current'), 'page');
+    assert.equal(element(control === 'openConfig' ? 'openSettings' : control).getAttribute('aria-current'), 'page');
     assert.equal(document.activeElement, element(focus));
     assert.equal(element(control).disabled, false);
     assert.equal(motion.viewport.children.length, 1);
@@ -3817,7 +3894,7 @@ test('una conferma di Tipologie in ritardo non scrive dopo essere usciti e rient
   const delayedClose = t.mock.method(modal, 'close', () => { modal.open = false; });
   await actions.children[1].dispatch('click');
   await click('cancelConfig');
-  assert.equal(element('calendarPanel').classList.contains('active'), true);
+  assert.equal(element('settingsPanel').classList.contains('active'), true);
   await click('openConfig');
   element('typeCode').value = 'NUOVA';
   await modal.dispatch('close');

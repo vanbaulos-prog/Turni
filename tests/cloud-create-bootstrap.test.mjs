@@ -240,7 +240,7 @@ test('create facade: unconfigured provider fails closed; absent optional router 
   assert.equal((await boundary.cloudCreate.prepareCreateAttempt({ name: 'No adapter' })).code, 'cloud-create-unavailable');
 });
 
-function attachCreationUI(f, { prompt = async () => 'UI synthetic', confirm = async () => false, publish } = {}) {
+function attachCreationUI(f, { prompt = async () => 'UI synthetic', confirm = async () => false, publish, openCreatedCalendar, hasActiveCalendar } = {}) {
   const nodes = new Map(), events = new Map(), catalog = [];
   const document = { activeElement: null, getElementById(id) {
     if (!nodes.has(id)) nodes.set(id, { id, hidden: false, disabled: false, isConnected: true, textContent: '',
@@ -249,6 +249,7 @@ function attachCreationUI(f, { prompt = async () => 'UI synthetic', confirm = as
   } };
   const dialogs = [], ui = createCloudCalendarInterface({ document, boundary: f.boundary,
     initialTypes: createDefaultShiftTypes,
+    openCreatedCalendar, hasActiveCalendar,
     dialog: { prompt: options => { dialogs.push(options); return prompt(options); }, confirm: options => { dialogs.push(options); return confirm(options); } },
     publishCatalog: value => { if (publish) publish(value); catalog.splice(0, catalog.length, ...value); },
     pageTarget: { addEventListener: (type, fn) => events.set(type, fn) }
@@ -267,6 +268,33 @@ test('create UI: real provider/router receipt and rereads publish catalog only, 
   assert.equal(u.node('cloudCreateVerify').hidden, true); assert.equal(u.node('cloudCreateRead').hidden, true);
   assert.equal(u.document.activeElement, u.node('createCalendarFromSettings'));
   assert.match(u.node('cloudCreateMessage').textContent, /Calendario creato/);
+});
+
+test('create UI: confirmed reread offers opening or staying; opening never repeats creation', async () => {
+  const f = fixture(); await f.login(); f.select(D); const opened = [];
+  const u = attachCreationUI(f, { openCreatedCalendar: async id => { opened.push(id); }, hasActiveCalendar: () => true });
+  await u.ui.start(); assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, false);
+  const count = f.writes.length;
+  await u.node('cloudCreateOpen').click(); assert.deepEqual(opened, [C]); assert.equal(f.writes.length, count);
+  u.node('cloudCreateStay').click(); assert.equal(u.node('cloudCreateOpen').hidden, true);
+});
+
+test('create UI: first calendar offers opening only after receipt and successful reread', async () => {
+  const f = fixture(); await f.login();
+  const u = attachCreationUI(f, { openCreatedCalendar: async () => {}, hasActiveCalendar: () => false });
+  assert.equal(u.node('cloudCreateOpen').hidden, true); await u.ui.start();
+  assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, true);
+});
+
+test('create UI: unread receipt and changed account cannot open a stale new calendar', async () => {
+  const f = fixture(); await f.login(); f.select(D); let opens = 0;
+  f.controls.catalog = () => { throw new Error('simulated read failure'); };
+  const u = attachCreationUI(f, { openCreatedCalendar: async () => { opens++; } });
+  await u.ui.start(); assert.equal(u.ui.getStatus(), 'unread'); assert.equal(u.node('cloudCreateOpen').hidden, true);
+  const count = f.writes.length; f.controls.catalog = null; await u.ui.read();
+  assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(f.writes.length, count);
+  await f.login('b'); u.ui.contextChanged(); await u.node('cloudCreateOpen').click();
+  assert.equal(opens, 0); assert.equal(u.node('cloudCreateOpen').hidden, true); assert.equal(f.writes.length, count);
 });
 
 test('create UI: canceled prompt never allocates or sends; certain duplicate offers explicit corrected name', async () => {
