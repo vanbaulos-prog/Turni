@@ -6,10 +6,16 @@ export function canEditCloudShift(state, context) {
     && Number.isSafeInteger(state.calendarRevision) && state.calendarRevision >= 0;
 }
 
+export function canInsertCloudShift(state, context) {
+  return canEditCloudShift(state, context) && typeof context.userId === 'string' && !!context.userId
+    && state.calendarRevision < Number.MAX_SAFE_INTEGER;
+}
+
 export function applyCalendarPermissions(state, context, document) {
   const writable = context?.canWrite === true;
   state.canWrite = writable;
   state.canEditExistingShifts = canEditCloudShift(state, context);
+  state.canInsertShifts = canInsertCloudShift(state, context);
   const saveEdit = document.getElementById('saveEdit');
   if (saveEdit) saveEdit.disabled = !writable;
   for (const id of ['openConfig', 'calendarActionsSlot', 'backupCard']) {

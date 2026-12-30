@@ -2440,3 +2440,419 @@ Se si crea intenzionalmente una seconda fixture, ripetere soltanto con i suoi id
 L'utente ha segnalato il timeout nel caso `9.8.2c: uscita protetta dall’editor mobile e riapertura della modifica esistente` di tests/calendar-selector.test.mjs, in attesa di «Uscire senza salvare?». Dalla lettura del percorso e dalla data locale rilevata, **30 dicembre 2026**, il test partiva dal penultimo giorno del mese: il primo Avanti raggiungeva il 31, il secondo eseguiva completeManual e salvava la bozza. L'uscita successiva non aveva più modifiche pendenti. Nessuna prova del fallimento o del fix eseguita dall'assistente.
 
 Il solo caso test ora usa esplicitamente il 1° gennaio dell'anno successivo a quello della fixture, evitando sia il confine del mese dopo due avanzamenti sia la collisione con il turno già presente. Aggiunte asserzioni su Avanti, permanenza nell'editor e snapshot ancora invariato **prima** dell'uscita; conservate quelle su annullamento, scarto, riapertura Modifica e dati finali. Nessuna modifica applicativa, cache o aspettativa indebolita. Rilanciare prima `node --test tests/calendar-selector.test.mjs`, poi `node --test`. Test non eseguiti; nessun commit/push.
+
+## 55. Primo blocco isolato Inserimento cloud — custodia della bozza multi giorno
+
+### Stato precedente e perimetro
+
+L'utente conferma **1309 test applicativi superati** e prova browser positiva della creazione cloud v81: calendario presente nel catalogo anche dopo refresh; fixture rimossa con conteggi zero. Modifica turno cloud funziona. Gli esiti non certificano specifiche prove di esito incerto, screen reader, PWA installata o prestazioni non comunicate.
+
+Verificati branch `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9` e working tree inizialmente pulito. Letti AGENTS, piano, controller Inserimento, bozza manualEntries, contratto di persistenza/router/writer, custode Modifica e RPC 014 con preparazione 013 e confronto 012. Nessuna modifica a SQL, IndexedDB, Modifica cloud, creazione, Auth o controller Inserimento.
+
+Nuovo `src/services/cloud-insert-proposal.js`, fabbrica **createCloudInsertProposal({state,boundary})**. È un servizio isolato senza DOM, storage, timer o nuove dipendenze; non è importato da app, bootstrap, controller o provider. Non abilita comandi. **Completa inserimento cloud resta disabilitato**, così come l'accesso cloud all'editor Inserimento. Cache **v81/60 risorse** invariata: il nuovo file non appartiene al grafo distribuito o al precache; l'artefatto statico basato sul grafo non lo include.
+
+### Regole confrontate e riusate
+
+Il controller locale accumula una mappa per data civile, con array ordinati di voci già dotate di ID. shiftsIncludingDraft e completeManual accodano le voci della bozza alle voci salvate, senza sostituire la giornata; gli array vuoti vengono rimossi dal controller. Prima del completamento controllano tipologie attive, unicità globale degli ID e findShiftConflicts contro turni salvati e nuova bozza. Campi orari digitati ma non aggiunti e selezione corrente attraversano una validazione distinta del controller, prima di diventare manualEntries.
+
+Il nuovo supporto riceve soltanto queste **voci già aggiunte alla bozza**, non campi DOM o un segnale di conferma dell'utente. Riusa getUsableActiveTypes, getShiftInterval e findShiftConflicts. Non genera o sostituisce ID turno, non taglia o sposta intervalli e non modifica i record originali. Accoda tutte le aggiunte allo snapshot completo preservando vecchi ID, date, tipi, valori e ordine; le tipologie rimangono esattamente quelle della base, comprese le versioni archiviate referenziate da vecchi turni. Una nuova voce non può usare un tipo mancante, ambiguo o archiviato. ID già presenti o duplicati fra giornate sono rifiutati, non interpretati come modifiche.
+
+Intervalli semiaperti: gli estremi che si toccano non confliggono; controllati notte/giorno successivo e tutte le giornate della mappa, non soltanto il giorno visibile. Turni orari con durata positiva inferiore a 24 ore; orari uguali, date/orari malformati e rollover incoerenti rifiutati. Le giornate intere confliggono con gli intervalli che le attraversano. L'endDate notturno può essere già esplicito, come nel controller, oppure omesso secondo getShiftInterval: l'omissione resta nel payload, senza riempimento silenzioso.
+
+Si validano come candidati soltanto le aggiunte: sovrapposizioni storiche fra vecchi turni invariati non vengono riparate o rifiutate se non coinvolgono le nuove voci, coerentemente con findShiftConflicts e la 012. L'anno 0000 resta rifiutato dal confine cloud esistente, senza ampliare/restringere la persistenza locale. L'adattatore save continua a validare il DTO completo e serializzarlo una volta; campi extra e valori non rappresentabili non vengono eliminati per far passare il salvataggio. La copia privata rifiuta getter, array sparsi, funzioni/cicli e strutture non di dati, senza invocare getter/toJSON.
+
+Una base deve provenire dalla lettura **completa** del calendario alla revisione indicata, non da una vista filtrata. Il custode preserva tutte le voci ricevute ma non può inventare quelle che un chiamante gli avesse omesso. Una modifica remota concorrente corretta avanza la revisione: la 013 legge il vecchio snapshot server sotto lock e restituisce conflitto anziché accettare una base obsoleta. Non si carica automaticamente una nuova revisione per inviare il vecchio payload contro di essa.
+
+### API e durata del tentativo
+
+- **prepare({draft})**: solo owner/editor del calendario cloud attivo, con revisione sicura disponibile. Custodisce copie distinte di bozza, base e snapshot completo; chiama cloudSave.prepareSaveAttempt senza inviare. Nome del calendario, tipologie e turni già presenti non vengono modificati. Restituisce prepared e operationId; l'handle opaco rimane privato. Rifiuta una seconda proposta mentre ne custodisce una. Bozza vuota o giornate vuote non causano un salvataggio senza aggiunte. Nessun limite quantitativo nuovo.
+- **save()**: invio esplicito del tentativo. Doppio clic o replay concorrente condividono il task. Fino a conferma non modifica dati, revisione o bozza del chiamante. Il coordinamento busy del router rimane quello esistente.
+- **replay()**: dopo un invio usa lo stesso handle, ID, revisione e corpo serializzato. Un esito incerto impedisce save di nuovo e qualsiasi nuova proposta; nessuna operazione sostitutiva automatica. Può recuperare la ricevuta storica nello stesso contesto anche se nel frattempo la base pubblicata è cambiata, ma non la sovrascrive.
+- **getProposal()**: copia detached di draft, snapshot, stato, operationId e revisione attesa; applied/canApply distinguono ricevuta e applicazione. Nessuna esposizione della vecchia bozza dopo cambio account/calendario/provider o logout. Mutare il risultato non cambia il tentativo.
+- **applyConfirmed()**: passo **esplicito**, separato dall'esito remoto. Richiede ricevuta riconosciuta da cloudSave.isCurrent, identità/generazione attuali e stessa base/revisione custodite. Aggiorna shifts e revisione una sola volta, senza modificare le tipologie o il riferimento alla bozza esterna; una seconda chiamata risponde already-applied. Il supporto non può svuotare i campi o la bozza privata del controller, che non sono stati collegati.
+- **hasPendingChanges()**: vero nello stesso contesto finché la proposta non è applicata, anche dopo conflitto o ricevuta ancora da applicare.
+- **leave()**: perde esplicitamente la memoria e invalida i callback con un epoch. Restituisce mayHaveCommitted per un tentativo inviato non rifiutato certamente; non annulla il commit. Una nuova istanza non adotta l'handle perso. Il writer/router continuano a bloccare un nuovo tentativo nello stesso contesto se il vecchio è ancora incerto.
+
+Risultati distinti: conflitto certo → status conflict, bozza intatta e insert-review-required fino a un futuro riallineamento; rifiuto certo → rejected senza replay automatico; risposta persa/illeggibile o ricevuta errata → uncertain e solo replay originale. Nessuna dichiarazione di successo su un errore. La conferma richiede operationId/calendarId/revisione attesa+1 corrispondenti e provenienza riconosciuta dal router.
+
+Se la base cambia prima del primo invio, insert-base-changed e nessuna richiesta. Se cambia dopo l'invio, una ricevuta valida rimane una conferma **storica**, non un nuovo snapshot corrente: getProposal mostra canApply false e applyConfirmed restituisce insert-base-changed. Si mantengono sia il dato più recente sia la bozza custodita; nessuna applicazione parziale o automatica. Cambio contesto rende invece obsoleta la risposta, senza esporre proposta o conferma nel nuovo account. Non vengono installate risposte tardive.
+
+### Contratti ancora necessari prima di collegare il controller
+
+Questo è soltanto il primo blocco autorizzato. Il controller manuale oggi modifica state.shifts prima del salvataggio locale e cancella manualEntries al successo. Quel percorso **non** è stato riutilizzato per cloud. Occorreranno interventi separati per:
+
+1. Catturare manualEntries e gli eventuali campi ancora da validare senza modificare anticipatamente lo stato applicativo. Conservare ripresa della bozza, periodo, ID e selezione del giorno.
+2. Custodire l'istanza e l'handle nel controller; esporre Verifica esito, annunciare conflitti/errori e preservare focus/scroll/tastiera. Nessuna nuova operazione con ID diverso durante incertezza.
+3. Collegare applicazione esplicita e cancellazione dei **soli** valori effettivamente inviati. Se la bozza visibile cambia durante l'attesa, confrontarla prima di pulirla o mostrare completamento: questo supporto non scarta le modifiche successive.
+4. Progettare il riallineamento guidato per conflitto o base cambiata dopo commit: rileggere il calendario completo, conservare turni remoti e proposta, rivalidare ID/tipologie/sovrapposizioni e chiedere una nuova conferma prima di un nuovo ID/payload. Nessun secondo salvataggio automatico implementato qui.
+5. Integrare uscita/logout/cambio contesto e reload con avviso di possibile commit remoto e percorso di rilettura. Il custode è soltanto in memoria: non promette recupero della bozza o dell'handle dopo reload.
+
+Finché questi percorsi non sono pronti, non abilitarne accesso o completamento UI. Modifica cloud, sessione ordinaria, creazione v81, persistenza IndexedDB e animazioni restano invariati.
+
+### Test scritti e verifiche rimaste
+
+Nuovo tests/cloud-insert-proposal.test.mjs con custode, router e adattatore save reali su trasporto controllato: snapshot completo/additivo su più giorni, preservazione di voci e tipi storici, ordine/ID, notte e durata/date, estremi contigui, giornate intere, conflitti tra bozza/base e fra giorni, duplicati e riferimenti, storico sovrapposto invariato, input e getter, ruoli, revisione, preparazione senza invio, conferma separata da applicazione unica, risposta persa/replay identico, conflitto e rifiuto/rollback dichiarato dal trasporto, base cambiata, doppio clic, logout/account/calendario/backend, leave e risultato tardivo. Controllato nei test che il file non sia collegato al grafo applicativo e che il percorso legacy cloud rimanga negato.
+
+Sono test predisposti: **non eseguiti**. Le risposte perse e i conflitti sono simulati; non sono un nuovo collaudo Data API né una prova di rete fisica/concorrenza PostgreSQL. Non eseguiti test SQL, controlli sintattici, build, server, browser, comandi remoti o creazione di fixture. Nessun commit/push.
+
+Comandi a cura dell'utente:
+
+```powershell
+node --test tests/cloud-insert-proposal.test.mjs tests/cloud-edit-proposal.test.mjs tests/cloud-save-adapter.test.mjs tests/persistence-router-save.test.mjs tests/manual-types.test.mjs tests/calendar-permissions.test.mjs tests/cloud-create-bootstrap.test.mjs tests/persistence-contract.test.mjs
+node --test
+```
+
+Non c'è ancora una prova browser di Inserimento cloud da eseguire: la UI resta disabilitata. Le prove specifiche smartphone/PWA, accessibilità e del futuro controller richiederanno il relativo collegamento autorizzato, senza attribuire loro i risultati positivi della creazione v81.
+
+## 56. Custode nel controller Inserimento — v82, completamento UI bloccato
+
+### Stato precedente e perimetro
+
+L'utente comunica **302 test mirati e 1349 complessivi superati** per il blocco isolato del §55. Questi esiti non verificano il nuovo collegamento. Branch `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9`; preservate le modifiche locali precedenti di custode, test e documentazione. Letti AGENTS, piano, controller Inserimento, custode e contratti interessati, Design System e specifica motion.
+
+Il bootstrap passa al controller una quinta opzione `{cloudBoundary: applicationPersistence}`; i chiamanti locali a quattro argomenti restano compatibili. Il controller importa il custode e mantiene la propria istanza per tutta la proposta. Nessuna modifica al servizio del custode, a SQL, IndexedDB, sessione/Auth, Modifica turno o Crea calendario.
+
+### API tecnica, non collegata ai comandi UI
+
+Il controller espone `cloudInsert` separato dal percorso locale:
+
+- **prepare()** legge la bozza multi giorno interna; non accetta un payload sostitutivo dal chiamante. Richiede la giornata aperta e nessun campo/selezione ancora da aggiungere. Se esistono campi pendenti restituisce insert-entry-fields-pending senza convertirli o cancellarli. Il custode prepara snapshot completo, revisione e handle stabili. Seconda proposta bloccata finché quella custodita non viene gestita esplicitamente.
+- **save()/replay()** attraversano il coordinatore e il router esistenti. Doppio clic o richieste concorrenti condividono il task. Esito incerto conserva bozza e handle: replay originale soltanto, nessun nuovo ID o salvataggio automatico.
+- **getProposal()/getDraft()/hasUncertainOutcome()** permettono al futuro recupero UI di leggere copie della proposta e della bozza visibile nel solo contesto corrente. Il cambio account/calendario o logout non espone i dati precedenti.
+- **readConflict()** richiede conflitto certo, coalesca letture concorrenti e legge lo snapshot completo tramite il contratto di persistenza. Verifica contesto e metadati/revisione aggiornata prima di restituire un confronto con snapshot, submittedDraft e visibleDraft. La lettura non modifica dati, revisione, campi o bozza, non alloca un ID e non risalva. Il risultato è materiale di confronto, non una capability di conferma; un futuro percorso di accettazione dovrà rivalidare contesto/revisione/bozza e conflitti.
+- **leave()** è un confine tecnico esplicito che invalida i callback e dimentica il tentativo; restituisce mayHaveCommitted. Non annulla una richiesta inviata, non fa rollback remoto e non viene agganciato qui a un comando generico di scarto.
+
+### Ricevuta e conservazione della bozza
+
+Nessuna mutazione anticipata di state.shifts come nel ramo locale. Su ricevuta valida e contesto ancora corrente, il controller chiama applyConfirmed del custode: turni e revisione si aggiornano una sola volta. Se la base è cambiata, la ricevuta resta confirmed ma il risultato espone applied:false e applicationError:insert-base-changed; nessun turno nuovo o remoto viene sovrascritto e la bozza resta intera. Le risposte di un altro contesto vengono scartate, senza applicazione né pulizia dei campi.
+
+Dopo applicazione vengono rimosse da manualEntries soltanto le voci con **stessa data, stesso ID e identico contenuto** rispetto alla bozza inviata. Voci aggiunte o modificate dopo la preparazione, campi orari, selezione, periodo e giornata visibile restano disponibili; non si azzera manualEntries indiscriminatamente. Un replay di una conferma già applicata non ripete neppure questa pulizia. Liste bozza/salvati della giornata si aggiornano senza showDay o cambio di schermata: campi e focus su di essi restano stabili. Il risultato distingue remainingDraft e fieldsPending.
+
+Se una voce già inviata viene modificata in memoria mantenendo lo stesso ID, non viene cancellata in silenzio: non è automaticamente una nuova aggiunta valida. Prima di un ulteriore tentativo servirà la scelta esplicita sul valore già salvato rispetto a quello visibile, con validazione di identità/sovrapposizioni. Non vengono assegnati ID sostitutivi per aggirare il problema.
+
+Open non ricostruisce campi o vista mentre conserva una proposta o valori successivi pendenti. resetTransientState rifiuta lo scarto generico nello stesso contesto con tentativo/proposta pendente; startManual non riavvia il periodo scartando una proposta custodita. Un cambio forzato di contesto può invece ripulire i dati precedenti, invalidando epoch e custode. Il normale clear applicativo già esistente azzera l'identità attiva prima di resettare i controller: il vecchio contesto non viene trattenuto nell'account nuovo.
+
+### Perché Completa inserimento resta bloccato
+
+Non sono stati aggiunti pulsanti o annunci UI di recupero. Restano necessari **Verifica esito visibile**, accettazione esplicita del riallineamento con rivalidazione dello snapshot, scelta sui valori divergenti e uscita con avviso di possibile commit/handle perso al reload. La lettura tecnica di confronto non sostituisce questi percorsi.
+
+L'app conserva la guardia che impedisce di aprire Inserimento nel cloud. Inoltre completeManual rifiuta il completamento anche se invocato direttamente su un controller cloud, con un contesto cloud precedente ancora custodito o durante invalidazione della sessione: nessuna caduta nel salvatore locale. Non passa alla schermata Completamento né avvia motion per il salvataggio tecnico. Il percorso locale di completamento, Modifica cloud e Crea cloud restano invariati. Il bottone nel pannello cloud non diventa un comando utilizzabile.
+
+Logout/cambio account/calendario sono protetti a livello di contesto e risposte tardive. Questo non dichiara implementata l'uscita **UI** con tentativo incerto per Inserimento: proprio tale mancanza impedisce l'attivazione. I tentativi rimangono in memoria; reload/processo terminato non hanno recupero duraturo. Non attribuire a questa integrazione il contratto di conservazione permanente delle bozze.
+
+### Cache, test scritti e risultati da confermare
+
+Il custode entra nel grafo tramite manual.js: cache **turni-gloria-v82**, **61 risorse precache**. Aggiunto soltanto cloud-insert-proposal.js; rete-prima/fallback, attivazione differita, esclusioni Auth/API/recovery e animazioni approvate invariati. Aggiornata l'aspettativa del Service Worker e sostituita nel test del custode la precedente richiesta di assenza dal grafo con le guardie di composizione senza abilitazione UI.
+
+Esteso tests/manual-types.test.mjs con controller, custode, router e adattatore reali su trasporto controllato: bozza multi giorno/notte, preservazione dei turni salvati, campi e focus, open/reset, conferma/applicazione unica, incertezza/replay identico, doppio clic, nuove voci durante l'attesa, lettura di conflitto senza installazione/nuovo ID, baseline aggiornata, logout/account/calendario/leave, lettura obsoleta, ruolo viewer e completamento ancora bloccato. Le regressioni locali e degli altri flussi restano nelle suite esistenti. Non dichiarato collaudo Data API di questo controller.
+
+Test scritti **senza eseguirli**; nessuna build, controllo sintattico, server, browser, comando remoto o fixture avviati. Nessun commit/push. Comandi per l'utente:
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/cloud-edit-proposal.test.mjs tests/persistence-router-save.test.mjs tests/calendar-selector.test.mjs tests/cloud-create-bootstrap.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Non c'è ancora un flusso Inserimento cloud da collaudare normalmente nel browser: resta disabilitato. Le future prove di UI, focus nativo, tastiera mobile, screen reader e PWA richiedono il successivo incarico di recupero/uscita e la relativa attivazione separata.
+
+## 57. UI Verifica esito Inserimento — v83, completamento ancora bloccato
+
+### Stato e perimetro
+
+L'utente comunica **494 test mirati e 1361 complessivi superati** per la v82. Branch `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9`; stato Git verificato e modifiche locali precedenti preservate. Consultati AGENTS, §56, controller/custode, router, dialoghi, Design System e specifica motion. Nessuna modifica a SQL, IndexedDB, custode, writer, Modifica o creazione calendari.
+
+Implementata soltanto la presentazione/uscita sicura del recupero di un tentativo di Inserimento già esistente. **Non abilitati né l'ingresso normale in Inserimento cloud né Completa inserimento**. Nessun comando UI crea il primo tentativo o invia un nuovo payload: la UI è predisposta per gli stati che oggi si ottengono solo dal percorso tecnico del controller. Il riallineamento dopo conflitto rimane da completare.
+
+### Riepilogo e replay
+
+Nuovo manualCloudOutcome prima di manualStepViewport, fuori dalle copie animate. Titolo focalizzabile, supporting text con role status/live polite/atomic e bottone **Verifica esito** disponibile soltanto per status uncertain nel contesto corrente. La sincronizzazione non riscrive il messaggio se invariato, evitando annunci ripetuti. Il riepilogo distingue richiesta in corso, incertezza, conferma applicata, conferma con base cambiata, conflitto/rifiuto e handle perso.
+
+Il click chiama soltanto il replay del custode già integrato: stesso handle, ID operazione, revisione e corpo serializzato. Nessun prepare dal bottone. Task del controller e stato disabilitato deduplicano clic e replay concorrenti. Completa resta disabilitato a livello di controllo e guardia del gestore; non viene aggirato dalle nuove eccezioni ai permessi degli eventi. Le eccezioni della UI sono limitate al riepilogo, a Indietro/uscita e ai campi orari del recupero, senza consentire Inizia/Avanti/Aggiungi/Completa come nuovo flusso cloud.
+
+Dopo ricevuta valida si riusa l'applicazione unica v82: turni e revisione aggiornati solo nel contesto corrente e con base coerente. Dalla bozza vengono rimosse esclusivamente le voci inviate ancora identiche nella medesima data. Campi e modifiche successive restano disponibili; nessuna schermata Completamento automatica. Se la base è cambiata, si comunica il commit storico senza applicare lo snapshot o cancellare la bozza. Se il replay rimane incerto, il recupero resta sul tentativo originale; su conflitto certo si mantiene la bozza senza inviare un'altra operazione e senza fingere disponibile il riallineamento UI.
+
+Se il click aveva il focus sul bottone, la verifica lo porta al titolo stabile. Un nuovo errore incerto lo restituisce al bottone quando ancora disponibile; dopo conferma rimane sul riepilogo. Non si sposta il focus se nel frattempo è passato a un altro controllo, né lo si ripristina nel vecchio contesto dopo logout/account cambiato. Nessuna dipendenza dal completamento di motion.
+
+### Indietro, uscita e contesto
+
+Indietro, durante invio/incertezza o altro stato da recuperare, mostra un warning senza consumare i campi o riavviare la preparazione. Le navigazioni fuori dal pannello e il cambio calendario usano la conferma specifica del controller prima dello scarto generico. Login/cambio account e logout attraversano la stessa conferma; Resta e verifica conserva proposta e campi. Un refresh di sessione in background viene rinviato quando perderebbe una proposta custodita. La scadenza reale o un cambio account esterno restano confini forti con invalidazione/pulizia e nessuna pubblicazione tardiva.
+
+Uscita accettata: messaggio esplicito di possibile salvataggio già avvenuto, perdita di bozza/handle in memoria e assenza di annullamento della richiesta remota. Il controller invalida l'epoch e dimentica il tentativo; non prepara un sostituto. Dopo handle perso, prepare tecnico è bloccato con insert-reload-required e il riepilogo propone **Ricarica per rileggere il calendario**. Il comando esegue soltanto un reload dopo l'eventuale conferma: il normale login/restore rileggerà lo stato. Non usa il reload per reinviare dati né promette una riconciliazione duratura dell'operazione.
+
+beforeunload richiede l'avviso nativo quando si perderebbe una proposta: testo e disponibilità del prompt sono del browser. pagehide con persisted conserva il tentativo per un ritorno in memoria; una chiusura non persistita lo invalida e segnala la possibile esecuzione remota. pageshow risincronizza. Il browser può terminare la pagina senza eventi: nessun affidamento a questa guardia per garantire la persistenza della bozza. Non sono stati aggiunti storage persistenti per handle o payload.
+
+Le conferme e i warning riusano il dialogo W-D approvato (specifica §8.11, Material Web `86a9ab8b346eb38c333f1fa81d870ef52587fc12`), senza cambiare coreografia, blur o parametri. Shared Axis X, percorsi locali e animazioni esistenti rimangono invariati.
+
+### Cache e test da eseguire
+
+Cache **turni-gloria-v83**, sempre **61 risorse precache**: modificati HTML, controller e app, nessun nuovo modulo. Strategia rete-prima/offline, attivazione differita ed esclusioni Auth/API/recovery conservate.
+
+Esteso tests/manual-types.test.mjs con click reali sul bottone nel DOM controllato e controller/custode/router/adattatore reali: solo replay identico, doppio clic, richiesta persa ripetuta, conferma/applicazione unica, campi conservati, focus, Indietro, annullamento/accettazione dell'uscita, beforeunload/pagehide/pageshow controllati e logout durante replay. Le regressioni v82 continuano a coprire bozza multi giorno, nuove voci, conflitto, ruolo, cambio contesto e risposte tardive. Aggiornata l'aspettativa cache nel test SW. Questi sono test scritti, **non eseguiti**: non sono un collaudo browser, screen reader, PWA o guasto fisico di rete.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/calendar-selector.test.mjs tests/authentication-lifecycle.test.mjs tests/cloud-writer-bootstrap.test.mjs tests/cloud-create-bootstrap.test.mjs tests/calendar-permissions.test.mjs tests/dialog.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+Nessun test, build, controllo sintattico, server, browser, comando remoto o fixture avviati dall'assistente. Nessun commit/push. Prima dell'attivazione occorrono ancora il riallineamento UI con nuova proposta esplicitamente confermata e la verifica completa dei percorsi; l'esistenza di Verifica esito non autorizza il primo invio o Completa cloud. Le prove reali di accessibilità, focus nativo, tastiera mobile e PWA restano aperte.
+
+### Allineamento del test statico di navigazione v75/v83
+
+L'utente segnala un fallimento nel test «v75 audit: ordinary Auth and navigation use cloud draft guard without opening global write permissions». La regex attendeva ancora l'accesso diretto leaving.cloudEdit; la v83 seleziona invece cloudInsert o cloudEdit in cloudRecovery, quindi applica la conferma comune. Anche l'asserzione successiva sul cambio calendario attendeva il vecchio accesso diretto a controller.cloudEdit.
+
+Aggiornate entrambe le aspettative in tests/manual-types.test.mjs: verifica circoscritta alle funzioni di navigazione e cambio calendario, selezione di entrambi i recuperi e conferma obbligatoria prima di proseguire. Conservate le asserzioni su Auth, canWrite e assenza di scritture globali; aggiunta quella sulla conferma Inserimento in Auth. Nessuna modifica applicativa, UI o cache. Test non eseguiti: rilanciare `node --test tests/manual-types.test.mjs`, poi `node --test`. Nessun commit/push.
+
+## 58. Riallineamento UI Inserimento dopo conflitto certo — v84
+
+### Stato precedente e perimetro
+
+Esiti comunicati dall'utente per v83: **172 test mirati e 1367 complessivi superati**. Branch `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9`; working tree verificato e modifiche locali precedenti conservate. Letti AGENTS, §§55–57, controller, custode, router, riallineamento Modifica, Design System e specifica motion.
+
+Implementato soltanto Riallinea proposta dopo un **conflitto certo**. **Completa inserimento cloud e il normale ingresso in Inserimento restano bloccati**; nessun primo invio o secondo salvataggio automatico abilitati. Modifica cloud, Crea, SQL, Auth e IndexedDB invariati. Il recupero si applica al tentativo già presente nel controller tecnico.
+
+### Contratto del custode
+
+Il costruttore additivo del §55 è riusato da prepare e dal confronto: nessuna seconda implementazione delle regole. Nuove API reviewConflict(snapshot,draft), confirmConflict(review) e cancelConflict(review). Il controller fornisce lo snapshot appena riletto e la bozza **visibile corrente**, così modifiche esplicite dopo il rifiuto non vengono sostituite dalla vecchia proposta.
+
+reviewConflict richiede status conflict, contesto e base caricata ancora validi. Copia i dati, controlla identità/revisione remota maggiore e costruisce la proposta additiva contro quella base: ID, riferimenti, tipi attivi, intervalli/notturni e sovrapposizioni sono rivalidati. Non alloca un ID operazione, non installa lo snapshot e non scrive. Il risultato pubblico è detached e contiene base, latest, draft, eventuale problema e un token di review opaco. Ogni nuova review invalida quella precedente; il token privato trattiene copie reali e non si fida di oggetti modificati dall'interfaccia.
+
+confirmConflict richiede lo stesso conflitto, base e contesto, un token corrente e una proposta valida. Chiama cloudSave.prepareSaveAttempt sulla revisione remota e richiede un ID diverso da quello rifiutato. Solo dopo preparazione riuscita adotta nello stato la **base letta** (turni, tipologie e revisione remoti), conservando la proposta nel nuovo custode. Non installa i turni della bozza e non chiama save. Il nuovo stato è prepared; occorrerà un successivo invio esplicito, che la UI di completamento non permette ancora. Riuso ID, validazione fallita o contesto/base cambiati non causano adozione parziale.
+
+cancelConflict invalida soltanto il token: nessuna modifica a bozza, campi, base, revisione o tentativo rifiutato. In uncertain nessuna review/nuovo tentativo è ammessa: resta Verifica esito con lo stesso corpo del primo invio.
+
+### Confronto e modifica della bozza
+
+Nuovo bottone **Riallinea proposta**, visibile soltanto con status conflict e non durante incertezza. Il controller riusa readConflict per la lettura aggiornata e presenta il confronto nel dialogo generale:
+
+- Base caricata, stato ora sul server e bozza proposta, distinti per data.
+- Giorni con aggiunte della bozza o differenze visibili fra base e remoto; una revisione avanzata per un altro giorno compare nel confronto, senza elencare tutti i turni invariati.
+- Sigla/descrizione, orari oppure giornata intera e data finale dei notturni. Nessun token, payload di trasporto, errore server grezzo o identificativo operazione mostrati.
+- Messaggio esplicito che la conferma prepara soltanto e che eventuali campi non ancora aggiunti non fanno parte del payload. Campi, periodo, selezione e bozza visibile non vengono svuotati.
+
+Annulla conserva tutto e riporta il focus al comando se ancora appropriato. Conferma verifica nuovamente contesto e fingerprint di bozza/campi, poi chiama confirmConflict: nuovo ID, nuova revisione, nessun invio. Se i campi cambiano durante lettura/conferma, il confronto è scartato e va riletto. Le letture/clic concorrenti vengono coalescati; logout, cambio account/calendario, uscita o callback obsoleto non installano la review né spostano il focus nel vecchio contesto.
+
+### Collisioni e permessi limitati
+
+Una collisione con un turno remoto o con un'altra voce della bozza produce un warning con intervalli coinvolti e confronto; non viene offerto il pulsante di conferma. Nessun turno remoto viene rimosso, spostato o accorciato, nessun ID turno è sostituito automaticamente e la bozza resta intatta. Anche ID già presenti e tipologie non più disponibili bloccano la preparazione invece di essere risolti silenziosamente.
+
+Solo nello stato conflict diventano utilizzabili i controlli locali della bozza: rimuovere una voce in preparazione, scegliere tipo/modalità/orari, aggiungerla nuovamente e navigare fra le giornate del periodo. Aggiungi è disponibile anche per una giornata intera, così non dipende dal completamento dell'ultimo giorno. Non si può tornare alla Preparazione dal primo giorno scartando il tentativo; l'uscita mantiene la conferma esistente. Questi controlli modificano soltanto manualEntries, non turni remoti o revisione; canWrite e gli altri comandi cloud non vengono estesi. In uncertain tali permessi non sono concessi: non si trasforma il tentativo originale in un altro payload.
+
+Dopo la correzione esplicita, Riallinea rilegge e rivalida. Le tipologie incompatibili non vengono convertite in un'altra versione; se non esiste una proposta valida si può restare conservando i valori o uscire consapevolmente e rileggere il calendario. L'editor generale delle tipologie cloud non viene introdotto qui.
+
+### Focus, motion e limiti
+
+Il riepilogo resta fuori dalle copie motion. Comando, warning e conferma riusano il dialogo W-D (§8.11, Material Web `86a9ab8b346eb38c333f1fa81d870ef52587fc12`), con testo pre-line già supportato e scorrimento del dialogo esistente. Nessuna nuova durata, curva o animazione; non si passa alla schermata Completamento. Il focus usa il titolo stabile durante la lettura e torna al comando soltanto se ancora visibile, coerente e non spostato dall'utente. Annunci statici e campi non dipendono dalla fine di motion.
+
+La lettura e il futuro salvataggio non sono una sola transazione: un aggiornamento remoto dopo il confronto sarà rilevato dalla revisione attesa della RPC al successivo invio. Non si promette un lock mantenuto nel browser. Nessun recupero persistente dell'handle al reload; continuano a valere le guardie di uscita v83. Restano da valutare i percorsi completi e l'eventuale divergenza fra nuova proposta preparata e modifiche ulteriori prima dell'attivazione di Completa.
+
+### Verifiche predisposte
+
+Cache **turni-gloria-v84**, sempre **61 risorse**: HTML, controller e custode già nel grafo modificati, nessun modulo nuovo. Strategia cache/attivazione e confini Auth/API/recovery invariati.
+
+Test SQL/Data API non modificati né eseguiti. Nuovi test in cloud-insert-proposal.test.mjs per review/cancel/confirm, token detached, nuovo ID senza invio, successivo invio solo esplicito, collisioni/ID/tipologie, incertezza e base/account cambiati. Nuovi casi manual-types.test.mjs con controller, custode, router e adattatore reali su trasporto controllato: confronto multi giorno/notte, annullamento, nuova proposta, collisione remota e correzione esplicita della bozza, nessun secondo invio, doppio clic, campi cambiati e letture/conferme obsolete. Aggiornata l'aspettativa cache nel test SW. Questi casi non sono esiti già verificati.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/cloud-edit-proposal.test.mjs tests/persistence-router-save.test.mjs tests/calendar-selector.test.mjs tests/cloud-create-bootstrap.test.mjs tests/calendar-permissions.test.mjs tests/dialog.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node --test
+```
+
+**Nessun test eseguito**, neppure mirato/sintattico; nessuna build, server, browser, comando remoto o fixture avviati. Nessun commit/push. Focus nativo, leggibilità del confronto su smartphone, tastiera, screen reader e PWA installata restano verifiche reali aperte; non esiste ancora un primo invio normale Inserimento cloud da provare nel browser.
+
+## 59. Audit completo Inserimento cloud — v85, attivazione rinviata
+
+Esiti comunicati dall'utente per v84: **527 test mirati e 1379 complessivi superati**. Non costituiscono verifica delle modifiche v85. Branch controllato `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9`; tutte le modifiche locali precedenti conservate.
+
+### Audit statico del percorso
+
+| Passaggio | Contratto riscontrato nel codice | Limite |
+| --- | --- | --- |
+| Bozza multi giorno e turni esistenti | Il custode aggiunge nuovi ID allo snapshot completo conservando vecchie voci e ordine; controlla riferimenti attivi e sovrapposizioni delle aggiunte. | Nessun merge cieco di una revisione nuova. |
+| Notturni | Riusa getShiftInterval/findShiftConflicts, rollover e intervalli semiaperti, anche fra giornate adiacenti. | Le collisioni impediscono la preparazione, senza eliminare turni remoti. |
+| Permessi | Prepare richiede owner/editor, calendario selezionato e revisione valida; router e provider legano il tentativo a sessione e contesto. | Lettore, navigazione normale Inserimento e Completa rimangono bloccati. |
+| Preparazione e invio | Payload privato, revisione e ID stabili; doppio clic condivide il task. | Scoperta divergenza fra bozza preparata e valori visibili: corretta la guardia tecnica descritta sotto. |
+| Conferma | Ricevuta corrente prima di applyConfirmed, confronto con la base e applicazione unica. Pulizia solo per data, ID e contenuto ancora identici; nuove voci e campi restano. | Il controller tecnico resta nell'editor: manca il collegamento UI di completamento/ritorno al calendario cloud. |
+| Conflitto certo | Lettura aggiornata, confronto e conferma esplicita preparano un nuovo ID contro la nuova revisione; nessun invio automatico. | Una successiva modifica deve essere confrontata con questa nuova proposta prima dell'invio. |
+| Esito incerto | Solo replay dello stesso ID e payload; nuove modifiche visibili non entrano nel tentativo originale. | Handle in memoria, non recuperabile dopo reload. |
+| Uscita e contesto | Guardie di bozza, conferma di uscita, avviso nativo; cambio account/calendario/logout invalida pubblicazione tardiva. | L'uscita non annulla un possibile commit remoto: occorre rileggere il calendario prima di modificare ancora. |
+
+### Correzione circoscritta e blocco residuo
+
+Prima dell'audit sendCloudInsert poteva inviare una proposta prepared mentre manualEntries o campi erano cambiati. Non è un errore del custode isolato: esso custodisce intenzionalmente una copia immutabile e non conosce il DOM. Il controller ora rifiuta l'invio iniziale con **insert-proposal-diverged**, senza rete, nuovi ID, mutazioni o perdita della bozza. Confronto conservativo per contenuto/ordine e campi pendenti, ripetuto al confine del coordinatore. Il riepilogo esistente spiega il blocco quando l'invio viene richiesto; non sposta il focus. Replay incerto e applicazione di ricevute già confermate sono esclusi da questa guardia: devono verificare il tentativo storico, non i valori attuali.
+
+**Completa inserimento cloud NON abilitato.** Non aggiunta alcuna eccezione alle guardie app/permessi. Prima dell'attivazione servono una scelta UI esplicita per rivedere/ripristinare la proposta divergente senza sovrascritture silenziose e il collegamento del completamento cloud al ritorno al calendario, conservando eventuali modifiche successive. Il supporto tecnico e i recuperi esistenti non equivalgono a quel percorso verticale. Modifica cloud, Crea, IndexedDB, SQL e sessione invariati.
+
+### Test predisposti e verifiche residue
+
+Nuovi casi in manual-types.test.mjs attraversano controller, custode, router e adattatore: campi cambiati prima dell'invio, nuove voci dopo preparazione, nessuna richiesta/nuovo ID, conservazione bozza/stato/focus e Completa disabilitato. Il caso di campi modificati durante l'invio ora usa una RPC controllata: la modifica avviene realmente dopo dispatch. Rafforzato il replay incerto con campi successivi conservati e corpo identico. Restano i casi esistenti su conflitti, ruoli, notturni, doppio clic, context change e regressione locale. Test scritti **senza eseguirli**; nessuna build, controllo sintattico, server, browser o operazione remota.
+
+Cache **turni-gloria-v85**, sempre **61 risorse**, sola variazione del controller distribuito; strategia SW invariata. Nessun nuovo profilo motion: supporting text statico e dialoghi esistenti.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/persistence-router-save.test.mjs tests/calendar-selector.test.mjs tests/calendar-permissions.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+### Procedura browser sintetica, limitata al comando ancora bloccato
+
+1. Dopo eventuale pubblicazione a cura dell'utente, accedere su turni-dev con account sintetico e creare tramite UI un calendario vuoto chiamato `Collaudo creazione UI v81 audit-inserimento-85`. Annotare solo ID calendario, proprietario e nome per la pulizia; nessuna credenziale.
+2. Aprirlo e verificare che Aggiungi/Inserimento cloud non avvii un flusso scrivibile. Ripetere su un calendario sintetico già condiviso con ruolo lettore, se disponibile: nessun comando di inserimento utilizzabile. Non creare condivisioni o dati reali solo per questa prova.
+3. Ricaricare e verificare che il calendario sia vuoto, revisione zero; Modifica e Crea restano oggetto delle procedure già documentate. Non aggirare le guardie tramite console e non attribuire questa prova a successo/replay dell'inserimento, ancora non attivato.
+4. Rimuovere soltanto il calendario appena creato mediante la procedura SQL protetta del §54, con ID, proprietario e nome esatti; essa richiede revisione zero, nessun turno/membro/invito e la sola ricevuta di creazione. Se un conteggio differisce, fermarsi senza ampliare la cancellazione. Verificare assenza di calendario e sole righe correlate della fixture; conservare account e dati preesistenti.
+
+Il percorso browser di salvataggio multi giorno, focus nativo, tastiera, screen reader, PWA e prove di rete reale restano aperti fino all'attivazione sicura. Nessuna prova reale eseguita dall'assistente, nessuna fixture creata.
+
+## 60. Scelta UI sulla divergenza Inserimento — v86
+
+L'utente comunica **431 test mirati e 1381 complessivi superati** per v85. Branch e HEAD verificati: `5.-feature/sviluppo-cloud`, `7bb7a04f3fd2115eaf1aff37982251017f13d6d9`. Modifiche locali preesistenti conservate. Nuovo intervento limitato alla scelta tra tentativo prepared e bozza/campi successivi; **Completa inserimento cloud resta disabilitato**, manca ancora il collegamento al ritorno al calendario. IndexedDB, Modifica, Crea, SQL e Auth invariati.
+
+### Contratto e presentazione
+
+Nel riepilogo esistente compaiono **Ripristina tentativo preparato** e **Rivedi con i valori correnti**, soltanto con divergenza, contesto corrente e tentativo prepared mai inviato. Il dialogo di conferma elenca separatamente tutte le voci preparate, la bozza corrente e i campi non ancora aggiunti, con data, tipologia e data finale dei notturni. Nessun invio, token o dato di trasporto mostrato. Annulla/Esc conserva entrambe le versioni.
+
+- Ripristino confermato: mantiene ID/payload del tentativo originale, sostituisce la sola bozza di tutte le giornate con le sue voci e azzera i campi non aggiunti. Il messaggio avvisa esplicitamente che le modifiche successive saranno scartate. Nessun turno remoto viene rimosso; nessuna richiesta parte.
+- Revisione confermata: mantiene la bozza visibile e, se esistono campi pendenti, li valida come nuova voce esplicita nella giornata corrente prima di preparare. Occorrono tipologia selezionata e intervallo valido; campi incompleti o collisioni conservano entrambe le versioni e producono un messaggio recuperabile. Il custode rivalida lo snapshot completo additivo con le regole esistenti, sostituisce soltanto un tentativo **mai inviato** e richiede un ID diverso. Su fallimento conserva il precedente. Una voce proveniente dai campi viene aggiunta alla bozza solo dopo preparazione riuscita; orari visibili rimangono disponibili con baseline aggiornata, senza duplicazione implicita.
+- Incertezza: nessuna scelta o nuovo ID ammessi. Resta Verifica esito con il tentativo originale, anche se sono cambiate bozza e campi. Conflitto certo continua a usare il proprio percorso Riallinea; non viene aggirato da revisePrepared.
+
+Nuovo metodo privato di servizio revisePrepared(draft), senza rete, con controlli su sent/status/base/contesto e copie isolate. getProposal espone il solo booleano sent per la guardia della UI. Il controller verifica dopo la conferma la stessa operazione, epoch, account/calendario e fingerprint di periodo/bozza/campi: cambi nel frattempo non applicano alcuna scelta. Clic deduplicati, invio/uscita/riallineamento non concorrenti alla scelta. Il focus del comando passa al titolo stabile e torna solo se ancora visibile e corrente; dopo scelta riuscita resta sul riepilogo. Annunci immediati e nessuna dipendenza dalle animazioni.
+
+Le eccezioni ai permessi degli eventi consentono soltanto modifiche della bozza locale in prepared/conflict, mai Completa o nuove scritture generali. Restano guardie cloud, ruoli e protezioni di uscita. Gli handle sono sempre in memoria: reload può perderli senza annullare un commit già inviato. Nessuna nuova persistenza.
+
+### Test e distribuzione
+
+Cache **turni-gloria-v86**, sempre **61 risorse**, nessun nuovo modulo. Nuovi test controller/custode/router/adattatore su confronto multi giorno/notte, annullamento ed Esc, ripristino con ID invariato, revisione con nuovo ID senza invio, campi pendenti trasformati esplicitamente in voce, campi cambiati durante conferma, focus, cambio account/calendario e opzioni assenti durante incertezza. Test isolato del custode su rifiuto di sostituzione invalida e di tentativo già inviato/incerto. **Test scritti senza eseguirli**; nessuna build, controllo sintattico, server, browser, fixture o operazione remota. Nessun commit/push.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/calendar-selector.test.mjs tests/persistence-router-save.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+Per la successiva prova reale, dopo attivazione del percorso verticale: usare solo calendario sintetico, preparare una bozza su due giorni con un notturno, introdurre modifiche successive e confrontare le due versioni. Annulla/Esc deve conservarle; Ripristina richiede conferma della sostituzione; Rivedi deve conservare le voci correnti e validare i campi senza inviare. Provare focus/tastiera e contesto cambiato durante conferma. Oggi il primo invio/ingresso normale resta bloccato: non aggirarlo dalla console per dichiarare collaudato questo flusso. Prove native, screen reader, smartphone/PWA e ritorno al calendario restano aperte.
+
+## 61. Esito Inserimento cloud → completamento e ritorno — v87
+
+L'utente comunica **433 test mirati e 1390 complessivi superati** per v86. Controllati branch `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9` e stato Git; modifiche locali conservate. Consultati AGENTS, §§55–60, Design System, specifica motion, controller/custode/router e navigazione/completamento locale. Nessuna modifica a IndexedDB, SQL, Auth, Modifica o Crea cloud.
+
+### Contratto implementato
+
+Collegato soltanto il risultato del percorso tecnico già esistente save/replay: **Completa inserimento cloud e ingresso normale rimangono bloccati**. Nessun bottone ora prepara o invia un primo tentativo. L'abilitazione richiederà ancora un incarico e una verifica separati.
+
+1. Il custode conferma la ricevuta e il contesto; applyConfirmed verifica la base, applica snapshot e revisione una sola volta. Il controller rimuove dalla bozza esclusivamente voci con stessa data, ID e contenuto del tentativo confermato. Nessuna pulizia sui fallimenti o sulle risposte obsolete.
+2. Solo la **prima applicazione** può presentare completamento. Dopo rilascio del coordinatore si ricontrollano epoch, sessione/calendario, bozza e campi. Occorrono editor ancora visibile e pannello Inserimento attivo. Un aggiornamento di campi/bozza avvenuto durante l'attesa, o fra applicazione e presentazione, resta accessibile e impedisce il completamento.
+3. Senza residui, si seleziona l'ultima data inviata (data iniziale del turno, non fine del notturno), aggiornando mese/anno come nel completamento locale; si mostra manualFinish e si porta il focus a Torna al calendario se disponibile e senza dialogo aperto. Annuncio nella live region già esistente. Dati, focus e disponibilità del ritorno non attendono animazioni.
+4. Con residui, l'editor resta aperto con riepilogo di conferma; voci nuove/modificate e campi non vengono nascosti o scartati. I controlli della sola bozza rimangono utilizzabili per rivedere le giornate e i valori, senza capacità di salvataggio. Dal primo giorno Indietro spiega la presenza delle modifiche invece di nasconderle nella preparazione bloccata. needsExitConfirmation e beforeunload continuano a proteggerli. La conferma di scarto riguarda soltanto quanto non salvato; non promette di annullare il commit confermato. Nessun nuovo tentativo automatico e nessuna nuova operazione con il pulsante Completa ancora bloccato.
+5. Replay della ricevuta già applicata non riscrive dati/revisione, non ripulisce ulteriormente la bozza, non ripete completamento o focus. L'esito del controller espone completed:true soltanto alla prima presentazione; un replay successivo può essere confirmed/applied con completed:false e schermata già mostrata invariata.
+6. Errore, conflitto o incertezza non mostrano completamento. Ricevuta storica con base cambiata rimane confirmed ma applied:false: conservazione bozza e rilettura necessaria, nessun successo visivo. Logout, altro account/calendario/provider o uscita invalidano applicazione/presentazione tardiva.
+
+### Ritorno e motion
+
+canReturnToCalendar richiede contesto corrente, ricevuta confirmed già applicata, manualFinish visibile e nessuna bozza/campo pendente. Soltanto in questo caso la guardia eventi consente returnCalendarBtn; non è una capacità generale di scrittura. La navigazione usa reset/uscita esistenti e showCalendar, che renderizza lo stato confermato. Ricontrollo del contesto prima del reset dopo eventuali attese e dopo rilascio del coordinatore prima di assegnare il focus. Ritorno al controllo d'origine quando disponibile; in sua assenza focusCalendarOrigin usa il giorno selezionato, poi il comando Calendario. Corretto il caso precedente senza origine che poteva cercare un openId assente per manualPanel.
+
+Riutilizzato createSharedAxisStepTransition Editor → Completamento del §8.14 motion, profilo Flutter già fissato. Cattura e play avvengono solo per il risultato confermato, fuori dal layout temporaneamente disabilitato dal coordinatore. Nessun nuovo parametro o attesa. Geometria incoerente, movimento ridotto o WAAPI assente mantengono lo stato finale tramite il fallback esistente. Nessuna nuova transizione fra pannelli; editor e animazioni locali invariati.
+
+### Test predisposti e limiti
+
+Estesi i test controllati in manual-types.test.mjs: prima conferma e replay dopo risposta simulata persa, doppio clic, singola applicazione/presentazione, focus e data, errori/conflitti/incertezza senza successo, modifiche residue protette, account/calendario/logout/uscita durante l'attesa. Il test di ritorno compone controller, custode, router e adattatore reali con le funzioni effettive registerPanelTransitions/focusCalendarOrigin lette dall'app, senza eseguirne il bootstrap: DOM, rendering e trasporto sono controllati. Verifica ritorno allo snapshot confermato e focus al giorno selezionato anche senza origine. Non equivale a una prova browser, a un guasto fisico di rete o a un collaudo Data API.
+
+Cache **turni-gloria-v87**, sempre **61 risorse**; nessun nuovo modulo o cambiamento strategia SW. **Test scritti senza eseguirli**; nessuna build, controllo sintattico, server, browser, fixture o comando remoto. Nessun commit/push.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/calendar-selector.test.mjs tests/persistence-router-save.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+### Prove manuali ancora necessarie
+
+Dopo futura attivazione autorizzata, usare solo calendario/account sintetici su turni-dev: inserire due giornate con un notturno, confermare una volta, controllare revisione e singola presenza delle voci, completamento e ritorno alla data corretta in Mese/Settimana/Elenco. Provare separatamente modifiche successive durante l'attesa: devono rimanere nell'editor e chiedere conferma all'uscita. Provare conflitto, esito incerto e replay, cambio contesto, tastiera/focus nativo, reduced motion, orientamento, screen reader e PWA installata. Pulizia solo della fixture identificata, senza cancellazioni generiche: la procedura vuota/revisione zero del §54 non va usata su un calendario che contiene turni salvati. Il comando iniziale resta bloccato oggi: nessun bypass in console per attribuire a questa fase una verifica reale non eseguita.
+
+## 62. Audit e attivazione Inserimento cloud — v88
+
+Esiti comunicati dall'utente per v87: **441 test mirati e 1398 complessivi superati**. Branch `5.-feature/sviluppo-cloud`, HEAD `7bb7a04f3fd2115eaf1aff37982251017f13d6d9`, stato Git verificati; conservate tutte le modifiche locali. Consultati AGENTS, piano e contratti precedenti, controller, custode, router, permessi, navigazione, calendario e fonti progettuali. Questo intervento autorizza l'attivazione circoscritta; le descrizioni di disabilitazione dei §§55–61 restano storiche.
+
+### Esito dell'audit e correzioni
+
+| Percorso | Contratto effettivo nella v88 |
+| --- | --- |
+| Owner/editor | Nuova capacità canInsertCloudShift/canInsertShifts, separata da canWrite, per identità del calendario attivo e revisione sicura incrementabile. Bootstrap abilita esplicitamente solo il controller Inserimento. |
+| Lettore e altri comandi | Lettore senza Aggiungi/Completa; guardie del controller e della navigazione anche contro invocazioni dirette. Tipologie, eliminazioni e tutte le mutazioni legacy cloud restano negate; Modifica e Crea conservano le proprie capacità. |
+| Ingresso | Aggiungi dal dettaglio di qualsiasi vista e dall'Elenco vuoto conduce a Preparazione; origine e ritorno esistenti. Il contesto cloud viene custodito già all'apertura, non soltanto al prepare: risolto il vuoto nelle guardie di bozza/logout/uscita prima del primo invio. |
+| Bozza e validazione | Più giorni, aggiunte a turni già presenti e notturni riusano validateCurrentEntry, getShiftInterval e findShiftConflicts. Lo snapshot completo è additivo, preserva ID/ordine/tipologie dei turni remoti. Riferimenti, durate e sovrapposizioni sono rivalidati dal custode e dal server. |
+| Completa | Conferma esplicita prima di prepare/invio. Campi selezionati validi vengono aggiunti alla bozza come nel flusso locale; annullamento conserva la bozza. Campi pendenti senza selezione richiedono correzione, senza esclusione silenziosa. Cattura di contesto e fingerprint prima della conferma; cambi successivi non inviano. |
+| Doppio clic | Un task UI per conferma+invio, poi task/coordinatore/custode/router deduplicati. Nessun ID consumato da una conferma annullata. |
+| Divergenza | Prepared diverso dai campi/bozza disabilita Completa; restano le due scelte confermate del §60. Nessun payload invisibile inviato. |
+| Conflitto | Completa bloccato; Riallinea legge e confronta, conferma prepara nuovo ID/revisione ma non salva. Occorre un successivo Completa e una nuova conferma. Collisioni non cancellano turni remoti. |
+| Incertezza | Completa bloccato, solo Verifica esito con ID e payload originali. Nessun nuovo prepare, nuovo ID o salvataggio automatico; handle in memoria. |
+| Conferma e residui | Applicazione unica e pulizia selettiva del §61. Senza residui completamento e ritorno; con residui editor aperto e uscita protetta. Risolto il blocco del successivo tentativo: prepareNext accetta soltanto un precedente confirmed/applied, prepara contro lo stato aggiornato e con altro ID dopo un'altra conferma esplicita. Non può sostituire un tentativo incerto. |
+| Logout/account/calendario | Contesto/epoch e ruolo ricontrollati; invalidazione sopprime risposte tardive. Uscita/rinnovo della sessione attraversano le guardie già esistenti. leave non segnala più come incerto un tentativo già applicato: corretto il falso obbligo di reload dopo un successo noto. |
+| Focus e motion | Ritorno contestuale del §61, conferme W-D, Shared Axis X esistenti. Focus agli errori/riepilogo solo se apparteneva al comando e non è passato altrove; nessuna attesa dell'animazione. |
+
+**Stato effettivo: Inserimento cloud abilitato nel bootstrap applicativo per owner/editor.** Non attivate scritture generali del router; SQL e JWT ordinari invariati. Il costruttore isolato mantiene enableCloudInsert:false di default per chiamanti non esplicitamente integrati, mentre app.js passa true. Non introdotti storage di bozze/handle, nuove dipendenze o nuovi parametri motion. Un rifiuto certo conserva bozza/campi e offre uscita/rilettura protetta; non viene reinviato automaticamente. Una ricevuta confermata ma non applicabile a una base cambiata richiede rilettura, senza sovrascriverla.
+
+### Test scritti, non eseguiti
+
+Estesi manual-types (UI/controller/custode/router/adattatore e funzioni reali di navigazione su DOM/trasporto controllati): ingresso owner/editor e blocco lettore, conferma/cancellazione, bozza protetta prima del prepare, doppio clic, notturno e turno esistente preservato, incertezza/replay identico, riallineamento senza invio automatico, residui salvati solo con altro consenso/ID e cambio account durante conferma. Restano le coperture precedenti su errori, letture obsolete, logout/calendario, focus, ritorno e IndexedDB. Aggiunti test del prepareNext e leave dopo applicazione, capacità dei ruoli e pulsanti del dettaglio/Elenco vuoto. Aggiornata l'asserzione statica che imponeva la vecchia guardia globale: ora controlla la specifica eccezione Inserimento senza allargare edit/config.
+
+Cache **turni-gloria-v88**, **61 risorse**; nessun nuovo modulo. Nuovi test, build e controlli sintattici **non eseguiti**. Nessun server/browser, comando remoto, fixture, commit o push avviato dall'assistente. Nessun collaudo Data API aggiuntivo dichiarato.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/cloud-insert-proposal.test.mjs tests/calendar-permissions.test.mjs tests/calendar-selector.test.mjs tests/persistence-router-save.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+### Prova browser con sola fixture sintetica
+
+1. Dopo test e futura pubblicazione a cura dell'utente, accedere con account sintetico sul client di sviluppo. Creare un calendario nuovo chiamato esattamente **Collaudo inserimento UI v88 001**, annotandone UUID e proprietario sintetico. Non usare calendari personali, condivisi o preesistenti. Revisione iniziale zero; tipologie standard.
+2. Scegliere 1 dicembre 2026 → Aggiungi → Preparazione → Giornata. Aggiungere un turno 22:00–06:00, passare al 2 dicembre e aggiungere 08:00–10:00. Provare Completa → Annulla: bozza intatta, calendario ancora vuoto. Poi Completa → conferma; attendere esito, non animazione: revisione 1, due voci, notturno con fine 2 dicembre, completamento e Torna al calendario. Controllare focus e stessa vista/data; reload conserva i turni senza duplicati.
+3. Sullo stesso calendario aprire Aggiungi per il 3 dicembre e aggiungere 12:00–14:00, quindi confermare. Atteso revisione 2, tre voci totali; le prime due intatte. Provare doppio clic sulla conferma solo in questo flusso sintetico: nessuna duplicazione. Annotare i tre ID turno e le due revisioni dai dati sintetici, senza header, JWT o schermate con credenziali.
+4. Verificare ingresso da Mese/Settimana/Elenco e ritorno; in un Elenco vuoto Aggiungi deve essere disponibile per owner/editor. Per editor/lettore usare solo una fixture condivisa separata già predisposta, se disponibile: qui non si introducono condivisioni UI. Non dichiarare quei ruoli provati con l'account proprietario.
+5. Se si presenta un conflitto certo, Riallinea deve mostrare il confronto e richiedere un successivo consenso prima dell'invio. Con incertezza, usare soltanto Verifica esito: non ricreare la bozza né cambiare account per ritentare. Offline prima dell'invio non dimostra una risposta persa dopo commit. Verificare separatamente modifiche durante l'attesa, uscita annullata, logout, tastiera/focus, annunci screen reader, reduced motion e PWA: registrare solo i casi davvero ottenuti. Queste prove aggiuntive possono cambiare conteggi/revisioni della fixture: in tal caso non usare la pulizia standard sotto senza riesame.
+
+### Pulizia circoscritta della prova standard
+
+Solo per il calendario nuovo dei passi 1–3, non condiviso, revisione **2**, esattamente tre turni sintetici, una ricevuta create-calendar e due save-calendar. In SQL Editor di **turni-dev**, l'amministratore serve esclusivamente alla pulizia, non al collaudo dei permessi. Sostituire calendario, proprietario e i tre ID esatti. Non usare il codice su dati diversi e non togliere le guardie per aggirare un errore. Nessuna cancellazione di account/profili o per prefisso globale.
+
+```sql
+begin;
+do $$
+declare
+  fixture uuid := '00000000-0000-0000-0000-000000000000'; -- UUID calendario sintetico
+  owner_fixture uuid := '00000000-0000-0000-0000-000000000000'; -- UUID proprietario sintetico
+  shift_ids text[] := array['SOSTITUIRE-1','SOSTITUIRE-2','SOSTITUIRE-3'];
+begin
+  if fixture='00000000-0000-0000-0000-000000000000'::uuid
+    or owner_fixture='00000000-0000-0000-0000-000000000000'::uuid
+    or exists(select 1 from unnest(shift_ids) s where s like 'SOSTITUIRE%')
+    or cardinality(shift_ids)<>3 or (select count(distinct s) from unnest(shift_ids) s)<>3 then
+    raise exception 'Sostituire tutti gli identificativi della sola fixture';
+  end if;
+  perform 1 from public.calendars where id=fixture and owner_id=owner_fixture
+    and name='Collaudo inserimento UI v88 001' and revision=2 and deleted_at is null for update;
+  if not found then raise exception 'Fixture non corrispondente'; end if;
+  if exists(select 1 from public.calendar_members where calendar_id=fixture)
+    or exists(select 1 from public.calendar_invitations where calendar_id=fixture)
+    or (select count(*) from public.shifts where calendar_id=fixture)<>3
+    or exists(select 1 from public.shifts where calendar_id=fixture and not(id=any(shift_ids)))
+    or (select count(*) from public.operation_receipts where calendar_id=fixture)<>3
+    or (select count(*) from public.operation_receipts where calendar_id=fixture
+        and actor_id=owner_fixture and operation_kind='create-calendar')<>1
+    or (select count(*) from public.operation_receipts where calendar_id=fixture
+        and actor_id=owner_fixture and operation_kind='save-calendar')<>2 then
+    raise exception 'Conteggi, autori o dati diversi dalla prova standard: fermarsi';
+  end if;
+  delete from public.shifts where calendar_id=fixture and id=any(shift_ids);
+  delete from public.shift_types where calendar_id=fixture;
+  delete from public.operation_receipts where calendar_id=fixture and actor_id=owner_fixture;
+  delete from public.calendars where id=fixture and owner_id=owner_fixture;
+  if exists(select 1 from public.calendars where id=fixture)
+    or exists(select 1 from public.shifts where calendar_id=fixture)
+    or exists(select 1 from public.shift_types where calendar_id=fixture)
+    or exists(select 1 from public.operation_receipts where calendar_id=fixture)
+    or exists(select 1 from public.calendar_members where calendar_id=fixture)
+    or exists(select 1 from public.calendar_invitations where calendar_id=fixture) then
+    raise exception 'Pulizia non completa';
+  end if;
+end;
+$$;
+commit;
+```
+
+Dopo pulizia, aggiornare elenco/reload e verificare assenza del solo calendario; conservare account e altri calendari. Un errore abortisce la transazione: non ampliare la cancellazione. Non attribuito cleanupComplete:true né alcun esito browser alla procedura non ancora eseguita. Limiti persistenti: handle/bozza persi dopo reload o processo terminato, recupero tramite rilettura prima di modificare ancora; nessun annullamento promesso per una richiesta già inviata.

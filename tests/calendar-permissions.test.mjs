@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApplicationPersistence } from '../src/services/persistence.js';
-import { applyCalendarPermissions, canEditCloudShift } from '../src/services/calendar-permissions.js';
+import { applyCalendarPermissions, canEditCloudShift, canInsertCloudShift } from '../src/services/calendar-permissions.js';
 import { loadContextData } from '../src/services/context-data.js';
 import { publishContextData } from '../src/services/context-publication.js';
 
@@ -38,6 +38,21 @@ test('v77: existing cloud shift capability is narrow and never grants general wr
   for (const context of [null, { backend: 'local', calendarId: 'calendar', role: 'owner' },
     { backend: 'supabase', calendarId: 'other', role: 'owner' }]) assert.equal(canEditCloudShift(state, context), false);
   assert.equal(canEditCloudShift({ ...state, calendarRevision: null }, { backend: 'supabase', calendarId: 'calendar', role: 'editor' }), false);
+});
+
+test('v88: insertion is a distinct owner/editor capability, with valid active identity and revision', () => {
+  const state = { activeCalendarId: 'calendar', calendarRevision: 0 };
+  for (const role of ['owner', 'editor', 'viewer']) {
+    const context = { backend: 'supabase', calendarId: 'calendar', role, userId: 'user', canWrite: false };
+    applyCalendarPermissions(state, context, { getElementById: () => null });
+    assert.equal(state.canInsertShifts, role !== 'viewer'); assert.equal(state.canWrite, false);
+    assert.equal(canInsertCloudShift(state, context), role !== 'viewer');
+    for (const revision of [-1, null, Number.MAX_SAFE_INTEGER])
+      assert.equal(canInsertCloudShift({ ...state, calendarRevision: revision }, context), false);
+    assert.equal(canInsertCloudShift({ ...state, activeCalendarId: 'other' }, context), false);
+  }
+  assert.equal(canInsertCloudShift(state, null), false);
+  assert.equal(canInsertCloudShift(state, { backend: 'supabase', calendarId: 'calendar', role: 'owner' }), false);
 });
 
 test('permission presentation follows local, cloud and explicit local recovery', () => {

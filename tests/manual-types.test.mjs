@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createFadeThroughTransition } from '../src/services/motion.js';
+import { canInsertCloudShift } from '../src/services/calendar-permissions.js';
 
 class FakeElement {
   constructor() {
@@ -154,6 +156,777 @@ function setupManual({ persistCalendar, recoverConflict, date = '2026-12-01' } =
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
   const controller = createManualController(state, saveActiveCalendar, coordinator, recoverConflict);
   return { state, coordinator, controller };
+}
+
+async function setupCloudManualController({ rpc, role = 'owner', readSnapshot, fill = true, pageTarget, reloadPage, enableCloudInsert = false } = {}) {
+  resetTestDom();
+  element('manualPanel').classList.remove('active');
+  const user = '11111111-1111-4111-8111-111111111111', otherUser = '22222222-2222-4222-8222-222222222222';
+  const calendar = '33333333-3333-4333-8333-333333333333';
+  const bodies = []; let issued = 0, reads = 0;
+  const reply = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+  const adapter = createCloudSaveAdapter({ url: 'https://project.example', publishableKey: 'sb_publishable_test',
+    createOperationId: () => '50000000-0000-4000-8000-' + String(++issued).padStart(12, '0'),
+    fetch: async (url, init) => {
+      if (url.endsWith('/user')) return reply({ id: init.headers.Authorization === 'Bearer b' ? otherUser : user, role: 'authenticated' });
+      assert.equal(url, 'https://project.example/rest/v1/rpc/save_calendar_snapshot');
+      bodies.push(init.body); return rpc ? rpc(reply, init) : reply({ ok: true, revision: 1 });
+    } });
+  await adapter.setSession({ accessToken: 'a', userId: user });
+  const applicationContext = createApplicationContext({ cloudProvider: adapter });
+  const router = createPersistenceRouter({ applicationContext, local: {}, cloudSaveAdapter: adapter,
+    cloud: { loadCalendarState: async id => { reads++; return readSnapshot ? readSnapshot(id) : null; } } });
+  router.transition('supabase'); applicationContext.selectCalendar(applicationContext.getContext(), calendar, role);
+  const state = { activeCalendarId: calendar, calendarRevision: 0, selectedKey: '2026-12-01', shownYear: 2026, shownMonth: 11,
+    shiftTypes: [{ id: 'M2', code: 'M2', description: 'Morning', color: '#123456' }],
+    shifts: { '2026-12-01': [{ id: 'existing', typeId: 'M2', kind: 'timed', startTime: '08:00', endTime: '12:00' }] } };
+  const boundary = { applicationContext, cloudSave: router.cloudSave, persistence: router.persistence };
+  let controller;
+  const coordinator = createOperationCoordinator(() => controller?.cloudInsert.syncOutcome());
+  controller = createManualController(state, () => assert.fail('Cloud insertion must never enter the legacy local saver'),
+    coordinator, undefined, { cloudBoundary: boundary, pageTarget, reloadPage, enableCloudInsert });
+  controller.open(); await element('startManual').click();
+  if (fill) {
+    await addTimedDraft('22:00', '06:00');
+    await element('manualNext').click();
+    await addTimedDraft('08:00', '10:00');
+  }
+  return { state, controller, adapter, applicationContext, router, coordinator, bodies, issued: () => issued, reads: () => reads };
+}
+
+// Exercise the real app navigation function without starting its bootstrap.
+// Transport, DOM and rendering are controlled; controller/custodian/router are real.
+function bindCloudCompletionReturn(f, { onRelease, startInCalendar = false } = {}) {
+  const source = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const navigation = source.slice(source.indexOf('function registerPanelTransitions('), source.indexOf('function closeCalendarActions('));
+  const focus = source.slice(source.indexOf('function focusCalendarOrigin('), source.indexOf('function registerPanelTransitions('));
+  const day = element('confirmedCloudCalendarDay'); day.dataset = { calendarDate: f.state.selectedKey };
+  const detail = Object.create(element('dayDetail')); detail.querySelectorAll = () => [];
+  const calendar = Object.create(element('calendar')); calendar.querySelectorAll = () => { day.dataset.calendarDate = f.state.selectedKey; return [day]; };
+  const navDocument = { getElementById: id => id === 'dayDetail' ? detail : id === 'calendar' ? calendar : element(id) };
+  const add = new FakeElement(); add.dataset = { dayAction: 'add', date: f.state.selectedKey }; add.parent = detail;
+  let active = startInCalendar ? 'calendarPanel' : 'manualPanel', rendered = null;
+  const env = { document: navDocument, state: f.state, coordinator: f.coordinator, createFadeThroughTransition,
+    stateOperationCoordinator: createOperationCoordinator(busy => { if (!busy) onRelease?.(); }),
+    capturePersistenceContext: () => f.applicationContext.getContext(),
+    isPersistenceContextCurrent: context => f.applicationContext.isCurrent(context),
+    canMutateCalendar: () => false, canInsertActiveCloudShift: () => canInsertCloudShift(f.state, f.applicationContext.getContext()), activePanelId: () => active,
+    showCalendar: () => { rendered = structuredClone(f.state); active = 'calendarPanel'; element('manualPanel').classList.remove('active'); },
+    showPanel: id => { assert.equal(id, 'manualPanel'); active = id; element(id).classList.add('active'); },
+    confirmDiscardChanges: () => assert.fail('A clean confirmed completion is not an unsaved draft'),
+    panels: { manualPanel: { controller: f.controller, focusId: 'startDate', exitIds: ['returnCalendarBtn'] } } };
+  new Function('env', `
+    const { document, state, coordinator, stateOperationCoordinator, capturePersistenceContext, createFadeThroughTransition,
+      isPersistenceContextCurrent, canMutateCalendar, canInsertActiveCloudShift, activePanelId, showCalendar, showPanel, confirmDiscardChanges } = env;
+    const calendarInterfaceBlocked = false, restoreUi = null, calendarViewMotion = null,
+      themeIndicator = null, viewIndicator = null, cloudCreateUi = null;
+    let panelMotion, editingOrigin;
+    ${focus}
+    ${navigation}
+    registerPanelTransitions(env.panels);
+  `)(env);
+  return { day, detail, add, get active() { return active; }, get rendered() { return rendered; } };
+}
+
+for (const role of ['owner', 'editor', 'viewer']) {
+  test('v88 Insert navigation: calendar Add enters only for ' + role, async () => {
+    const f = await setupCloudManualController({ enableCloudInsert: true, role, fill: false });
+    const nav = bindCloudCompletionReturn(f, { startInCalendar: true });
+    await nav.detail.click({ target: nav.add });
+    assert.equal(nav.active, role === 'viewer' ? 'calendarPanel' : 'manualPanel');
+    assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 0);
+    if (role !== 'viewer') {
+      await element('startManual').click(); await addTimedDraft('22:00', '06:00');
+      const task = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+      await element('appDialogActions').children[1].click(); await task;
+      await element('returnCalendarBtn').click(); assert.equal(nav.active, 'calendarPanel');
+      assert.equal(nav.rendered.shifts['2026-12-01'].length, 2);
+    }
+  });
+}
+
+for (const role of ['owner', 'editor']) {
+  test('v88 Insert UI: ' + role + ' confirms multi-day/night insertion once and returns through navigation', async () => {
+    const f = await setupCloudManualController({ enableCloudInsert: true, role });
+    element('manualPanel').classList.add('active');
+    const before = structuredClone(f.state);
+    assert.equal(element('finishManual').disabled, false);
+    assert.equal(f.controller.cloudInsert.canUseInsertionControl('finishManual'), true);
+    assert.equal(f.controller.cloudInsert.needsExitConfirmation(), true, 'Protect draft before prepare');
+    element('finishManual').focus();
+    const save = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+    const double = element('finishManual').click();
+    assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 0);
+    await element('appDialogActions').children[1].click(); await Promise.all([save, double]);
+    assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1); assert.equal(f.state.calendarRevision, 1);
+    assert.deepEqual(f.state.shifts['2026-12-01'][0], before.shifts['2026-12-01'][0]);
+    assert.equal(f.state.shifts['2026-12-01'][1].endDate, '2026-12-02');
+    assert.equal(element('manualFinish').style.display, 'block');
+    const nav = bindCloudCompletionReturn(f); await element('returnCalendarBtn').click();
+    assert.equal(nav.active, 'calendarPanel'); assert.equal(nav.rendered.calendarRevision, 1);
+    assert.equal(document.activeElement, nav.day);
+  });
+}
+
+test('v88 Insert UI: cancellation protects unprepared draft and consumes no operation ID', async () => {
+  const f = await setupCloudManualController({ enableCloudInsert: true });
+  const before = structuredClone(f.state), draft = f.controller.cloudInsert.getDraft();
+  const task = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  await element('appDialogActions').children[0].click(); await task;
+  assert.equal(f.issued(), 0); assert.equal(f.bodies.length, 0); assert.deepEqual(f.state, before);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  const leaving = f.controller.cloudInsert.confirmExit(); await waitForDialogTitle('Scartare la bozza cloud?');
+  await element('appDialogActions').children[0].click(); assert.equal(await leaving, false);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+});
+
+test('v88 Insert UI: reader remains blocked even when a click bypasses disabled presentation', async () => {
+  const f = await setupCloudManualController({ enableCloudInsert: true, role: 'viewer' });
+  assert.equal(element('finishManual').disabled, true);
+  assert.equal(f.controller.cloudInsert.canUseInsertionControl('startManual'), false);
+  await element('finishManual').click(); assert.equal(element('appDialog').open, false);
+  assert.equal(f.issued(), 0); assert.equal(f.bodies.length, 0);
+});
+
+test('v88 Insert UI: uncertain outcome cannot allocate another operation and recovery uses the identical payload', async () => {
+  let calls = 0;
+  const f = await setupCloudManualController({ enableCloudInsert: true, rpc: reply => {
+    if (++calls === 1) throw new Error('simulated response loss'); return reply({ ok: true, revision: 1 });
+  } });
+  element('manualPanel').classList.add('active');
+  const task = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  await element('appDialogActions').children[1].click(); await task;
+  assert.equal(element('finishManual').disabled, true); assert.equal(f.issued(), 1);
+  await element('finishManual').click(); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+  await element('verifyCloudInsertOutcome').click();
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.state.calendarRevision, 1);
+  assert.equal(element('manualFinish').style.display, 'block');
+});
+
+test('v88 Insert UI: conflict realignment prepares a new revision but still requires an explicit save', async () => {
+  let latest, calls = 0;
+  const f = await setupCloudManualController({ enableCloudInsert: true, readSnapshot: () => latest,
+    rpc: reply => ++calls === 1 ? reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409) : reply({ ok: true, revision: 3 }) });
+  latest = { calendar: { id: f.state.activeCalendarId, revision: 2 }, revision: 2,
+    shiftTypes: structuredClone(f.state.shiftTypes), shifts: { ...structuredClone(f.state.shifts), '2026-12-04': [{ id: 'remote', typeId: 'M2', kind: 'all-day' }] } };
+  const submit = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  await element('appDialogActions').children[1].click(); await submit;
+  assert.equal(element('finishManual').disabled, true);
+  const align = element('realignCloudInsertProposal').click(); await waitForDialogTitle('Riallineare la bozza di inserimento?');
+  await element('appDialogActions').children[1].click(); await align;
+  assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 2); assert.equal(element('finishManual').disabled, false);
+  const retry = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  await element('appDialogActions').children[1].click(); await retry;
+  assert.equal(JSON.parse(f.bodies[1]).p_expected_revision, 2);
+  assert.notEqual(JSON.parse(f.bodies[0]).p_operation_id, JSON.parse(f.bodies[1]).p_operation_id);
+  assert.equal(f.state.shifts['2026-12-04'][0].id, 'remote'); assert.equal(f.state.calendarRevision, 3);
+});
+
+test('v88 Insert UI: residual entries require a new explicit confirmation and a new operation after a confirmed commit', async () => {
+  let release, entered, calls = 0;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const f = await setupCloudManualController({ enableCloudInsert: true, rpc: (reply, init) => {
+    const response = reply({ ok: true, revision: JSON.parse(init.body).p_expected_revision + 1 });
+    if (++calls === 1) return new Promise(resolve => { release = () => resolve(response); entered(); });
+    return response;
+  } });
+  element('manualPanel').classList.add('active');
+  const task = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  await element('appDialogActions').children[1].click();
+  await Promise.race([ready, task.then(() => assert.ok(release, 'Expected first dispatch'))]);
+  await element('manualNext').click(); await addTimedDraft('12:00', '14:00');
+  release(); await task;
+  assert.equal(f.state.calendarRevision, 1); assert.equal(element('manualFinish').style.display, 'none');
+  assert.equal(element('finishManual').disabled, false); assert.equal(f.bodies.length, 1);
+  const second = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  assert.equal(f.bodies.length, 1); await element('appDialogActions').children[1].click(); await second;
+  assert.equal(f.state.calendarRevision, 2); assert.equal(f.bodies.length, 2);
+  assert.notEqual(JSON.parse(f.bodies[0]).p_operation_id, JSON.parse(f.bodies[1]).p_operation_id);
+  assert.equal(JSON.parse(f.bodies[1]).p_expected_revision, 1);
+  assert.equal(f.state.shifts['2026-12-01'].length, 2); assert.equal(f.state.shifts['2026-12-03'].length, 1);
+  assert.equal(element('manualFinish').style.display, 'block');
+});
+
+test('v88 Insert UI: account change during confirmation never prepares or sends the old draft', async () => {
+  const f = await setupCloudManualController({ enableCloudInsert: true });
+  const task = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+  await f.adapter.setSession(null);
+  await element('appDialogActions').children[1].click(); await task;
+  assert.equal(f.issued(), 0); assert.equal(f.bodies.length, 0); assert.equal(element('manualFinish').style.display, 'none');
+});
+
+test('v87 Insert completion: confirmed snapshot returns through real navigation to selected calendar day without an origin control', async () => {
+  const f = await setupCloudManualController(); element('manualPanel').classList.add('active');
+  f.controller.cloudInsert.prepare(); assert.equal((await f.controller.cloudInsert.save()).completed, true);
+  const nav = bindCloudCompletionReturn(f), saved = structuredClone(f.state);
+  await element('returnCalendarBtn').click();
+  assert.equal(nav.active, 'calendarPanel'); assert.deepEqual(nav.rendered, saved);
+  assert.equal(nav.rendered.selectedKey, '2026-12-02');
+  assert.equal(document.activeElement, nav.day);
+  assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 1);
+  assert.equal(f.controller.hasPendingChanges(), false);
+});
+
+test('v87 Insert completion: account invalidation at navigation release cannot focus an old calendar control', async () => {
+  const f = await setupCloudManualController(); element('manualPanel').classList.add('active');
+  f.controller.cloudInsert.prepare(); assert.equal((await f.controller.cloudInsert.save()).completed, true);
+  const nav = bindCloudCompletionReturn(f, { onRelease: () => f.applicationContext.invalidate() });
+  await element('returnCalendarBtn').click();
+  assert.notEqual(document.activeElement, nav.day);
+  assert.equal(f.controller.cloudInsert.canReturnToCalendar(), false);
+  assert.equal(f.bodies.length, 1);
+});
+
+test('cloud Insert controller: retains multi-day draft, fields and original state until confirmation, then applies once', async () => {
+  let release, entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const f = await setupCloudManualController({ rpc: reply => new Promise(resolve => {
+    release = () => resolve(reply({ ok: true, revision: 1 })); entered();
+  }) }), original = structuredClone(f.state);
+  const prepared = f.controller.cloudInsert.prepare(); assert.equal(prepared.ok, true);
+  const submitted = f.controller.cloudInsert.getProposal().draft;
+  assert.equal(Object.keys(submitted).length, 2); assert.equal(f.bodies.length, 0);
+  assert.equal(f.controller.resetTransientState(), false);
+  const rows = element('manualDayEntries').children, dayTitle = element('manualDateTitle').textContent;
+  f.controller.open(); assert.strictEqual(element('manualDayEntries').children, rows);
+  assert.equal(element('manualDateTitle').textContent, dayTitle);
+  const task = f.controller.cloudInsert.save();
+  await Promise.race([ready, task.then(() => assert.ok(release, 'The controlled RPC must be reached'))]);
+  element('endTime').value = '11:00'; element('endTime').focus();
+  release();
+  const saved = await task;
+  assert.equal(saved.outcome, 'confirmed'); assert.equal(saved.applied, true); assert.equal(saved.fieldsPending, true);
+  assert.equal(f.state.calendarRevision, 1); assert.deepEqual(f.state.shifts['2026-12-01'][0], original.shifts['2026-12-01'][0]);
+  assert.equal(f.state.shifts['2026-12-01'][1].endDate, '2026-12-02');
+  assert.equal(f.controller.cloudInsert.getDraft()['2026-12-01'], undefined);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(document.activeElement, element('endTime'));
+  assert.equal(element('manualEntry').style.display, 'block'); assert.equal(element('manualFinish').style.display, 'none');
+  const installed = f.state.shifts; await f.controller.cloudInsert.replay();
+  assert.equal(f.state.shifts, installed); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+  assert.equal(f.controller.hasPendingChanges(), true, 'Keep fields typed after preparation');
+});
+
+for (const replay of [false, true]) {
+  test('v87 Insert completion: confirmed application completes once, replay=' + replay, async () => {
+    let calls = 0;
+    const f = await setupCloudManualController({ rpc: reply => {
+      if (replay && ++calls === 1) throw new Error('simulated response loss');
+      return reply({ ok: true, revision: 1 });
+    } });
+    element('manualPanel').classList.add('active');
+    f.controller.cloudInsert.prepare();
+    const sending = f.controller.cloudInsert.save();
+    assert.equal(f.controller.cloudInsert.save(), sending);
+    let result = await sending;
+    if (replay) {
+      assert.equal(result.outcome, 'uncertain'); assert.equal(result.completed, false);
+      assert.equal(element('manualFinish').style.display, 'none');
+      result = await f.controller.cloudInsert.replay();
+      assert.equal(f.bodies[0], f.bodies[1]);
+    }
+    assert.equal(result.completed, true); assert.equal(result.applied, true);
+    assert.equal(element('manualEntry').style.display, 'none');
+    assert.equal(element('manualFinish').style.display, 'block');
+    assert.equal(f.state.calendarRevision, 1); assert.equal(f.state.selectedKey, '2026-12-02');
+    assert.equal(f.state.shownYear, 2026); assert.equal(f.state.shownMonth, 11);
+    assert.equal(document.activeElement, element('returnCalendarBtn'));
+    assert.equal(f.controller.cloudInsert.canReturnToCalendar(), true);
+    assert.equal(f.controller.cloudInsert.canUseRecoveryControl('returnCalendarBtn'), true);
+    assert.equal(f.controller.cloudInsert.needsExitConfirmation(), false);
+    assert.equal(element('finishManual').disabled, true);
+    const installed = f.state.shifts, count = f.bodies.length;
+    document.activeElement = element('manualCloudOutcomeTitle');
+    const again = await f.controller.cloudInsert.replay();
+    assert.equal(again.completed, false); assert.equal(f.state.shifts, installed);
+    assert.equal(document.activeElement, element('manualCloudOutcomeTitle'));
+    assert.equal(f.bodies.length, count); assert.equal(f.issued(), 1);
+  });
+}
+
+for (const outcome of ['conflict', 'error', 'uncertain']) {
+  test('v87 Insert completion: no completion for ' + outcome, async () => {
+    const f = await setupCloudManualController({ rpc: reply => {
+      if (outcome === 'uncertain') throw new Error('simulated response loss');
+      return outcome === 'conflict' ? reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409)
+        : reply({ code: '42501', message: 'forbidden' }, 403);
+    } });
+    element('manualPanel').classList.add('active'); f.controller.cloudInsert.prepare();
+    const draft = f.controller.cloudInsert.getDraft(), before = structuredClone(f.state);
+    const result = await f.controller.cloudInsert.save();
+    assert.equal(result.ok, false); assert.equal(result.completed, false);
+    assert.equal(element('manualFinish').style.display, 'none');
+    assert.equal(element('manualEntry').style.display, 'block');
+    assert.deepEqual(f.controller.cloudInsert.getDraft(), draft); assert.deepEqual(f.state, before);
+    assert.equal(f.controller.cloudInsert.canReturnToCalendar(), false);
+    assert.equal(f.controller.cloudInsert.canUseRecoveryControl('returnCalendarBtn'), false);
+  });
+}
+
+test('v87 Insert completion: fields edited during dispatch keep the editor and exit guard', async () => {
+  let release, entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const f = await setupCloudManualController({ rpc: reply => new Promise(resolve => {
+    release = () => resolve(reply({ ok: true, revision: 1 })); entered();
+  }) });
+  element('manualPanel').classList.add('active'); f.controller.cloudInsert.prepare();
+  const task = f.controller.cloudInsert.save();
+  assert.equal(f.controller.cloudInsert.save(), task);
+  await Promise.race([ready, task.then(() => assert.ok(release, 'Expected controlled dispatch'))]);
+  element('endTime').value = '11:00'; element('endTime').focus();
+  release(); const result = await task;
+  assert.equal(result.applied, true); assert.equal(result.completed, false);
+  assert.equal(element('manualFinish').style.display, 'none'); assert.equal(element('manualEntry').style.display, 'block');
+  assert.equal(document.activeElement, element('endTime')); assert.equal(element('endTime').value, '11:00');
+  assert.equal(f.controller.cloudInsert.needsExitConfirmation(), true);
+  const leaving = f.controller.cloudInsert.confirmExit(); await waitForDialogTitle('Scartare la bozza cloud?');
+  await element('appDialogActions').children[0].click(); assert.equal(await leaving, false);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(f.bodies.length, 1);
+});
+
+test('cloud Insert audit: prepared proposal cannot silently submit fields changed before sending', async () => {
+  const f = await setupCloudManualController();
+  assert.equal(f.controller.cloudInsert.prepare().ok, true);
+  const proposal = f.controller.cloudInsert.getProposal(), draft = f.controller.cloudInsert.getDraft();
+  const before = structuredClone(f.state);
+  element('endTime').value = '11:00'; element('endTime').focus();
+  assert.equal((await f.controller.cloudInsert.save()).code, 'insert-proposal-diverged');
+  assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 1);
+  assert.equal(f.controller.cloudInsert.getProposal().operationId, proposal.operationId);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft); assert.deepEqual(f.state, before);
+  assert.equal(document.activeElement, element('endTime'));
+  assert.equal(element('manualCloudOutcome').hidden, false);
+  assert.equal(element('finishManual').disabled, true);
+});
+
+test('cloud Insert audit: additional draft entries before sending cannot reuse an older prepared payload', async () => {
+  const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+  const proposal = f.controller.cloudInsert.getProposal();
+  await element('manualNext').click(); await addTimedDraft('12:00', '14:00');
+  const draft = f.controller.cloudInsert.getDraft();
+  assert.equal((await f.controller.cloudInsert.save()).code, 'insert-proposal-diverged');
+  assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 1);
+  assert.equal(f.controller.cloudInsert.getProposal().operationId, proposal.operationId);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  assert.equal(f.state.calendarRevision, 0); assert.equal(element('finishManual').disabled, true);
+});
+
+for (const mode of ['prepared', 'current']) {
+  test('cloud Insert choice: cancel and confirm multi-day divergence, ' + mode, async () => {
+    const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+    const prepared = f.controller.cloudInsert.getProposal(), original = structuredClone(f.state);
+    await element('manualNext').click(); await addTimedDraft('12:00', '14:00');
+    const later = f.controller.cloudInsert.getDraft(); f.controller.cloudInsert.syncOutcome();
+    const id = mode === 'prepared' ? 'restoreCloudInsertProposal' : 'reviseCloudInsertProposal';
+    const title = mode === 'prepared' ? 'Ripristinare il tentativo preparato?' : 'Rivedere la proposta di inserimento?';
+    assert.equal(element(id).hidden, false); element(id).focus();
+    const cancel = element(id).click(); await waitForDialogTitle(title);
+    assert.match(element('appDialogMessage').textContent, /Tentativo preparato:/);
+    assert.match(element('appDialogMessage').textContent, /Bozza corrente:/);
+    assert.match(element('appDialogMessage').textContent, /termina 2026-12-02/);
+    await element('appDialogActions').children[0].click(); await cancel;
+    assert.deepEqual(f.controller.cloudInsert.getDraft(), later);
+    assert.equal(f.controller.cloudInsert.getProposal().operationId, prepared.operationId);
+    assert.equal(document.activeElement, element(id));
+    const confirm = element(id).click(); await waitForDialogTitle(title);
+    await element('appDialogActions').children[1].click(); await confirm;
+    assert.deepEqual(f.controller.cloudInsert.getDraft(), mode === 'prepared' ? prepared.draft : later);
+    assert.equal(f.issued(), mode === 'prepared' ? 1 : 2);
+    assert.equal(f.controller.cloudInsert.getProposal().operationId === prepared.operationId, mode === 'prepared');
+    assert.deepEqual(f.state, original); assert.equal(f.bodies.length, 0);
+    assert.equal(element('finishManual').disabled, true);
+  });
+}
+
+test('cloud Insert choice: Esc preserves prepared draft and later fields', async () => {
+  const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+  const proposal = f.controller.cloudInsert.getProposal(), draft = f.controller.cloudInsert.getDraft();
+  element('endTime').value = '11:00'; f.controller.cloudInsert.syncOutcome();
+  const task = element('restoreCloudInsertProposal').click(); await waitForDialogTitle('Ripristinare il tentativo preparato?');
+  for (const listener of element('appDialog').listeners.get('cancel') || []) listener({ preventDefault() {} });
+  await task;
+  assert.deepEqual(f.controller.cloudInsert.getProposal(), proposal);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 1);
+});
+
+test('cloud Insert choice: current pending timed fields become an explicit additional draft entry without sending', async () => {
+  const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+  const original = f.controller.cloudInsert.getProposal();
+  element('startTime').value = '12:00'; element('endTime').value = '14:00';
+  await element('manualChoices').children[0].click();
+  f.controller.cloudInsert.syncOutcome();
+  const task = element('reviseCloudInsertProposal').click(); await waitForDialogTitle('Rivedere la proposta di inserimento?');
+  await element('appDialogActions').children[1].click(); await task;
+  const prepared = f.controller.cloudInsert.getProposal();
+  assert.notEqual(prepared.operationId, original.operationId);
+  assert.equal(prepared.draft['2026-12-02'].length, 2);
+  assert.equal(prepared.draft['2026-12-02'][1].startTime, '12:00');
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), prepared.draft);
+  assert.equal(f.bodies.length, 0); assert.equal(f.state.calendarRevision, 0);
+  assert.equal(element('finishManual').disabled, true);
+});
+
+test('cloud Insert choice: incomplete pending fields do not silently disappear from a revised proposal', async () => {
+  const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+  const proposal = f.controller.cloudInsert.getProposal(), draft = f.controller.cloudInsert.getDraft();
+  element('endTime').value = '11:00'; f.controller.cloudInsert.syncOutcome();
+  const task = element('reviseCloudInsertProposal').click(); await waitForDialogTitle('Rivedere la proposta di inserimento?');
+  await element('appDialogActions').children[1].click(); await task;
+  assert.deepEqual(f.controller.cloudInsert.getProposal(), proposal);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 0);
+  assert.match(element('manualCloudOutcomeStatus').textContent, /Entrambe le versioni sono conservate/);
+});
+
+test('cloud Insert choice: changed fields during confirmation preserve both versions', async () => {
+  const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+  const proposal = f.controller.cloudInsert.getProposal();
+  element('endTime').value = '11:00'; f.controller.cloudInsert.syncOutcome();
+  const task = element('restoreCloudInsertProposal').click(); await waitForDialogTitle('Ripristinare il tentativo preparato?');
+  element('endTime').value = '11:30';
+  await element('appDialogActions').children[1].click(); await task;
+  assert.equal(element('endTime').value, '11:30'); assert.equal(f.issued(), 1);
+  assert.deepEqual(f.controller.cloudInsert.getProposal(), proposal); assert.equal(f.bodies.length, 0);
+});
+
+for (const change of ['account', 'calendar']) {
+  test('cloud Insert choice: ' + change + ' rejects late confirmation', async () => {
+    const f = await setupCloudManualController(); f.controller.cloudInsert.prepare();
+    element('endTime').value = '11:00'; f.controller.cloudInsert.syncOutcome();
+    const task = element('restoreCloudInsertProposal').click(); await waitForDialogTitle('Ripristinare il tentativo preparato?');
+    if (change === 'account') await f.adapter.setSession({ accessToken: 'b', userId: '22222222-2222-4222-8222-222222222222' });
+    else f.state.activeCalendarId = '44444444-4444-4444-8444-444444444444';
+    await element('appDialogActions').children[1].click(); await task;
+    assert.equal(element('endTime').value, '11:00'); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 0);
+  });
+}
+
+test('cloud Insert controller: uncertainty retains handle and visible draft; replay uses identical body and double click coalesces', async () => {
+  let calls = 0;
+  const f = await setupCloudManualController({ rpc: reply => { if (++calls === 1) throw new Error('simulated loss'); return reply({ ok: true, revision: 1 }); } });
+  f.controller.cloudInsert.prepare(); const submitted = f.controller.cloudInsert.getDraft(), before = structuredClone(f.state);
+  const task = f.controller.cloudInsert.save(); assert.equal(f.controller.cloudInsert.save(), task);
+  assert.equal((await task).outcome, 'uncertain'); assert.deepEqual(f.state, before);
+  assert.equal(element('restoreCloudInsertProposal').hidden, true);
+  assert.equal(element('reviseCloudInsertProposal').hidden, true);
+  await element('reviseCloudInsertProposal').click(); assert.equal(f.issued(), 1);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), submitted); assert.equal(f.controller.cloudInsert.hasUncertainOutcome(), true);
+  assert.equal(f.controller.resetTransientState(), false); f.controller.open();
+  assert.equal(element('manualEntry').style.display, 'block'); assert.equal(f.controller.cloudInsert.prepare().code, 'insert-proposal-pending');
+  assert.equal((await f.controller.cloudInsert.save()).code, 'insert-replay-required');
+  assert.equal((await f.controller.cloudInsert.readConflict()).code, 'insert-conflict-required'); assert.equal(f.reads(), 0);
+  element('endTime').value = '11:00'; element('endTime').focus();
+  const recovered = await f.controller.cloudInsert.replay();
+  assert.equal(recovered.applied, true); assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.issued(), 1);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(recovered.fieldsPending, true);
+  assert.equal(document.activeElement, element('endTime'));
+});
+
+test('cloud Insert controller: later added draft rows survive confirmation of the older payload', async () => {
+  let resolve, entered;
+  const ready = new Promise(done => { entered = done; });
+  const f = await setupCloudManualController({ rpc: () => new Promise(done => { resolve = done; entered(); }) });
+  element('manualPanel').classList.add('active');
+  f.controller.cloudInsert.prepare(); const task = f.controller.cloudInsert.save();
+  await Promise.race([ready, task.then(() => assert.ok(resolve, 'The controlled RPC must be reached'))]);
+  await element('manualNext').click(); await addTimedDraft('12:00', '14:00');
+  const later = f.controller.cloudInsert.getDraft()['2026-12-03'];
+  resolve({ ok: true, status: 200, json: async () => ({ ok: true, revision: 1 }) });
+  const result = await task; assert.equal(result.applied, true); assert.equal(result.remainingDraft, true);
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), { '2026-12-03': later });
+  assert.equal(f.state.shifts['2026-12-03'], undefined); assert.equal(f.controller.hasPendingChanges(), true);
+  assert.equal(result.completed, false); assert.equal(element('manualFinish').style.display, 'none');
+  assert.equal(element('manualEntry').style.display, 'block'); assert.equal(f.controller.cloudInsert.needsExitConfirmation(), true);
+  assert.equal(f.controller.cloudInsert.canUseRecoveryControl('manualDayEntries'), true);
+  assert.equal(f.controller.cloudInsert.canUseRecoveryControl('manualNext'), true);
+  assert.equal(f.controller.cloudInsert.canUseRecoveryControl('finishManual'), false);
+  await element('manualBack').click(); await element('manualNext').click();
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), { '2026-12-03': later });
+  assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+});
+
+test('cloud Insert controller: certain conflict review reads latest snapshot without erasing draft or allocating another operation', async () => {
+  let latest;
+  const f = await setupCloudManualController({ rpc: reply => reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409),
+    readSnapshot: () => latest });
+  latest = { calendar: { id: f.state.activeCalendarId, revision: 2 }, revision: 2, shiftTypes: structuredClone(f.state.shiftTypes),
+    shifts: { ...structuredClone(f.state.shifts), '2026-12-04': [{ id: 'remote-new', kind: 'all-day', typeId: 'M2' }] } };
+  const original = structuredClone(f.state); f.controller.cloudInsert.prepare();
+  const draft = f.controller.cloudInsert.getDraft();
+  assert.equal((await f.controller.cloudInsert.save()).conflict, true);
+  const review = await f.controller.cloudInsert.readConflict(); assert.equal(review.outcome, 'review');
+  assert.equal(review.snapshot.revision, 2); assert.equal(review.snapshot.shifts['2026-12-04'][0].id, 'remote-new');
+  assert.deepEqual(review.submittedDraft, draft); assert.deepEqual(f.state, original);
+  review.snapshot.shifts = {}; assert.equal(latest.shifts['2026-12-04'][0].id, 'remote-new');
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), draft); assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1);
+  assert.equal((await f.controller.cloudInsert.replay()).code, 'insert-review-required');
+});
+
+for (const change of ['calendar', 'account', 'logout', 'leave']) {
+  test('cloud Insert controller: ' + change + ' prevents late publication and disclosure', async () => {
+    let resolve, entered;
+    const ready = new Promise(done => { entered = done; });
+    const f = await setupCloudManualController({ rpc: () => new Promise(done => { resolve = done; entered(); }) });
+    element('manualPanel').classList.add('active');
+    const original = structuredClone(f.state); f.controller.cloudInsert.prepare(); const task = f.controller.cloudInsert.save();
+    await Promise.race([ready, task.then(() => assert.ok(resolve, 'The controlled RPC must be reached'))]);
+    if (change === 'calendar') f.applicationContext.selectCalendar(f.applicationContext.getContext(), '44444444-4444-4444-8444-444444444444', 'owner');
+    if (change === 'account') { await f.adapter.setSession({ accessToken: 'b' }); f.applicationContext.useCloud(); }
+    if (change === 'logout') await f.adapter.setSession(null);
+    if (change === 'leave') assert.equal(f.controller.cloudInsert.leave().mayHaveCommitted, true);
+    assert.equal(f.controller.cloudInsert.getProposal(), null); assert.equal(f.controller.cloudInsert.getDraft(), null);
+    resolve({ ok: true, status: 200, json: async () => ({ ok: true, revision: 1 }) });
+    assert.equal((await task).code, 'stale-request'); assert.deepEqual(f.state, original); assert.equal(f.bodies.length, 1);
+    assert.equal(element('manualFinish').style.display, 'none');
+    assert.equal(f.controller.cloudInsert.canReturnToCalendar(), false);
+  });
+}
+
+test('cloud Insert controller: completion remains blocked even when invoked directly, and pending fields are not consumed', async () => {
+  const f = await setupCloudManualController(); const original = structuredClone(f.state);
+  element('endTime').value = '11:00';
+  assert.equal(f.controller.cloudInsert.prepare().code, 'insert-entry-fields-pending'); assert.equal(f.issued(), 0);
+  await element('finishManual').click(); assert.equal(element('appDialog').open, false);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(f.bodies.length, 0); assert.deepEqual(f.state, original);
+  element('endTime').value = '10:00'; assert.equal(f.controller.cloudInsert.prepare().ok, true);
+  await element('manualBack').click(); await element('manualBack').click();
+  const before = f.controller.cloudInsert.getDraft();
+  await element('startManual').click(); assert.deepEqual(f.controller.cloudInsert.getDraft(), before);
+});
+
+test('cloud Insert controller: changed application baseline keeps confirmed receipt separate and preserves every draft row', async () => {
+  let resolve, entered;
+  const ready = new Promise(done => { entered = done; });
+  const f = await setupCloudManualController({ rpc: () => new Promise(done => { resolve = done; entered(); }) });
+  f.controller.cloudInsert.prepare(); const draft = f.controller.cloudInsert.getDraft(), task = f.controller.cloudInsert.save();
+  await Promise.race([ready, task.then(() => assert.ok(resolve))]);
+  f.state.shifts['2026-12-05'] = [{ id: 'remote-new', typeId: 'M2', kind: 'all-day' }]; f.state.calendarRevision = 2;
+  const latest = structuredClone(f.state);
+  resolve({ ok: true, status: 200, json: async () => ({ ok: true, revision: 1 }) });
+  const result = await task;
+  assert.equal(result.outcome, 'confirmed'); assert.equal(result.applied, false); assert.equal(result.applicationError, 'insert-base-changed');
+  assert.deepEqual(f.state, latest); assert.deepEqual(f.controller.cloudInsert.getDraft(), draft); assert.equal(f.bodies.length, 1);
+});
+
+test('cloud Insert controller: conflict review deduplicates reads and suppresses a late snapshot after logout', async () => {
+  let resolve;
+  const f = await setupCloudManualController({ rpc: reply => reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409),
+    readSnapshot: () => new Promise(done => { resolve = done; }) });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const task = f.controller.cloudInsert.readConflict(); assert.equal(f.controller.cloudInsert.readConflict(), task);
+  assert.equal(f.reads(), 1); await f.adapter.setSession(null);
+  resolve({ calendar: { id: f.state.activeCalendarId, revision: 2 }, revision: 2, shifts: {}, shiftTypes: f.state.shiftTypes });
+  const result = await task; assert.equal(result.code, 'stale-request'); assert.equal(result.snapshot, undefined);
+  assert.equal(f.controller.cloudInsert.getProposal(), null); assert.equal(f.state.calendarRevision, 0);
+});
+
+test('cloud Insert controller: viewer cannot prepare and invalidated cloud completion cannot fall through to local save', async () => {
+  const f = await setupCloudManualController({ role: 'viewer' });
+  assert.equal(f.controller.cloudInsert.prepare().code, 'cloud-insert-not-allowed'); assert.equal(f.issued(), 0);
+  await f.adapter.setSession(null); await element('finishManual').click();
+  assert.equal(f.bodies.length, 0); assert.equal(element('appDialog').open, false);
+});
+
+test('v83 Insert UI: uncertain outcome exposes original replay only, deduplicates clicks and applies once', async () => {
+  let calls = 0, release, entered;
+  const ready = new Promise(done => { entered = done; });
+  const f = await setupCloudManualController({ rpc: reply => {
+    if (++calls === 1) throw new Error('simulated response loss');
+    return new Promise(done => { release = () => done(reply({ ok: true, revision: 1 })); entered(); });
+  } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  assert.equal(element('manualCloudOutcome').hidden, false); assert.match(element('manualCloudOutcomeStatus').textContent, /Esito non confermato/);
+  assert.equal(element('verifyCloudInsertOutcome').hidden, false); assert.equal(element('verifyCloudInsertOutcome').disabled, false);
+  assert.equal(element('finishManual').disabled, true);
+  element('endTime').value = '11:00';
+  element('verifyCloudInsertOutcome').focus(); const verifying = element('verifyCloudInsertOutcome').click();
+  await Promise.race([ready, verifying.then(() => assert.ok(release, 'Expected the original replay RPC'))]);
+  assert.equal(document.activeElement, element('manualCloudOutcomeTitle'));
+  await element('verifyCloudInsertOutcome').click(); assert.equal(f.bodies.length, 2);
+  assert.equal(f.controller.cloudInsert.prepare().code, 'operation-pending');
+  release(); await verifying;
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.issued(), 1); assert.equal(f.state.calendarRevision, 1);
+  assert.equal(element('endTime').value, '11:00'); assert.equal(element('verifyCloudInsertOutcome').hidden, true);
+  assert.match(element('manualCloudOutcomeStatus').textContent, /Salvataggio confermato/);
+  assert.equal(element('finishManual').disabled, true); const shifts = f.state.shifts;
+  await element('verifyCloudInsertOutcome').click(); assert.equal(f.state.shifts, shifts); assert.equal(f.bodies.length, 2);
+});
+
+test('v83 Insert UI: failed replay retains fields and restores owned focus without preparing a new attempt', async () => {
+  const f = await setupCloudManualController({ rpc: () => { throw new Error('simulated loss'); } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save(); const draft = f.controller.cloudInsert.getDraft();
+  element('endTime').value = '11:30'; element('verifyCloudInsertOutcome').focus();
+  await element('verifyCloudInsertOutcome').click();
+  assert.equal(f.controller.cloudInsert.hasUncertainOutcome(), true); assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  assert.equal(element('endTime').value, '11:30'); assert.equal(document.activeElement, element('verifyCloudInsertOutcome'));
+  assert.equal(f.bodies[0], f.bodies[1]); assert.equal(f.issued(), 1); assert.equal(f.state.calendarRevision, 0);
+});
+
+test('v83 Insert UI: Back warns without consuming pending fields; canceled exit preserves the handle', async () => {
+  const f = await setupCloudManualController({ rpc: () => { throw new Error('simulated loss'); } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save(); const proposal = f.controller.cloudInsert.getProposal();
+  element('endTime').value = '11:00';
+  const back = element('manualBack').click(); await waitForDialogTitle('Verifica prima l’esito');
+  await element('appDialogActions').children[0].click(); await back;
+  assert.equal(element('manualEntry').style.display, 'block'); assert.equal(element('endTime').value, '11:00');
+  const leaving = f.controller.cloudInsert.confirmExit(); await waitForDialogTitle('Uscire con esito non verificato?');
+  assert.match(element('appDialogMessage').textContent, /senza annullare/);
+  await element('appDialogActions').children[0].click(); assert.equal(await leaving, false);
+  assert.equal(f.controller.cloudInsert.getProposal().operationId, proposal.operationId);
+  assert.equal(f.controller.resetTransientState(), false); assert.equal(f.bodies.length, 1);
+});
+
+test('v83 Insert UI: accepted exit and page close lose memory honestly, require reread and never resend', async () => {
+  let reloads = 0; const handlers = new Map();
+  const f = await setupCloudManualController({ rpc: () => { throw new Error('simulated loss'); }, reloadPage: () => { reloads++; },
+    pageTarget: { addEventListener: (type, listener) => handlers.set(type, listener) } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const event = { preventDefault() { this.prevented = true; } }; handlers.get('beforeunload')(event);
+  assert.equal(event.prevented, true);
+  const leaving = f.controller.cloudInsert.confirmExit(); await waitForDialogTitle('Uscire con esito non verificato?');
+  await element('appDialogActions').children[1].click(); assert.equal(await leaving, true);
+  assert.equal(f.controller.cloudInsert.getProposal(), null); assert.equal(f.controller.cloudInsert.prepare().code, 'insert-reload-required');
+  assert.match(element('manualCloudOutcomeStatus').textContent, /ricarica/);
+  handlers.get('pagehide')({ persisted: false }); await element('reloadCloudInsertOutcome').click();
+  assert.equal(reloads, 1); assert.equal(f.bodies.length, 1);
+});
+
+test('v83 Insert UI: logout during replay suppresses success and never restores focus to old fields', async () => {
+  let calls = 0, release, entered; const ready = new Promise(done => { entered = done; });
+  const f = await setupCloudManualController({ rpc: reply => {
+    if (++calls === 1) throw new Error('simulated loss');
+    return new Promise(done => { release = () => done(reply({ ok: true, revision: 1 })); entered(); });
+  } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  element('verifyCloudInsertOutcome').focus(); const verifying = element('verifyCloudInsertOutcome').click();
+  await Promise.race([ready, verifying.then(() => assert.ok(release))]);
+  await f.adapter.setSession(null); f.controller.cloudInsert.syncOutcome(); document.activeElement = document.body;
+  release(); await verifying;
+  assert.equal(f.state.calendarRevision, 0); assert.equal(f.controller.cloudInsert.getProposal(), null);
+  assert.equal(document.activeElement, document.body); assert.match(element('manualCloudOutcomeStatus').textContent, /non è più verificabile/);
+  assert.equal(element('verifyCloudInsertOutcome').hidden, true); assert.equal(f.bodies.length, 2);
+});
+
+test('v83 Insert UI: persisted page keeps replay; definitive pagehide loses it without claiming remote cancellation', async () => {
+  const handlers = new Map();
+  const f = await setupCloudManualController({ rpc: () => { throw new Error('simulated loss'); },
+    pageTarget: { addEventListener: (type, listener) => handlers.set(type, listener) } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const id = f.controller.cloudInsert.getProposal().operationId;
+  handlers.get('pagehide')({ persisted: true }); handlers.get('pageshow')();
+  assert.equal(f.controller.cloudInsert.getProposal().operationId, id);
+  handlers.get('pagehide')({ persisted: false });
+  assert.equal(f.controller.cloudInsert.getProposal(), null); assert.equal(f.controller.cloudInsert.prepare().code, 'insert-reload-required');
+  assert.match(element('manualCloudOutcomeStatus').textContent, /potrebbero essere già stati salvati/); assert.equal(f.bodies.length, 1);
+});
+
+const insertionConflictReply = reply => reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409);
+function insertionRemoteSnapshot(f) {
+  return { calendar: { id: f.state.activeCalendarId, revision: 2 }, revision: 2,
+    shiftTypes: structuredClone(f.state.shiftTypes), shifts: { ...structuredClone(f.state.shifts),
+      '2026-12-04': [{ id: 'remote-new', typeId: 'M2', kind: 'all-day' }] } };
+}
+test('v84 Insert UI: cancel preserves base and draft; confirmation prepares a fresh ID without a second send', async () => {
+  let latest; const f = await setupCloudManualController({ rpc: insertionConflictReply, readSnapshot: () => latest });
+  latest = insertionRemoteSnapshot(f); const original = structuredClone(f.state);
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const first = f.controller.cloudInsert.getProposal(), draft = f.controller.cloudInsert.getDraft();
+  assert.equal(element('realignCloudInsertProposal').hidden, false); assert.equal(element('verifyCloudInsertOutcome').hidden, true);
+  element('realignCloudInsertProposal').focus();
+  const canceled = element('realignCloudInsertProposal').click(); await waitForDialogTitle('Riallineare la bozza di inserimento?');
+  assert.match(element('appDialogMessage').textContent, /Base caricata:/); assert.match(element('appDialogMessage').textContent, /Ora sul server:/);
+  assert.match(element('appDialogMessage').textContent, /Bozza proposta:/); assert.match(element('appDialogMessage').textContent, /termina 2026-12-02/);
+  assert.match(element('appDialogMessage').textContent, /2026-12-04/);
+  await element('appDialogActions').children[0].click(); await canceled;
+  assert.deepEqual(f.state, original); assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  assert.equal(f.controller.cloudInsert.getProposal().operationId, first.operationId); assert.equal(f.issued(), 1);
+  assert.equal(document.activeElement, element('realignCloudInsertProposal'));
+  const confirmed = element('realignCloudInsertProposal').click(); await waitForDialogTitle('Riallineare la bozza di inserimento?');
+  await element('appDialogActions').children[1].click(); await confirmed;
+  const proposal = f.controller.cloudInsert.getProposal(); assert.equal(proposal.status, 'prepared');
+  assert.notEqual(proposal.operationId, first.operationId); assert.equal(proposal.expectedRevision, 2);
+  assert.equal(f.issued(), 2); assert.equal(f.bodies.length, 1); assert.equal(f.state.calendarRevision, 2);
+  assert.deepEqual(f.state.shifts, latest.shifts); assert.deepEqual(f.controller.cloudInsert.getDraft(), draft);
+  assert.equal(proposal.snapshot.shifts['2026-12-04'][0].id, 'remote-new');
+  assert.equal(proposal.snapshot.shifts['2026-12-01'][1].kind, 'timed');
+  assert.equal(element('finishManual').disabled, true); assert.equal(element('realignCloudInsertProposal').hidden, true);
+  assert.match(element('manualCloudOutcomeStatus').textContent, /Nessun salvataggio/);
+});
+
+test('v84 Insert UI: remote overlap blocks confirmation; explicit draft correction preserves the remote shift', async () => {
+  let latest; const f = await setupCloudManualController({ rpc: insertionConflictReply, readSnapshot: () => latest });
+  latest = insertionRemoteSnapshot(f); latest.shifts['2026-12-02'] = [{ id: 'remote-overlap', typeId: 'M2', kind: 'timed', startTime: '09:00', endTime: '11:00' }];
+  const before = structuredClone(f.state); f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const draft = f.controller.cloudInsert.getDraft(); const review = element('realignCloudInsertProposal').click();
+  await waitForDialogTitle('Bozza da rivedere'); assert.match(element('appDialogMessage').textContent, /09:00–11:00/);
+  assert.equal(element('appDialogActions').children.length, 1, 'No confirmation action for an invalid draft');
+  await element('appDialogActions').children[0].click(); await review;
+  assert.deepEqual(f.state, before); assert.deepEqual(f.controller.cloudInsert.getDraft(), draft); assert.equal(f.issued(), 1);
+  assert.equal(f.controller.cloudInsert.canUseRecoveryControl('manualDayEntries'), true);
+  await element('manualDayEntries').children[0].children[1].click();
+  await addTimedDraft('12:00', '14:00');
+  const corrected = f.controller.cloudInsert.getDraft();
+  const confirm = element('realignCloudInsertProposal').click(); await waitForDialogTitle('Riallineare la bozza di inserimento?');
+  await element('appDialogActions').children[1].click(); await confirm;
+  assert.equal(f.issued(), 2); assert.equal(f.bodies.length, 1);
+  assert.equal(f.state.shifts['2026-12-02'][0].id, 'remote-overlap');
+  assert.deepEqual(f.controller.cloudInsert.getDraft(), corrected);
+  assert.equal(f.controller.cloudInsert.getProposal().snapshot.shifts['2026-12-02'][1].startTime, '12:00');
+});
+
+test('v84 Insert UI: uncertainty cannot expose or invoke realignment', async () => {
+  const f = await setupCloudManualController({ rpc: () => { throw new Error('simulated loss'); } });
+  f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const id = f.controller.cloudInsert.getProposal().operationId;
+  assert.equal(element('realignCloudInsertProposal').hidden, true); assert.equal(element('verifyCloudInsertOutcome').hidden, false);
+  assert.equal((await f.controller.cloudInsert.realign()).code, 'insert-conflict-required');
+  assert.equal(f.reads(), 0); assert.equal(f.issued(), 1); assert.equal(f.controller.cloudInsert.getProposal().operationId, id);
+  assert.equal(f.controller.cloudInsert.canUseRecoveryControl('manualDayEntries'), false);
+});
+
+test('v84 Insert UI: concurrent realignment coalesces, and newer fields during confirmation invalidate review', async () => {
+  let latest; const f = await setupCloudManualController({ rpc: insertionConflictReply, readSnapshot: () => latest });
+  latest = insertionRemoteSnapshot(f); f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+  const before = structuredClone(f.state), first = f.controller.cloudInsert.getProposal().operationId;
+  const task = f.controller.cloudInsert.realign(); assert.equal(f.controller.cloudInsert.realign(), task);
+  await waitForDialogTitle('Riallineare la bozza di inserimento?');
+  element('endTime').value = '11:30'; await element('appDialogActions').children[1].click();
+  assert.equal((await task).code, 'insert-draft-changed'); assert.equal(f.issued(), 1); assert.equal(f.reads(), 1);
+  assert.deepEqual(f.state, before); assert.equal(f.controller.cloudInsert.getProposal().operationId, first);
+  assert.equal(element('endTime').value, '11:30'); assert.equal(f.bodies.length, 1);
+});
+
+test('v84 Insert UI: late read and account change during confirmation cannot adopt the wrong snapshot', async () => {
+  for (const phase of ['reading', 'confirming']) {
+    let latest, release;
+    const f = await setupCloudManualController({ rpc: insertionConflictReply,
+      readSnapshot: () => phase === 'reading' ? new Promise(done => { release = done; }) : latest });
+    latest = insertionRemoteSnapshot(f); const before = structuredClone(f.state);
+    f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+    const task = f.controller.cloudInsert.realign();
+    if (phase === 'confirming') await waitForDialogTitle('Riallineare la bozza di inserimento?');
+    await f.adapter.setSession({ accessToken: 'b' }); f.applicationContext.useCloud();
+    if (phase === 'reading') release(latest);
+    else await element('appDialogActions').children[1].click();
+    assert.equal((await task).code, 'stale-request'); assert.deepEqual(f.state, before);
+    assert.equal(f.issued(), 1); assert.equal(f.bodies.length, 1); assert.equal(f.controller.cloudInsert.getProposal(), null);
+  }
+});
+
+for (const change of ['deleted', 'modified']) {
+  test('v84 Insert UI: remote ' + change + ' turn is adopted without resurrecting or restoring the old baseline', async () => {
+    let latest; const f = await setupCloudManualController({ rpc: insertionConflictReply, readSnapshot: () => latest });
+    latest = insertionRemoteSnapshot(f);
+    if (change === 'deleted') delete latest.shifts['2026-12-01'];
+    else latest.shifts['2026-12-01'][0].startTime = '09:00';
+    f.controller.cloudInsert.prepare(); await f.controller.cloudInsert.save();
+    const task = element('realignCloudInsertProposal').click(); await waitForDialogTitle('Riallineare la bozza di inserimento?');
+    await element('appDialogActions').children[1].click(); await task;
+    const proposed = f.controller.cloudInsert.getProposal().snapshot.shifts['2026-12-01'];
+    if (change === 'deleted') { assert.equal(proposed.some(entry => entry.id === 'existing'), false); assert.equal(f.state.shifts['2026-12-01'], undefined); }
+    else assert.equal(proposed.find(entry => entry.id === 'existing').startTime, '09:00');
+    assert.equal(f.state.calendarRevision, 2); assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 2);
+  });
 }
 
 function installManualViewport(t, width, height) {
@@ -3800,10 +4573,17 @@ test('v75 audit: native page guard includes unsent cloud proposal; no storage or
 
 test('v75 audit: ordinary Auth and navigation use cloud draft guard without opening global write permissions', () => {
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const navigation = app.slice(app.indexOf('function registerPanelTransitions('), app.indexOf('function closeCalendarActions('));
+  const calendarChange = app.slice(app.indexOf('async function confirmPendingCalendarChange('), app.indexOf('async function activateCalendar('));
   assert.match(app, /cloudEdit.hasUncertainOutcome\(\) \|\| editRecoveryController\?\.cloudEdit.needsExitConfirmation\(\)/);
-  assert.match(app, /const cloudDraftLeaving = leaving\?\.cloudEdit\?\.needsExitConfirmation\(\)/);
-  assert.match(app, /controller.cloudEdit\?\.needsExitConfirmation\(\)/);
+  assert.match(navigation, /const cloudRecovery = leaving\?\.cloudInsert \?\? leaving\?\.cloudEdit/);
+  assert.match(navigation, /const cloudDraftLeaving = cloudRecovery\?\.needsExitConfirmation\(\)/);
+  assert.match(navigation, /if \(cloudDraftLeaving && !await cloudRecovery.confirmExit\(\)\) return false/);
+  assert.match(calendarChange, /const recovery = controller.cloudInsert \?\? controller.cloudEdit/);
+  assert.match(calendarChange, /if \(recovery\?\.needsExitConfirmation\(\)\)/);
+  assert.match(calendarChange, /if \(!await recovery.confirmExit\(\)\) return false/);
   assert.match(app, /editRecoveryController.cloudEdit.confirmExit\(\)/);
+  assert.match(app, /manualRecoveryController.cloudInsert.confirmExit\(\)/);
   assert.match(app, /capturePersistenceContext\(\)\?\.canWrite === true/);
   assert.doesNotMatch(app, /\.cloudSave\./);
 });

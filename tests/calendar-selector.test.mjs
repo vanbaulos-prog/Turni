@@ -4151,6 +4151,18 @@ test('una nuova istanza ripristina la preferenza salvata dal cambio', { timeout:
 });
 
 
+test('v88: cloud insertion capability exposes day and empty-list Add without enabling unrelated writes', async t => {
+  const element = installBrowser(t, new FakeIndexedDB());
+  const { updateDayDetail, renderWeek } = await import('../src/components/calendar.js');
+  const state = { ...createInitialState(), selectedKey: '2026-12-24', shifts: {}, canWrite: false, canInsertShifts: true };
+  updateDayDetail(state); assert.ok(detailAdd(element));
+  const container = element('calendar'); renderWeek(state, container, () => {}, [], true);
+  assert.equal(container.children[1].dataset.emptyAdd, '');
+  assert.equal(state.canWrite, false);
+  state.canInsertShifts = false; updateDayDetail(state); assert.equal(detailAdd(element), undefined);
+  renderWeek(state, container, () => {}, [], true); assert.equal(container.children.length, 1);
+});
+
 // Read-only rendering uses the real calendar component, independently of login.
 test('Permessi: dettaglio vuoto nasconde inserimento e lo ripristina in locale', async t => {
   const element = installBrowser(t, new FakeIndexedDB());

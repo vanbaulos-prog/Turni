@@ -355,7 +355,7 @@ export function updateDayDetail(state) {
       <h2 id="dayDetailTitle"><time datetime="${escapeHtml(date)}">${formatDate(date)}</time></h2>
       <button type="button" class="outline-btn day-detail-close" data-close-day-detail aria-label="Chiudi dettaglio">×</button>
     </div>`;
-  const add = state.canWrite === false ? '' : `<button type="button" class="primary-btn day-detail-add" data-day-action="add" data-date="${escapeHtml(date)}">Aggiungi turno</button>`;
+  const add = state.canWrite === false && state.canInsertShifts !== true ? '' : `<button type="button" class="primary-btn day-detail-add" data-day-action="add" data-date="${escapeHtml(date)}">Aggiungi turno</button>`;
 
   if (entries.length === 0) {
     detail.innerHTML = `
@@ -471,7 +471,7 @@ export function renderWeek(state, container, selectDay, dates = weekDates(state.
     add.dataset.emptyAdd = '';
     add.dataset.calendarDate = state.selectedKey;
     add.textContent = 'Aggiungi turno';
-    if (state.canWrite === false) {
+    if (state.canWrite === false && state.canInsertShifts !== true) {
       message.textContent = 'Nessun turno nel periodo selezionato.';
       container.append(message);
     } else container.append(message, add);
