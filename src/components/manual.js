@@ -394,6 +394,7 @@ export function createManualController(state, saveState, operationCoordinator, r
     document.getElementById('manualDayContent').scrollTop = 0;
     document.getElementById('manualEditorLayout').scrollTop = 0;
     updateEditorViewport();
+    syncCloudOutcome();
   }
 
   function validateCurrentEntry() {
@@ -731,7 +732,13 @@ export function createManualController(state, saveState, operationCoordinator, r
     const blocked = cloudMode() ? !canSubmitCloudInsert()
       : !!cloudContext || !cloudBoundary.applicationContext.getContext();
     const finish = document.getElementById('finishManual');
-    if (blocked) { finish.disabled = true; cloudFinishHeld = true; }
+    if (cloudMode()) {
+      // The app may just have restored a disabled snapshot taken before open().
+      // Cloud availability is derived from the current guards, not that snapshot
+      // or whether a previous sync still owned a temporary disabled flag.
+      finish.disabled = blocked;
+      cloudFinishHeld = blocked;
+    } else if (blocked) { finish.disabled = true; cloudFinishHeld = true; }
     else if (cloudFinishHeld) { finish.disabled = false; cloudFinishHeld = false; }
     if (!outcomePanel) return;
     const divergent = hasDivergentCloudProposal();

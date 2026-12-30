@@ -158,7 +158,26 @@ function setupManual({ persistCalendar, recoverConflict, date = '2026-12-01' } =
   return { state, coordinator, controller };
 }
 
-async function setupCloudManualController({ rpc, role = 'owner', readSnapshot, fill = true, pageTarget, reloadPage, enableCloudInsert = false } = {}) {
+function createApplicationStateCoordinator(getController) {
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const source = app.slice(app.indexOf('function setStateOperationBusy('), app.indexOf('function guardCalendarInterface('));
+  const controls = ['finishManual', 'startManual', 'manualNext', 'manualBack', 'startTime', 'endTime'].map(element);
+  const controlledDocument = {
+    getElementById: element,
+    querySelector: () => element('testApplication'),
+    querySelectorAll: selector => selector.includes('#manualPanel button') ? controls : []
+  };
+  return new Function('document', 'createOperationCoordinator', 'getController', `
+    const calendarInterfaceBlocked = false, calendarInterfaceSuspended = false;
+    const editRecoveryController = null, cloudCreateUi = null, backupUi = null;
+    const manualRecoveryController = { cloudInsert: { syncOutcome: () => getController()?.cloudInsert.syncOutcome() } };
+    const closeDayDetail = () => {};
+    ${source}
+    return { coordinator, stateOperationCoordinator };
+  `)(controlledDocument, createOperationCoordinator, getController);
+}
+
+async function setupCloudManualController({ rpc, role = 'owner', readSnapshot, fill = true, pageTarget, reloadPage, enableCloudInsert = false, applicationCoordinator = false, enter = true } = {}) {
   resetTestDom();
   element('manualPanel').classList.remove('active');
   const user = '11111111-1111-4111-8111-111111111111', otherUser = '22222222-2222-4222-8222-222222222222';
@@ -182,17 +201,84 @@ async function setupCloudManualController({ rpc, role = 'owner', readSnapshot, f
     shifts: { '2026-12-01': [{ id: 'existing', typeId: 'M2', kind: 'timed', startTime: '08:00', endTime: '12:00' }] } };
   const boundary = { applicationContext, cloudSave: router.cloudSave, persistence: router.persistence };
   let controller;
-  const coordinator = createOperationCoordinator(() => controller?.cloudInsert.syncOutcome());
+  const appCoordinator = applicationCoordinator ? createApplicationStateCoordinator(() => controller) : null;
+  const coordinator = appCoordinator?.stateOperationCoordinator ?? createOperationCoordinator(() => controller?.cloudInsert.syncOutcome());
   controller = createManualController(state, () => assert.fail('Cloud insertion must never enter the legacy local saver'),
     coordinator, undefined, { cloudBoundary: boundary, pageTarget, reloadPage, enableCloudInsert });
-  controller.open(); await element('startManual').click();
-  if (fill) {
+  if (enter) { controller.open(); await element('startManual').click(); }
+  if (enter && fill) {
     await addTimedDraft('22:00', '06:00');
     await element('manualNext').click();
     await addTimedDraft('08:00', '10:00');
   }
   return { state, controller, adapter, applicationContext, router, coordinator, bodies, issued: () => issued, reads: () => reads };
 }
+
+test('v89 Insert UI: real app coordinator restores availability from entry through the first and second day', async () => {
+  const f = await setupCloudManualController({ enableCloudInsert: true, applicationCoordinator: true, enter: false });
+  const finish = element('finishManual');
+  assert.equal(finish.disabled, true, 'Before open there is no bound insertion context');
+  await f.coordinator.run(() => {
+    assert.equal(f.coordinator.busy, true, 'The wrapper must expose the underlying coordinator lock');
+    f.controller.open();
+    assert.equal(finish.disabled, true, 'Opening while locked cannot release the app control lock');
+  });
+  assert.equal(f.coordinator.busy, false);
+  assert.equal(finish.disabled, false, 'Release must override the disabled snapshot captured before open');
+  finish.disabled = true; // Model an externally restored stale control snapshot after the latch was released.
+  f.controller.cloudInsert.syncOutcome();
+  assert.equal(finish.disabled, false, 'Cloud sync derives availability even without ownership of a previous disabled flag');
+  await element('startManual').click();
+  assert.equal(element('manualEntry').style.display, 'block'); assert.equal(finish.disabled, false);
+  assert.match(element('manualDateTitle').textContent, /1 dicembre/);
+  await addTimedDraft('22:00', '06:00');
+  assert.equal(finish.disabled, false);
+  await element('manualNext').click();
+  assert.match(element('manualDateTitle').textContent, /2 dicembre/);
+  assert.equal(element('manualNext').textContent, 'Avanti', 'Availability must not depend on the last day');
+  assert.equal(finish.disabled, false); assert.equal(f.controller.cloudInsert.canUseInsertionControl('finishManual'), true);
+  const completing = finish.click(); await waitForDialogTitle('Salvare i turni?');
+  assert.equal(finish.disabled, true, 'Confirmation is part of the in-progress UI attempt');
+  await element('appDialogActions').children[0].click(); await completing;
+  assert.equal(finish.disabled, false); assert.equal(f.bodies.length, 0); assert.equal(f.issued(), 0);
+  assert.equal(f.controller.cloudInsert.getDraft()['2026-12-01'][0].endDate, '2026-12-02');
+});
+
+for (const outcome of ['uncertain', 'conflict']) {
+  test('v89 Insert UI: real app release cannot re-enable completion after ' + outcome, async () => {
+    let entered, release;
+    const ready = new Promise(resolve => { entered = resolve; });
+    const f = await setupCloudManualController({ enableCloudInsert: true, applicationCoordinator: true,
+      rpc: reply => new Promise(resolve => {
+        release = () => resolve(outcome === 'conflict'
+          ? reply({ code: 'PT409', message: 'calendar-revision-conflict' }, 409)
+          : reply({ ok: true, revision: 99 }));
+        entered();
+      }) });
+    const task = element('finishManual').click(); await waitForDialogTitle('Salvare i turni?');
+    await element('appDialogActions').children[1].click();
+    await Promise.race([ready, task.then(() => assert.ok(release, 'Expected controlled dispatch'))]);
+    assert.equal(f.coordinator.busy, true); assert.equal(element('finishManual').disabled, true);
+    f.controller.cloudInsert.syncOutcome(); assert.equal(element('finishManual').disabled, true);
+    release(); await task;
+    assert.equal(f.coordinator.busy, false); assert.equal(element('finishManual').disabled, true);
+    await f.coordinator.run(() => {});
+    assert.equal(element('finishManual').disabled, true, 'An unrelated control snapshot must not override the attempt guard');
+    assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 1);
+  });
+}
+
+test('v89 Insert UI: divergent proposal remains blocked through a real app lock and restore', async () => {
+  const f = await setupCloudManualController({ enableCloudInsert: true, applicationCoordinator: true });
+  assert.equal(f.controller.cloudInsert.prepare().ok, true);
+  element('endTime').value = '11:00'; f.controller.cloudInsert.syncOutcome();
+  assert.equal(element('finishManual').disabled, true);
+  await f.coordinator.run(() => {});
+  assert.equal(element('finishManual').disabled, true); assert.equal(f.coordinator.busy, false);
+  await element('finishManual').click(); assert.equal(f.bodies.length, 0);
+  assert.equal(f.controller.cloudInsert.getProposal().status, 'prepared');
+  assert.equal(element('endTime').value, '11:00');
+});
 
 // Exercise the real app navigation function without starting its bootstrap.
 // Transport, DOM and rendering are controlled; controller/custodian/router are real.

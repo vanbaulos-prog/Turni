@@ -187,6 +187,7 @@ function setStateOperationBusy(busy) {
 
 const coordinator = createOperationCoordinator(setStateOperationBusy);
 const stateOperationCoordinator = {
+  get busy() { return coordinator.busy; },
   async run(operation) {
     if (calendarInterfaceBlocked || calendarInterfaceSuspended) return { started: false };
     return coordinator.run(() => {

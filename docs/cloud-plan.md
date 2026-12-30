@@ -2856,3 +2856,40 @@ commit;
 ```
 
 Dopo pulizia, aggiornare elenco/reload e verificare assenza del solo calendario; conservare account e altri calendari. Un errore abortisce la transazione: non ampliare la cancellazione. Non attribuito cleanupComplete:true né alcun esito browser alla procedura non ancora eseguita. Limiti persistenti: handle/bozza persi dopo reload o processo terminato, recupero tramite rilettura prima di modificare ancora; nessun annullamento promesso per una richiesta già inviata.
+
+## 63. Regressione v88: Completa disabilitato dopo ingresso — v89
+
+Segnalazione reale dell'utente: finishManual rimane disabled in Inserimento cloud con owner, calendario valido e coordinatore libero. Branch verificato `5.-feature/sviluppo-cloud`, HEAD `fe0dd88b9a7c7ef5bcc62d4fddf669beb3c4d7d4`; working tree inizialmente pulito. Letti AGENTS, fonti progettuali, §62 e percorsi open/showDay/syncCloudOutcome/canSubmitCloudInsert con il coordinatore e il ripristino dell'app. Nessun test eseguito per la diagnosi: causa ricostruita dal codice e sequenza riprodotta nei nuovi test da lanciare.
+
+### Causa concreta
+
+Il controller riceve stateOperationCoordinator, un wrapper che nella v88 esponeva run ma **non busy**. Il coordinatore interno espone invece busy. I precedenti test del controller passavano direttamente quest'ultimo, senza il ripristino disabledControls di setStateOperationBusy: non coprivano l'integrazione difettosa.
+
+Sequenza della regressione:
+
+1. Prima di open manca il contesto custodito di Inserimento: syncCloudOutcome disabilita Completa e imposta cloudFinishHeld.
+2. Entrando nel pannello, il coordinatore blocca i controlli e memorizza disabled=true. Durante il lock, open lega il calendario e sincronizza il controller.
+3. canSubmitCloudInsert legge operationCoordinator.busy dal wrapper: undefined, quindi il lock non risulta presente. Il controller considera valido l'invio, abilita prematuramente il controllo e azzera cloudFinishHeld.
+4. Il rilascio del coordinatore ripristina lo snapshot precedente, rimettendo disabled=true. La successiva sync vede guardie valide ma cloudFinishHeld già false: il vecchio ramo condizionale non scrive più disabled. Il pulsante rimane bloccato; aggiunte/cambio giorno non risolvono quel vecchio stato.
+
+### Correzione circoscritta
+
+- stateOperationCoordinator espone un getter busy che delega al coordinatore interno. Il controller osserva quindi il lock effettivo durante open, showDay, invio e rilascio; non viene cambiata l'esecuzione di run.
+- In modalità cloud, syncCloudOutcome assegna disabled al risultato di **tutte le guardie correnti** ogni volta, anche dopo il ripristino della snapshot. Non usa più cloudFinishHeld per decidere se aggiornare lo stato cloud. Il latch resta per il passaggio al locale, senza sostituire i contratti locali.
+- showDay sincronizza al termine del rendering, anche quando il cambio giorno non richiede un'operazione asincrona. Nessun vincolo all'ultima giornata: con contesto valido Completa è disponibile nella prima, nella seconda e nelle altre giornate.
+- Restano vincolanti ruolo, identità/revisione, contesto, lock, task UI/invio, letture/conferme, proposta divergente, conflitto ed esito incerto. Nessun disabled=false incondizionato, nessun bypass di replay/revisione e nessun timer.
+
+### Test scritti e stato delle verifiche
+
+Nuovo harness in manual-types usa **le implementazioni effettive** di setStateOperationBusy e stateOperationCoordinator lette da app.js, con DOM e callback di presentazione controllati. Il controller rimane composto con custode, router e adattatore reali; non viene eseguito il bootstrap, né avviato un browser/server.
+
+Nuovo caso: controllo inizialmente disabilitato → ingresso sotto lock (ancora disabilitato) → rilascio e disponibilità → prima giornata → bozza notturna aggiunta → seconda giornata non finale → Completa disponibile → conferma annullata senza invio né consumo ID. Altri casi trattengono la risposta durante il vero lock, poi verificano che risposta incerta/conflitto rimangano bloccati anche dopo ripristini successivi; proposta divergente resta bloccata e conserva campi e ID. Le altre regressioni locali e cloud restano nelle suite esistenti.
+
+**Test scritti senza eseguirli**; nessuna build, controllo sintattico, server, browser, comando remoto, commit o push. Cache **turni-gloria-v89**, sempre **61 risorse**; nessun modulo nuovo o cambiamento strategia SW. Non dichiarato esito positivo automatico o browser della correzione.
+
+```powershell
+node --test tests/manual-types.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs
+node --test
+```
+
+Prova manuale residua: sul solo calendario sintetico del §62 verificare owner/editor, ingresso in Preparazione, prima giornata, aggiunta alla bozza e seconda giornata: Completa deve essere utilizzabile appena libero il coordinatore. Durante invio resta bloccato; conflitto, incertezza e divergenza richiedono i recuperi già documentati. Confermare soltanto dopo aver controllato la bozza; pulizia circoscritta secondo i conteggi reali della fixture, senza applicare la procedura standard se sono cambiati.
