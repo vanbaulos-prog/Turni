@@ -246,6 +246,7 @@ function installBrowser(t, indexedDB, reload = () => assert.fail('Cambio calenda
       const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
       const catalogNodes = descendants(element('calendarManagementList'));
       const catalogSheets = catalogNodes.filter(node => node.classList.contains('calendar-toolbar-sheet'));
+      if (selector === '[data-cloud-calendar-action]') return catalogNodes.filter(node => node.dataset.cloudCalendarAction !== undefined);
       if (selector === 'dialog[open]') return [...elements.values()].filter(item => item.tag === 'dialog' && item.open).concat(catalogSheets.filter(node => node.open));
       if (selector === '.app-dialog, .calendar-toolbar-sheet, .day-detail-sheet') {
         return ['appDialog', 'shareDialog', 'calendarActionsSheet', 'dayDetailSheet'].map(element).concat(catalogSheets);
@@ -1549,6 +1550,42 @@ test('v91 cloud catalog: capture guard permits ' + (modal ? 'mobile sheet' : 'de
   const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
   assert.equal(descendants(menu).some(control => control.dataset.calendarId === 'synthetic' && !control.dataset.calendarAction), true);
   render(); assert.equal(document.activeElement, toggle);
+});
+}
+
+for (const modal of [false,true]) for (const deployed of [false,true]) {
+test(`v92 owner actions: ${modal?'sheet':'menu'}, delete capability ${deployed}, capture and keyboard`,async t=>{
+  const mobile=new EventTarget();mobile.matches=modal;
+  const element=installBrowser(t,new FakeIndexedDB(),undefined,undefined,undefined,mobile);
+  const {createMaterialMenuMotion}=await import('../src/services/surface-motion.js');
+  const {createDaySheetMotion}=await import('../src/services/sheet-motion.js');
+  const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
+  const source=app.slice(app.indexOf('function renderCalendarManagement('),app.indexOf('async function confirmPendingCalendarChange('));
+  const guard=app.slice(app.indexOf('function guardCalendarInterface('),app.indexOf('function blockInconsistentCalendarInterface('));
+  const close=new Function('document','window','createMaterialMenuMotion','createDaySheetMotion','applicationCloud',`
+    let calendarActions;
+    const state={activeCalendarId:'synthetic'},coordinator={busy:false},calendarInterfaceBlocked=false,calendarInterfaceSuspended=false;
+    const manualRecoveryController=null,editRecoveryController=null;
+    const canMutateCalendar=()=>false,canInsertActiveCloudShift=()=>false,canEditActiveCloudShift=()=>false;
+    const capturePersistenceContext=()=>({backend:'supabase',userId:'owner',canWrite:false});
+    const isPersistenceContextCurrent=()=>true;
+    const closeCalendarActions=()=>{calendarActions?.close(true);calendarActions=undefined;};
+    ${guard}
+    document.querySelector('.app').addEventListener('click',guardCalendarInterface,true);
+    ${source}
+    renderCalendarManagement([{id:'synthetic',name:'Synthetic only',ownerId:'owner',role:'owner'}]);
+    return closeCalendarActions;
+  `)(document,window,createMaterialMenuMotion,createDaySheetMotion,{calendarActionCapabilities:async()=>({ok:true,rename:true,delete:deployed})});
+  const {toggle,menu,rename,remove}=calendarMenu({element,localId:'synthetic'});
+  assert.equal(rename.disabled,false);assert.equal(remove.disabled,true,'No optimistic delete before server capability');
+  await toggle.dispatch('click');
+  assert.equal(remove.disabled,!deployed,'Last cloud calendar can be deleted only after 017 gate');
+  assert.equal(document.activeElement,rename,'Focus starts on the first enabled owner action');
+  assert.equal((await rename.dispatch('click')).stopped,false,'Owner rename reaches UI handler');
+  assert.equal((await remove.dispatch('click')).stopped,!deployed);
+  await menu.dispatch('keydown',{key:'Home'});assert.equal(document.activeElement,rename);
+  await menu.dispatch('keydown',{key:'End'});assert.equal(document.activeElement.textContent,'Chiudi');
+  close();assert.equal(document.activeElement,toggle);
 });
 }
 

@@ -2987,3 +2987,77 @@ I comandi Data API sono da eseguire dall'utente sul progetto di sviluppo già co
 ### Sequenza di verifica e limiti
 
 Dopo i risultati dell'utente, una sola build/pubblicazione frontend della v91, senza cambi dashboard o SQL. Riprovare insieme: account esistente → Salva profilo → header/reload/logout/cambio account; nuova registrazione sintetica → email confermata → accesso esplicito → profilo incompleto precompilato → conferma; ⋮ desktop/mobile → chiusura con Chiudi/Esc/backdrop e focus → azioni locali, cloud scritture ancora disabilitate; login cloud/restore o primo calendario dopo stato vuoto → Aggiungi owner/editor → prima/seconda giornata → Completa → ritorno. Usare solo fixture sintetiche e pulizia dei §§54/62 secondo dati e conteggi realmente prodotti. Non dichiarare effettuati email reale, browser/PWA, screen reader, prove di rete fisica, focus nativo o prestazioni finché non confermati. Nessun deploy, commit o push effettuato dall'assistente.
+
+## 66. Rinomina/Elimina cloud e scelta post-creazione — v92
+
+Esiti comunicati dall’utente per v91: **1442 test applicativi, 1153 controlli SQL, 609 Data API superati**; profilo, menu ⋮ e Inserimento funzionanti nel browser. Nessuna estensione di questi esiti a screen reader, prestazioni o PWA non confermate. Inizio incarico: branch `5.-feature/sviluppo-cloud`, HEAD `f066c08bca46fe7603df8725c8a8b153b5a4397c`, working tree pulito. Letti AGENTS, Design System, specifica motion e contratti cloud. Nessun test, build, controllo sintattico, server, browser, comando remoto, commit o push eseguito dall’assistente.
+
+### Lacune precedenti e intervento
+
+Rinomina non era guasta: la 006 era isolata e mancavano adattatore/router/recuperi/UI. Elimina non aveva ancora una RPC autorizzata. La scelta post-creazione era presente dopo entrambe le letture, ma nascondeva Resta quando mancava il calendario attivo e usava una dicitura diversa: ora offre sempre due opzioni, anche per il secondo calendario. Entrambe restano nascoste durante incertezza o rilettura fallita. Nessun calendario viene aperto automaticamente.
+
+### Contratto server e nuova 017
+
+- 006 invariata: solo proprietario attuale, confronto revisione sotto lock, `changed:false` senza incremento, rinomina effettiva +1, collisione nomi per proprietario, impronta server e ricevuta atomica minima.
+- 017: `delete_calendar(p_operation_id,p_calendar_id,p_expected_revision)`, soltanto authenticated/owner. Stesso ordine lock di rename: operazione autore/ID, catalogo owner, riga calendario; salvataggio snapshot condivide il lock sulla riga. ACL e revisione si verificano dopo il lock. Il primo committer avanza la revisione; chi usa la vecchia revisione confligge, chi arriva dopo la tombstone non può scrivere. Le future revoche/trasferimenti devono rispettare lo stesso lock calendario, come da contratto già fissato.
+- ID+autore+payload canonico (versione/kind/ID calendario/revisione) sono hashati dal server. Replay identico restituisce soltanto `{ok,revision}` storico prima dell’ACL corrente; ID riusato con payload o kind diverso è PT409. Cancellazione e ricevuta sono un’unica transazione, incluso rollback su errore nell’inserimento della ricevuta. Revisioni exhausted rifiutate, mai overflow.
+- Scelta di rappresentazione della tombstone vincolata allo schema attuale: restano ID, owner, revisioni, timestamp e i campi non-null tecnici. `name` diventa **Eliminato**, `origin_id` viene sostituito con UUID tecnico; nessun vecchio nome/origine rimane nella riga. Revision e access_revision avanzano una volta. Si eliminano turni, tipologie, inviti (incluse email/token hash) e membri; nessun recupero/cestino o cancellazione parziale. Le ricevute minime pregresse restano, senza nomi/snapshot; non si introduce una retention/scadenza o pulizia fisica di prodotto. La cancellazione dell’account e la futura pulizia tombstone restano contratti separati.
+- Ultimo calendario **cloud** eliminabile: stato vuoto e Crea calendario; non viene creato né selezionato un calendario locale. Regola dell’ultimo calendario **IndexedDB** invariata.
+- Nuova RPC invoker `calendar_action_capabilities`, EXECUTE solo authenticated, nessun dato di calendario: dichiara disponibilità di rename/delete. Elimina nel menu resta disabled fino a risposta valida; 404/PGRST202 del server precedente abilita solo la rename già distribuita. Errori rete/privilegi/malformed non autorizzano nuove capability. Nessun grant DML o policy RLS ampliato; 001–016 non modificate.
+
+### Sessione, adattatore e router
+
+`cloud-calendar-actions.js` usa esclusivamente l’accesso verificato del provider ordinario, richieste no-store/omit/redirect-error, deadline e AbortSignal; nessuna credenziale amministrativa o seconda sessione Auth. Payload serializzato una sola volta e handle opaco in memoria. Context generation, logout e cambio account invalidano risultati; il router lega il tentativo anche a provider/backend/calendario selezionato. Ruolo owner del **target** riletto dal catalogo, non desunto da un altro calendario attivo.
+
+`cloudActions.prepareCalendarAction`, `sendCalendarAction`, `replayCalendarAction`, `readCalendarAction` sono capability esplicite; i vecchi metodi cloud legacy restano read-only. Double click deduplicato. Timeout, corpo non valido e risposta persa sono uncertain: solo replay identico, nessuna nuova operazione. Dopo una ricevuta valida, persino replay esegue soltanto le letture. Una rilettura fallita conserva il commit confermato. Letture catalogo → snapshot → fence catalogo devono concordare su contenuto/ruolo/revisione; incoerenza è recupero di lettura, mai seconda mutazione. Non si installa lo snapshot di una vecchia ricevuta. Una revoca dopo le ultime letture non può essere osservata retroattivamente: resta il controllo RLS sulla prossima operazione, senza promesse Realtime.
+
+La pubblicazione mantiene attivo e bozze per rename/non-active delete. Aggiorna il nome dall’elenco riletto; avanza la revisione della base in memoria soltanto se **non ci sono bozze/custodi pendenti** e turni/tipologie coincidono con lo snapshot riletto. Altrimenti mantiene la base per il conflitto guidato dell’editor: incrementarla sotto un custode preparato renderebbe inutilizzabile il suo confronto baseCurrent, anche senza cambiare i campi. Un test con il custode Modifica effettivo conserva proposta, ID e revisione precedente dopo rename. Eliminazione dell’attivo seleziona e carica un altro calendario con ruolo corrente; nessun altro disponibile → clearSelection e stato vuoto. Se non c’era selezione, eliminare un altro calendario lascia nell’elenco. Reset dei controller soltanto dopo le conferme e la pubblicazione di una selezione sostitutiva, non al primo click o alla prima risposta.
+
+### UI e bozze
+
+Stesse sheet AndroidX mobile, menu W-M desktop, blur e dialoghi W-D già approvati; nessun nuovo tuning motion. Owner soltanto; lettore/editor non possono rinominare/eliminare. La cattura ammette i soli pulsanti di capability nel catalogo corrente, poi router/RPC verificano indipendentemente ruolo e contesto. Menu: primo comando abilitato riceve focus; Chiudi/Esc/backdrop e tastiera riusano il contratto esistente. Elimina nomina il calendario e specifica cancellazione definitiva per tutti i collaboratori. Prompt annullato/Esc non invia nulla.
+
+Il gruppo esito, con live region e focus stabile, distingue conflitto certo (Aggiorna elenco e nuova azione esplicita), nome duplicato, errore certo, uncertain (Verifica esito originale), unread (Riprova caricamento) e successo dopo letture. Una seconda conferma delle bozze prima di pubblicare una cancellazione protegge modifiche successive durante l’incertezza; annullarla conserva il commit/handle in unread e non finge di annullare la cancellazione remota. Durante pending/uncertain/unread le nuove mutazioni e l’ingresso negli editor sono bloccati, le bozze rimangono in memoria; il rilascio ripristina capacità e rendering senza conservare un disabled obsoleto.
+
+Guardie di uscita, cambio calendario/account, logout e refresh ordinario coprono creazione e azioni. Navigare fuori dalle Impostazioni, dopo conferma, conserva il recupero nello stesso contesto; cambiare contesto/reload perde l’handle e non annulla un possibile commit. Rientrare richiede rilettura prima di ripetere una mutazione. Nessuna persistenza di tentativi incerti. I contratti IndexedDB, Crea, Modifica e Inserimento restano gli stessi.
+
+### Test scritti e limiti
+
+Nuovi test `cloud-calendar-actions.test.mjs`: provider/sessione reale con trasporto controllato → router → UI → pubblicazione; owner/editor/viewer, deadline/risposta persa simulata, commit+read failure, conflitto/duplicato, doppio click/prompt, payload immutabile/same-name, cambio account/calendario/logout tardivo, bozza/uscita, alternativa/ultimo/no-selected calendar e nessuna revisione avanzata su dati remoti non adottati. `calendar-selector` attraversa renderer e cattura reali su menu/sheet con gate 017 presente/assente, tastiera/focus e azioni locali conservate. Test post-creazione aggiornati per entrambe le scelte, nessuna apertura automatica, recuperi e cambio contesto. Cache v92, **67** risorse (quattro moduli nuovi), strategia SW/Auth/recovery invariata.
+
+SQL 017: privilegi, ruoli, input/revisione/ID/kind, receipt failure con rollback, pulizia contenuti, tombstone, last calendar, replay e revoca. Data API `--calendar-actions-only`: JWT ordinari/RLS, adattatore effettivo, rename e delete, collisioni/revisioni, replay dopo risposta HTTP realmente ricevuta e poi scartata **dal solo trasporto di test**, rollback PostgreSQL con trigger strettamente limitato a ID di fixture, storico dopo revoca e risposta tardiva. Non è un guasto fisico di rete. Aggiunte anche richieste HTTP parallele save/delete dalla stessa revisione e duplicati paralleli di rename/delete: devono lasciare un solo vincitore o una sola ricevuta/revisione, secondo il caso. Il runner completo include il collaudo prima delle revoche dei vecchi test; preflight 017 prima di creare account, fixture tracciate e pulizia verificata. L’amministratore non è usato come prova dei permessi ordinari. SQL/PGlite copre gli ordini sequenziali; Promise.all nel runner remoto avvia HTTP parallelo, ma non impone una barriera deterministica fra transazioni PostgreSQL. Il collaudo stesso è ancora da eseguire; contesa forzata con connessioni indipendenti, rete fisica, screen reader, focus nativo, PWA e prestazioni restano prove aperte. **Nessun test eseguito in questo intervento; nessun numero di successi nuovi dichiarato.**
+
+### Un ciclo di verifica e distribuzione (a cura dell’utente)
+
+Correzione dopo il primo resoconto test v92: il caso delete con risposta persa restituiva `calendar-action-not-allowed` invece di `calendar-action-pending`. La cancellazione era già avvenuta nel trasporto controllato: la nuova lettura del catalogo non trovava più il target, prima di consultare il tentativo pendente. Il router ora controlla il pending dello stesso contesto verificato prima di rileggere catalogo/ruoli; cambi di contesto invalidano prima lo scope, senza ereditare blocchi o autorizzazioni del vecchio account. Asserzioni originali conservate ed estese: nessuna lettura aggiuntiva o nuovo tentativo, anche su un altro target, finché resta disponibile il replay originale. Nessun test eseguito dall’assistente; cache v92 mantenuta per la revisione ancora in collaudo.
+
+```powershell
+node --test tests/cloud-calendar-actions.test.mjs tests/cloud-create-bootstrap.test.mjs tests/calendar-selector.test.mjs tests/manual-types.test.mjs tests/cloud-session-provider.test.mjs tests/persistence-contract.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node supabase/tests/run-local.mjs $sqlTools
+node --test
+```
+
+Il SQL completo include automaticamente `017_calendar_delete.sql`; per isolare un errore: `node supabase/tests/run-local.mjs $sqlTools 017_calendar_delete.sql`. Dopo esito locale positivo:
+
+```powershell
+Get-Content supabase/.temp/project-ref
+& $supabaseCli db push --dry-run --remote
+# Verificare target duksuhxqrdbzqojnbjku e SOLTANTO 20261222001700_calendar_delete.sql.
+# Fermarsi su qualunque differenza/errore, prima del comando seguente.
+& $supabaseCli db push --remote
+& $supabaseCli migration list --remote
+node supabase/tests/run-api.mjs $supabaseCli --calendar-actions-only
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Richiedere `cleanupComplete:true`; non pubblicare chiavi/JWT/output sensibili. Solo dopo gli esiti e l’allineamento 001–017, una build (`node scripts/build-static.mjs`) e una sola pubblicazione frontend a cura dell’utente. Il client può essere pubblicato prima senza SQL 017, ma Elimina resta bloccato; la sequenza raccomandata evita quel passaggio intermedio. Nessuna dashboard/DNS modificata dall’assistente.
+
+### Prova browser sintetica dopo il singolo deploy
+
+1. Owner sintetico, nessun calendario selezionato: crea **Collaudo v92 A**. Dopo ricevuta+rilettura devono apparire Apri il nuovo calendario / Resta nell’elenco; nessuna apertura automatica. Resta mantiene lo stato vuoto e l’elenco, Apri passa dalla guardia bozze.
+2. Con A attivo crea **Collaudo v92 B**: compaiono sempre Apri / Resta nel calendario attuale; Resta conserva A/data/bozze. Un caricamento fallito non deve offrire queste scelte fino alla riuscita di Riprova caricamento.
+3. Rinomina A dal menu desktop e dalla sheet smartphone: annulla/Esc non cambia dati; conferma aggiorna nome e intestazione dopo ricevuta+rilettura, A resta attivo. Un nome già usato da un proprio calendario mostra errore, senza perdere la bozza. Editor/viewer: azioni disabilitate.
+4. Due sessioni sintetiche: dopo modifica della revisione dall’altra, azione con revisione vecchia mostra conflitto; Aggiorna elenco, verifica e nuova conferma sono espliciti. Durante incertezza usare solo Verifica esito; test automatici simulano la perdita della risposta, la normale modalità offline del browser non dimostra da sola un commit remoto.
+5. Elimina B non attivo: conferma deve nominarlo e indicare permanenza; A e bozze restano. Elimina A attivo con altro calendario: guardie bozze prima di cambiare, snapshot sostitutivo corrente. Elimina l’ultimo: Crea calendario/stato vuoto, Aggiungi/Modifica non disponibili, nessun IndexedDB implicito.
+6. Tastiera/Tab/Arrow/Home/End, Esc, backdrop, focus, reduced motion; cambi rapidi di contesto e logout non devono mostrare esiti/dati del vecchio account. Riprovare Modifica/Inserimento e i comandi locali.
+7. Pulizia: eliminare soltanto i calendari sintetici creati nella prova. Il catalogo e i contenuti diventano vuoti; **tombstone e ricevute minime restano per contratto**. La pulizia fisica verificata del runner remoto riguarda esclusivamente i suoi ID/account tracciati, non queste prove manuali. Non lanciare cancellazioni generiche di database per ottenere conteggi zero.

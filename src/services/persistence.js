@@ -47,15 +47,16 @@ import { createPersistenceRouter } from './persistence-router.js';
  * cloudCreate.prepareCreateAttempt is asynchronous (lazy identity verification).
  * Its results never activate a calendar; check cloudCreate.isCurrent and refresh.
  */
-export function createApplicationPersistence({ cloudProvider, local = localPersistence, cloudSaveAdapter = null, cloudCreateAdapter = null } = {}) {
+export function createApplicationPersistence({ cloudProvider, local = localPersistence, cloudSaveAdapter = null, cloudCreateAdapter = null, cloudActionsAdapter = null } = {}) {
   const applicationContext = createApplicationContext({ cloudProvider });
   const cloud = createCloudPersistence({ provider: cloudProvider, applicationContext });
-  const router = createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter, cloudCreateAdapter });
+  const router = createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter, cloudCreateAdapter, cloudActionsAdapter });
   return Object.freeze({
     persistence: router.persistence,
     // Explicit route only; existing UI/legacy mutations stay guarded.
     cloudSave: router.cloudSave,
     cloudCreate: router.cloudCreate,
+    cloudActions: router.cloudActions,
     applicationContext,
     transition: router.transition,
     get busy() { return router.busy; }
@@ -64,7 +65,7 @@ export function createApplicationPersistence({ cloudProvider, local = localPersi
 
 // One stable boundary for all existing consumers. No cloud session is configured.
 export const applicationPersistence = createApplicationPersistence({
-  cloudProvider: applicationCloud, cloudSaveAdapter: applicationCloud, cloudCreateAdapter: applicationCloud
+  cloudProvider: applicationCloud, cloudSaveAdapter: applicationCloud, cloudCreateAdapter: applicationCloud, cloudActionsAdapter: applicationCloud
 });
 export const persistence = applicationPersistence.persistence;
 

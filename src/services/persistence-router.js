@@ -1,3 +1,4 @@
+import { createCalendarActionsRoute } from './cloud-calendar-actions-route.js';
 const reads = ['listCalendars', 'readExistingCalendarCatalog', 'loadCalendarState', 'readAllCalendarSnapshots'];
 const mutations = ['createCalendar', 'renameCalendar', 'deleteCalendar', 'saveCalendarState', 'ensureCalendarOriginId', 'importCalendarSnapshots', 'initializeCalendar'];
 
@@ -7,13 +8,15 @@ const mutations = ['createCalendar', 'renameCalendar', 'deleteCalendar', 'saveCa
  * pending local transactions cannot overlap a context change.
  * Direct context changes are detected but cannot undo committed writes.
  */
-export function createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter = null, cloudCreateAdapter = null }) {
+export function createPersistenceRouter({ applicationContext, local, cloud, cloudSaveAdapter = null, cloudCreateAdapter = null, cloudActionsAdapter = null }) {
   if (cloudSaveAdapter !== null && ['getContext', 'isCurrent', 'prepareSaveAttempt', 'saveCalendarState', 'replaySaveAttempt']
     .some(method => typeof cloudSaveAdapter?.[method] !== 'function')) throw new TypeError('invalid-cloud-save-adapter');
   if (cloudCreateAdapter !== null && ['getContext', 'isCurrent', 'prepareCreateAttempt', 'createCalendar',
     'replayCreateAttempt', 'readCreatedCalendar', 'invalidateCreateAttempts']
     .some(method => typeof cloudCreateAdapter?.[method] !== 'function')) throw new TypeError('invalid-cloud-create-adapter');
   let pending = 0;
+  const cloudActions = createCalendarActionsRoute({ applicationContext, adapter: cloudActionsAdapter,
+    begin: () => { pending++; }, end: () => { pending--; } });
   const error = code => Object.assign(new Error('Persistenza: ' + code), { code });
   // Explicit capability, deliberately separate from the legacy/UI mutation path.
   const attempts = new WeakMap(), confirmations = new WeakMap();
@@ -25,6 +28,7 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
     && cloudSaveAdapter.isCurrent({ ok: true, context: entry.adapterContext });
 
   function prepareSaveAttempt(calendarId, state, expectedRevision) {
+    if (cloudActions.hasPending()) return failure('calendar-action-pending');
     const captured = applicationContext.getContext();
     if (!cloudSaveAdapter) return failure('cloud-save-unavailable');
     if (!eligible(captured)) return failure('cloud-save-not-allowed');
@@ -47,6 +51,7 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
     if (!matching(entry)) return Promise.resolve({ ...failure('stale-request', entry.sent ? 'uncertain' : 'not-sent'),
       ...(entry.sent ? { replayRequired: true } : {}) });
     if (entry.inFlight) return entry.inFlight;
+    if (!replay && cloudActions.hasPending()) return Promise.resolve(failure('calendar-action-pending'));
     pending++;
     const task = (async () => {
       let result;
@@ -98,6 +103,7 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
     }
   }
   async function prepareCreateAttempt(input) {
+    if (cloudActions.hasPending()) return failure('calendar-action-pending');
     const context = applicationContext.getContext();
     if (!cloudCreateAdapter) return failure('cloud-create-unavailable');
     if (!context || context.backend !== 'supabase') return failure('cloud-create-not-allowed');
@@ -132,6 +138,7 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
         ...(entry.sent ? { replayRequired: true } : {}) });
     }
     if (entry.inFlight) return entry.inFlight;
+    if (method === 'createCalendar' && cloudActions.hasPending()) return Promise.resolve(failure('calendar-action-pending'));
     pending++;
     const task = (async () => {
       let result;
@@ -207,5 +214,5 @@ export function createPersistenceRouter({ applicationContext, local, cloud, clou
   const persistence = Object.freeze(Object.fromEntries(
     [...reads, ...mutations].map(method => [method, (...args) => invoke(method, args)])
   ));
-  return Object.freeze({ persistence, cloudSave, cloudCreate, transition, get busy() { return pending !== 0; } });
+  return Object.freeze({ persistence, cloudSave, cloudCreate, cloudActions, transition, get busy() { return pending !== 0; } });
 }

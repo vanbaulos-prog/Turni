@@ -1,6 +1,6 @@
 // Presentation only: persistence remains the authoritative write boundary.
 export function canEditCloudShift(state, context) {
-  return context?.backend === 'supabase' && ['owner', 'editor'].includes(context.role)
+  return state.calendarActionsPending !== true && context?.backend === 'supabase' && ['owner', 'editor'].includes(context.role)
     && typeof context.calendarId === 'string' && !!context.calendarId
     && context.calendarId === state.activeCalendarId
     && Number.isSafeInteger(state.calendarRevision) && state.calendarRevision >= 0;

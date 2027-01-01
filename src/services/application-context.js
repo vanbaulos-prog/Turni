@@ -67,5 +67,10 @@ export function createApplicationContext({ cloudProvider } = {}) {
     return isCurrent(captured) && backend === 'local';
   }
 
-  return Object.freeze({ useLocal, useCloud, invalidate, getContext, isCurrent, selectCalendar, canWrite });
+  function clearSelection(captured) {
+    if (!isCurrent(captured) || backend !== 'supabase') return null;
+    generation++; clearCalendar(); return getContext();
+  }
+
+  return Object.freeze({ useLocal, useCloud, invalidate, getContext, isCurrent, selectCalendar, clearSelection, canWrite });
 }

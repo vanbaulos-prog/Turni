@@ -1,5 +1,7 @@
 import { createAccountInterface } from './components/account.js';
 import { createCloudCalendarInterface } from './components/cloud-calendar-create.js';
+import { createCloudCalendarActionsInterface } from './components/cloud-calendar-actions.js';
+import { publishCalendarAction } from './services/cloud-calendar-action-publication.js';
 import { applyCalendarPermissions, canEditCloudShift, canInsertCloudShift } from './services/calendar-permissions.js';
 import { createDefaultShiftTypes, createInitialState } from './services/storage.js';
 import { applicationPersistence, persistence, capturePersistenceContext, isPersistenceContextCurrent } from './services/persistence.js';
@@ -213,6 +215,12 @@ function guardCalendarInterface(event) {
       && document.getElementById('calendarManagementList').contains(catalogToggle)) return;
     const creation = event.target.closest?.('#createCalendarFromSettings, #cloudCreateOutcome');
     if (creation && capturePersistenceContext()?.backend === 'supabase') return;
+    const actionRecovery = event.target.closest?.('#cloudActionsOutcome');
+    if (actionRecovery && capturePersistenceContext()?.backend === 'supabase') return;
+    const calendarAction = event.target.closest?.('[data-cloud-calendar-action]');
+    if (calendarAction?.type === 'button' && !calendarAction.disabled && !coordinator.busy
+      && capturePersistenceContext()?.backend === 'supabase'
+      && document.getElementById('calendarManagementList').contains(calendarAction)) return;
     if (canInsertActiveCloudShift()) {
       const add = event.target.closest?.('[data-day-action="add"], [data-empty-add]');
       if (add && (document.getElementById('dayDetail').contains(add) || document.getElementById('calendar').contains(add))) return;
@@ -651,6 +659,8 @@ function renderCalendarManagement(calendars) {
       openCalendarButton = button;
     }
     const localActions = capturePersistenceContext()?.canWrite === true;
+    const ownedCloud = !localActions && calendar.role === 'owner'
+      && calendar.ownerId === capturePersistenceContext()?.userId;
     const actions = document.createElement('div');
     actions.className = 'calendar-actions';
     const toggle = document.createElement('button');
@@ -675,7 +685,8 @@ function renderCalendarManagement(calendars) {
     rename.textContent = 'Rinomina';
     rename.dataset.calendarId = calendar.id;
     rename.dataset.calendarAction = 'rename';
-    rename.disabled = !localActions;
+    rename.disabled = (!localActions && !ownedCloud) || (ownedCloud && state.calendarActionsPending === true);
+    if (ownedCloud) { rename.dataset.cloudCalendarAction = 'rename'; rename.dataset.cloudActionReady = 'true'; }
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'danger-btn';
@@ -683,12 +694,14 @@ function renderCalendarManagement(calendars) {
     remove.dataset.calendarId = calendar.id;
     remove.dataset.calendarAction = 'delete';
     remove.disabled = !localActions || calendars.length === 1;
+    if (ownedCloud) { remove.dataset.cloudCalendarAction = 'delete'; remove.dataset.cloudActionReady = 'false'; }
     menu.append(rename, remove);
     if (remove.disabled) {
       const help = document.createElement('p');
       help.id = `calendar-delete-help-${index}`;
       help.className = 'calendar-actions-help';
-      help.textContent = localActions ? 'L’ultimo calendario non può essere eliminato.' : 'Rinomina ed eliminazione cloud non ancora disponibili.';
+      help.textContent = localActions ? 'L’ultimo calendario non può essere eliminato.'
+        : ownedCloud ? 'Eliminazione disponibile solo dopo verifica della capability del server.' : 'Solo il proprietario può rinominare o eliminare il calendario.';
       remove.setAttribute('aria-describedby', help.id);
       toggle.setAttribute('aria-describedby', help.id);
       menu.append(help);
@@ -745,9 +758,25 @@ function renderCalendarManagement(calendars) {
       mobile.addEventListener?.('change', resize);
       if (mobile.matches) { menu.classList.add('calendar-toolbar-menu'); sheet.appendChild(menu); sheet.showModal(); sheetMotion.open(); }
       else { menu.classList.remove('calendar-toolbar-menu'); actions.appendChild(menu); menuMotion.open(); }
-      (openCalendarButton ?? (localActions ? rename : closeMenu)).focus();
+      if (ownedCloud) {
+        const origin = capturePersistenceContext();
+        void applicationCloud.calendarActionCapabilities().then(capability => {
+          if (!isPersistenceContextCurrent(origin) || calendarActions?.toggle !== toggle || !toggle.isConnected) return;
+          rename.dataset.cloudActionReady = String(capability?.ok === true && capability.rename === true);
+          rename.disabled = rename.dataset.cloudActionReady !== 'true' || state.calendarActionsPending === true;
+          remove.dataset.cloudActionReady = String(capability?.ok === true && capability.delete === true);
+          remove.disabled = remove.dataset.cloudActionReady !== 'true' || state.calendarActionsPending === true;
+          if (!remove.disabled) helpForCapability();
+          if (rename.disabled && document.activeElement === rename) (openCalendarButton ?? closeMenu).focus();
+        });
+      }
+      (openCalendarButton ?? (!rename.disabled ? rename : closeMenu)).focus();
     });
     actions.append(toggle, menu, sheet);
+    function helpForCapability() {
+      const help = document.getElementById(`calendar-delete-help-${index}`);
+      if (help) help.textContent = 'Eliminazione definitiva del calendario e dei suoi contenuti, anche se è l’ultimo.';
+    }
     row.append(name, action, actions);
     return row;
   });
@@ -768,7 +797,7 @@ function confirmDiscardChanges({ title, primaryText }) {
 }
 
 async function confirmPendingCalendarChange(controllers, options) {
-  if (cloudCreateUi && !await cloudCreateUi.confirmExit()) return false;
+  if (cloudCreateUi && !await (options?.skipCalendarActions ? cloudCreateUi.confirmCreationExit() : cloudCreateUi.confirmExit())) return false;
   const approvedCloudDrafts = new Set();
   for (const controller of controllers) {
     const recovery = controller.cloudInsert ?? controller.cloudEdit;
@@ -1406,11 +1435,12 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
   {
     const calendarManagementList = document.getElementById('calendarManagementList');
     const createFromSettings = document.getElementById('createCalendarFromSettings');
-    cloudCreateUi = createCloudCalendarInterface({
+    let actionsUi;
+    const creationUi = createCloudCalendarInterface({
       document, boundary: applicationPersistence, dialog, initialTypes: createDefaultShiftTypes,
       pageTarget: window,
       canStart: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy
-        && !authenticationLifecycle?.busy && !contextTransition?.busy && !document.querySelectorAll('dialog[open]').length,
+        && !actionsUi?.needsExit() && !authenticationLifecycle?.busy && !contextTransition?.busy && !document.querySelectorAll('dialog[open]').length,
       run: work => stateOperationCoordinator.run(work),
       openCreatedCalendar: (id, button) => changeActiveCalendar(id, button, calendars, controllers),
       hasActiveCalendar: () => !!state.activeCalendarId,
@@ -1419,6 +1449,56 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
         renderCalendarManagement(calendars);
       }
     });
+    actionsUi = createCloudCalendarActionsInterface({ document, boundary: applicationPersistence, dialog, pageTarget: window,
+      canStart: () => !calendarInterfaceBlocked && !calendarInterfaceSuspended && !coordinator.busy
+        && !creationUi.needsExit() && !authenticationLifecycle?.busy && !contextTransition?.busy
+        && !manualRecoveryController?.cloudInsert.hasUncertainOutcome?.() && !editRecoveryController?.cloudEdit.hasUncertainOutcome()
+        && !document.querySelectorAll('dialog[open]').length,
+      run: work => stateOperationCoordinator.run(work),
+      approveDelete: (id, { replacementId } = {}) => id === state.activeCalendarId
+        || (replacementId !== undefined && replacementId !== state.activeCalendarId)
+        ? confirmPendingCalendarChange(controllers, { title: 'Eliminare il calendario e lasciare le modifiche?', primaryText: 'Continua', skipCalendarActions: true })
+        : Promise.resolve(true),
+      setPending: pending => {
+        const changed = typeof state.calendarActionsPending === 'boolean' && state.calendarActionsPending !== pending;
+        state.calendarActionsPending = pending;
+        for (const control of document.querySelectorAll('[data-cloud-calendar-action]'))
+          control.disabled = pending || control.dataset.cloudActionReady !== 'true';
+        if (changed && !coordinator.busy) {
+          applyCalendarPermissions(state,capturePersistenceContext(),document);
+          manualRecoveryController?.cloudInsert.syncOutcome();
+          editRecoveryController?.cloudEdit.syncOutcome();
+          if (state.activeCalendarId) renderCalendarView(state);
+        }
+      },
+      refreshCatalog: async () => {
+        const catalog = await persistence.listCalendars(); calendars.splice(0,calendars.length,...catalog); renderCalendarManagement(calendars);
+      },
+      publish: result => {
+        const installed = publishCalendarAction({ result, route: applicationPersistence.cloudActions,
+          applicationContext: applicationPersistence.applicationContext, state, catalog: calendars,
+          preserveBase: controllers.some(controller => controller.hasPendingChanges())
+            || manualRecoveryController?.cloudInsert.needsExitConfirmation() || editRecoveryController?.cloudEdit.needsExitConfirmation() });
+        if (!installed) return false;
+        if (installed.switchSelection) { controllers.forEach(controller => controller.resetTransientState()); editingOrigin = undefined; }
+        document.getElementById('activeCalendarName').textContent = state.activeCalendarName || 'Nessun calendario';
+        renderCalendarManagement(calendars);
+        if (installed.switchSelection) {
+          showCalendar();
+          if (!document.getElementById('appDialog').open)
+            document.getElementById(state.activeCalendarId ? 'activeCalendarName' : 'createFirstCloudCalendar').focus();
+        }
+        return true;
+      }
+    });
+    // One lifecycle owner: all existing exit/session/calendar guards cover both.
+    cloudCreateUi = { ...creationUi,
+      confirmCreationExit: creationUi.confirmExit,
+      needsExit: () => creationUi.needsExit() || actionsUi.needsExit(),
+      confirmExit: async options => await actionsUi.confirmExit(options) && await creationUi.confirmExit(options),
+      contextChanged() { actionsUi.contextChanged(); creationUi.contextChanged(); },
+      sync() { actionsUi.sync(); creationUi.sync(); }
+    };
     document.getElementById('createFirstCloudCalendar').addEventListener('click', async () => {
       if (calendarInterfaceBlocked || coordinator.busy || capturePersistenceContext()?.backend !== 'supabase' || state.activeCalendarId) return;
       showPanel('settingsPanel');
@@ -1443,7 +1523,9 @@ async function initializeApplicationInterface({ saveActiveCalendarState }) {
         if (action) {
           if (coordinator.busy || button.disabled || !calendarActions?.menu.contains(button)) return;
           closeCalendarActions(true);
-          if (action === 'delete') await deleteCalendarFromSettings(calendarId, calendars, controllers, calendarManagementList);
+          if (capturePersistenceContext()?.backend === 'supabase') {
+            await actionsUi.start(action,calendars.find(calendar => calendar.id === calendarId));
+          } else if (action === 'delete') await deleteCalendarFromSettings(calendarId, calendars, controllers, calendarManagementList);
           else if (action === 'rename') await renameCalendarFromSettings(calendarId, calendars, calendarManagementList);
         } else {
           const opener = calendarActions?.toggle ?? [...calendarManagementList.querySelectorAll('[data-calendar-menu]')]

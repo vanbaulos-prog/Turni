@@ -57,7 +57,11 @@ export function createCloudCalendarInterface({ document, boundary, dialog, initi
     if (read) { read.hidden = !enabled || mode !== 'unread'; read.disabled = busy; }
     if (refresh) refresh.disabled = busy || opening || !enabled;
     if (openCreated) { openCreated.hidden = !enabled || mode !== 'success' || !createdId || choiceDone || !openCreatedCalendar; openCreated.disabled = busy || opening; }
-    if (stay) { stay.hidden = !enabled || mode !== 'success' || !createdId || choiceDone || !hasActiveCalendar(); stay.disabled = busy || opening; }
+    if (stay) {
+      stay.hidden = !enabled || mode !== 'success' || !createdId || choiceDone;
+      stay.textContent = hasActiveCalendar() ? 'Resta nel calendario attuale' : 'Resta nell’elenco';
+      stay.disabled = busy || opening;
+    }
   }
   async function perform(work, focusControl) {
     if (busy || opening || !cloud() || !canStart()) return false;

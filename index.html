@@ -131,7 +131,7 @@
     <div id="panelMotionViewport" class="motion-panel-viewport">
     <section id="calendarPanel" class="panel active" aria-label="Calendario turni">
       <div id="cloudEmptyCalendar" class="card" hidden>
-        <h2>Nessun calendario</h2><p>Crea il tuo primo calendario per iniziare. Non vengono caricati dati locali.</p>
+        <h2>Nessun calendario aperto</h2><p>Apri un calendario dalle Impostazioni oppure creane uno. Non vengono caricati dati locali.</p>
         <button id="createFirstCloudCalendar" class="primary-btn" type="button">Crea calendario</button>
       </div>
       <div class="card" id="calendarContentCard">
@@ -395,13 +395,19 @@
         <h3 id="calendarManagementTitle" tabindex="-1">I tuoi calendari</h3>
         <p class="panel-intro">Crea calendari separati per organizzare i tuoi turni come preferisci. Ogni calendario ha i propri turni e le proprie tipologie. Puoi passare da un calendario all’altro senza perdere le informazioni salvate.</p>
         <div id="calendarManagementList" class="calendar-management-list" aria-live="polite"></div>
+        <div id="cloudActionsOutcome" role="group" hidden tabindex="-1" aria-label="Esito azioni calendario cloud">
+          <p id="cloudActionsMessage" role="status" aria-live="polite"></p>
+          <button id="cloudActionsVerify" type="button" class="outline-btn" hidden>Verifica esito</button>
+          <button id="cloudActionsRead" type="button" class="outline-btn" hidden>Riprova caricamento</button>
+          <button id="cloudActionsReload" type="button" class="outline-btn" hidden>Aggiorna elenco</button>
+        </div>
         <button id="createCalendarFromSettings" class="primary-btn" type="button" aria-haspopup="dialog" disabled>+ Crea calendario</button>
         <div id="cloudCreateOutcome" role="group" hidden tabindex="-1" aria-label="Creazione calendario cloud">
           <p id="cloudCreateMessage" role="status" aria-live="polite"></p>
           <button id="cloudCreateVerify" class="outline-btn" type="button" hidden>Verifica esito</button>
           <button id="cloudCreateRead" class="outline-btn" type="button" hidden>Riprova caricamento</button>
           <button id="cloudCreateOpen" class="primary-btn" type="button" hidden>Apri il nuovo calendario</button>
-          <button id="cloudCreateStay" class="secondary-btn" type="button" hidden>Resta in quello attivo</button>
+          <button id="cloudCreateStay" class="secondary-btn" type="button" hidden>Resta nel calendario attuale</button>
           <button id="cloudCreateRefresh" class="outline-btn" type="button">Aggiorna elenco</button>
           <p class="panel-intro">Dopo una ricarica o un cambio account, rileggi l’elenco prima di ripetere una creazione non confermata: il calendario potrebbe già esistere. Una richiesta inviata non può essere annullata chiudendo la pagina.</p>
         </div>

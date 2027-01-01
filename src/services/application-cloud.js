@@ -42,6 +42,13 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
     replayCreateAttempt: async attempt => provider?.replayCreateAttempt ? provider.replayCreateAttempt(attempt) : unavailable(),
     readCreatedCalendar: async attempt => provider?.readCreatedCalendar ? provider.readCreatedCalendar(attempt) : unavailable(),
     invalidateCreateAttempts: () => provider?.invalidateCreateAttempts?.(),
+    calendarActionCapabilities: async () => provider?.calendarActionCapabilities ? provider.calendarActionCapabilities() : unavailable(),
+    prepareCalendarAction: input => provider?.prepareCalendarAction ? provider.prepareCalendarAction(input) : unavailable(),
+    sendCalendarAction: async attempt => provider?.sendCalendarAction ? provider.sendCalendarAction(attempt) : unavailable(),
+    replayCalendarAction: async attempt => provider?.replayCalendarAction ? provider.replayCalendarAction(attempt) : unavailable(),
+    readCalendarAction: async attempt => provider?.readCalendarAction ? provider.readCalendarAction(attempt) : unavailable(),
+    releaseCalendarAction: attempt => provider?.releaseCalendarAction?.(attempt),
+    invalidateCalendarActions: () => provider?.invalidateCalendarActions?.(),
     listCalendars: async () => provider ? provider.listCalendars() : unavailable(),
     loadCalendarState: async id => provider ? provider.loadCalendarState(id) : unavailable()
   });

@@ -2,6 +2,7 @@ import { createCloudAuthSession } from './cloud-auth-session.js';
 import { createCloudSaveAdapter } from './cloud-save-adapter.js';
 import { createCloudCreateAdapter } from './cloud-create-adapter.js';
 import { createCloudProfile } from './cloud-profile.js';
+import { createCloudCalendarActions } from './cloud-calendar-actions.js';
 
 const failure = (code, retryable = false) => ({ ok: false, backend: 'supabase', code, retryable });
 
@@ -11,6 +12,9 @@ export function createCloudSessionProvider(options) {
   // One verified adapter for reads and the explicit writer; no second Auth session.
   const reader = createCloudSaveAdapter(options);
   const creator = createCloudCreateAdapter(options);
+  const calendarActions = createCloudCalendarActions({ ...options, getAccess: () => auth.getVerifiedAccess(),
+    getContext, isContextCurrent: context => isCurrent({ ok: true, context }),
+    listCalendars: () => read(() => reader.listCalendars()), loadCalendarState: id => read(() => reader.loadCalendarState(id)) });
   const profile = createCloudProfile({ ...options, enabled: options.profileEnabled === true,
     getAccess: () => auth.getVerifiedAccess(), getContext: () => getContext(), isCurrent: result => isCurrent(result) });
   let createEpoch = 0, creatorReady = null, creatorLink = null;
@@ -28,6 +32,7 @@ export function createCloudSessionProvider(options) {
   let confirmations = new WeakMap();
 
   function clearReader() {
+    calendarActions.invalidateCalendarActions();
     invalidateCreateAttempts();
     generation++;
     ready = null;
@@ -67,7 +72,8 @@ export function createCloudSessionProvider(options) {
     return result?.ok === true && context !== null
       && result.context?.generation === context.generation && result.context?.userId === context.userId
       && (!result.operationId || (confirmations.has(result) && reader.isCurrent(confirmations.get(result)))
-        || (createConfirmations.has(result) && creator.isCurrent(createConfirmations.get(result))));
+        || (createConfirmations.has(result) && creator.isCurrent(createConfirmations.get(result)))
+        || calendarActions.isCurrent(result));
   }
 
   async function signIn(email, password) {
@@ -204,6 +210,7 @@ export function createCloudSessionProvider(options) {
   }
 
   return Object.freeze({
+    ...calendarActions,
     readProfile: profile.read, saveProfile: profile.save,
     signIn, restore, refresh, signOut, invalidate, getContext, isCurrent,
     hasStoredSession: auth.hasStoredSession,

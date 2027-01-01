@@ -274,6 +274,8 @@ test('create UI: confirmed reread offers opening or staying; opening never repea
   const f = fixture(); await f.login(); f.select(D); const opened = [];
   const u = attachCreationUI(f, { openCreatedCalendar: async id => { opened.push(id); }, hasActiveCalendar: () => true });
   await u.ui.start(); assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, false);
+  assert.equal(u.node('cloudCreateStay').textContent, 'Resta nel calendario attuale');
+  assert.deepEqual(opened, [], 'A second calendar must never auto-open after creation');
   const count = f.writes.length;
   await u.node('cloudCreateOpen').click(); assert.deepEqual(opened, [C]); assert.equal(f.writes.length, count);
   u.node('cloudCreateStay').click(); assert.equal(u.node('cloudCreateOpen').hidden, true);
@@ -283,7 +285,12 @@ test('create UI: first calendar offers opening only after receipt and successful
   const f = fixture(); await f.login();
   const u = attachCreationUI(f, { openCreatedCalendar: async () => {}, hasActiveCalendar: () => false });
   assert.equal(u.node('cloudCreateOpen').hidden, true); await u.ui.start();
-  assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, true);
+  assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, false);
+  assert.equal(u.node('cloudCreateStay').textContent, 'Resta nell’elenco');
+  const before = f.boundary.applicationContext.getContext();
+  u.node('cloudCreateStay').click();
+  assert.deepEqual(f.boundary.applicationContext.getContext(), before);
+  assert.equal(u.node('cloudCreateOpen').hidden, true);
 });
 
 test('create UI: unread receipt and changed account cannot open a stale new calendar', async () => {

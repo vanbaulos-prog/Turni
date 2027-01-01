@@ -1,5 +1,15 @@
 # TURNI — Schema cloud, passo 2
 
+## 017 — cancellazione atomica e capability runtime, NON applicata
+
+Nuova `20261222001700_calendar_delete.sql`; 001–016 invariate. `delete_calendar(operation,calendar,expected_revision)` è owner-only, lock operazione → catalogo proprietario → riga calendario, revisione condivisa con save/rename, ricevuta minima nella stessa transazione. Elimina turni prima delle tipologie, poi inviti e membri; conserva la riga tombstone con etichetta neutra, origine sostituita, identità/proprietario/revisioni/timestamp richiesti dallo schema. Le ricevute pregresse restano minime e leggibili soltanto al proprio autore; replay dopo revoca riconosce l’esito storico senza leggere dati correnti. Nessuna scadenza o pulizia fisica di prodotto introdotta.
+
+`calendar_action_capabilities()` è invoker/authenticated-only e abilita Elimina nel client solo quando 017 è effettivamente disponibile. Prima dell’applicazione, la risposta RPC-not-found mantiene Elimina disabilitato; Rinomina usa la 006 già presente. Errori di rete/capability non autorizzano scritture. Grant diretti/RLS invariati. Nessun comando remoto eseguito dall’assistente.
+
+Test SQL nuovo scoperto automaticamente dal runner locale; Data API `--calendar-actions-only` usa JWT ordinari, adapter effettivo, account/calendari sintetici del runner, perdita di risposta **simulata dopo un vero HTTP**, conflitti/ruoli/replay/revoca e trigger di rollback strettamente limitato a calendario/operazione sintetici. Il trigger e la funzione sono rimossi in finally; il parent runner elimina ricevute/contenuti/tombstone/account delle proprie fixture e verifica l’assenza. La suite completa include questi controlli e richiede preflight 017 prima delle fixture. RLS non viene dimostrata usando l’amministratore: SQL amministrativo serve soltanto a fixture, fault injection e metadati/pulizia. I test non misurano contention con transazioni indipendenti né un guasto fisico di rete.
+
+Comandi e procedura ordinata locale → dry run (solo 017) → applicazione da parte dell’utente → collaudo Data API → singola build/pubblicazione nel piano cloud §66. Non eseguire il nuovo collaudo remoto prima dell’allineamento della 017. Le sezioni seguenti registrano lo stato storico.
+
 ## Stato 016 comunicato e attivazione client v91
 
 L'utente conferma **016 applicata e allineata su turni-dev**: 498 test mirati, 1433 applicativi, 1150 controlli SQL locali e 582 Data API superati per v90. Le istruzioni precedenti che mantenevano il profilo bloccato descrivono lo stato storico prima della distribuzione SQL. Il client v91 abilita profileEnabled per quel progetto; **nessuna modifica a 016 né nuova 017**, nessun push SQL necessario per la correzione.

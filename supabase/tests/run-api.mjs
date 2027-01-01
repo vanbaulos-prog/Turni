@@ -11,6 +11,7 @@ import { testCloudSaveAdapterApi } from './support/cloud-save-adapter-api-cases.
 import { testCreateCalendarApi } from './support/create-api-cases.mjs';
 import { testCloudCreateAdapterApi } from './support/cloud-create-adapter-api-cases.mjs';
 import { testUserProfileApi } from './support/profile-api-cases.mjs';
+import { testCalendarActionsApi } from './support/calendar-actions-api-cases.mjs';
 
 const executeFile = promisify(execFile);
 const projectRef = 'duksuhxqrdbzqojnbjku';
@@ -23,8 +24,10 @@ const saveAdapterOnly = process.argv[3] === '--save-adapter-only';
 const createOnly = process.argv[3] === '--create-only';
 const createAdapterOnly = process.argv[3] === '--create-adapter-only';
 const profileOnly = process.argv[3] === '--profile-only';
+const calendarActionsOnly = process.argv[3] === '--calendar-actions-only';
+const calendarActionChecks = calendarActionsOnly || !process.argv[3];
 const profileChecks = profileOnly || !process.argv[3];
-if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly && !profileOnly) throw new Error('Unsupported test selection.');
+if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly && !profileOnly && !calendarActionsOnly) throw new Error('Unsupported test selection.');
 const root = new URL('../../', import.meta.url);
 const runId = randomUUID();
 const roles = ['owner', 'editor', 'viewer', 'stranger'];
@@ -556,6 +559,10 @@ async function cleanup() {
 
 try {
   await prepare();
+  if (calendarActionChecks) {
+    const installed = await sql("select exists(select 1 from supabase_migrations.schema_migrations where version='20261222001700') as ready",true);
+    verify(installed[0]?.ready===true,'Calendar deletion migration 017 must be applied before action fixtures');
+  }
   if (profileChecks) {
     const installed = await sql("select exists(select 1 from supabase_migrations.schema_migrations where version='20261222001600') as ready", true);
     verify(installed[0]?.ready === true, 'Profile migration 016 must be applied before profile fixtures');
@@ -564,6 +571,9 @@ try {
   await createUsersAndFixtures();
   if (profileOnly) {
     await testUserProfileApi({ request, sql, users, calendars, verify });
+  } else if (calendarActionsOnly) {
+    phase = 'ordinary JWT calendar action adapters and deletion';
+    await testCalendarActionsApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id), adapterOptions: { url: baseUrl, publishableKey: publicKey } });
   } else {
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly) {
     phase = 'isolated create adapter with ordinary JWTs';
@@ -602,6 +612,8 @@ try {
     await testUserPermissions();
     await testCloudReadAdapter();
     await testProfileColumnsAndRelationships();
+    phase = 'ordinary JWT calendar action adapters and deletion';
+    await testCalendarActionsApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id), adapterOptions: { url: baseUrl, publishableKey: publicKey } });
     phase = 'ordinary JWT private/public profile';
     await testUserProfileApi({ request, sql, users, calendars, verify });
     await testAnonymousAndSessions();
