@@ -19,7 +19,7 @@ export function createApplicationCloud(factory = createCloudSessionProvider) {
     configure,
     getContext: () => provider?.getContext() ?? null,
     isCurrent: result => provider?.isCurrent(result) === true,
-    // Migration 016 is deliberately not deployed/enabled by this change.
+    // Per-project deployment gate: turni-dev enables the already applied 016.
     profileAvailable: () => profilesEnabled,
     readProfile: async () => provider?.readProfile ? provider.readProfile() : unavailable(),
     saveProfile: async values => profilesEnabled && provider?.saveProfile ? provider.saveProfile(values) : { ok: false, code: 'profile-not-deployed' },

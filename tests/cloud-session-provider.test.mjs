@@ -20,6 +20,25 @@ const normal = async (url, init) => {
 };
 const create = (fetch = normal) => createCloudSessionProvider({ url: 'https://example.invalid', publishableKey: 'sb_publishable_test', fetch });
 const login = (provider, account = 'a') => provider.signIn(account+'@example.invalid','password');
+
+test('v91: ordinary verified session reads and completes migration 016 profile without another Auth session', async () => {
+  const calls = [];
+  const provider = createCloudSessionProvider({ url: 'https://example.invalid', publishableKey: 'sb_publishable_test', profileEnabled: true,
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method });
+      if (url.includes('/rest/v1/rpc/read_my_profile') || url.includes('/rest/v1/rpc/complete_my_profile')) {
+        assert.equal(init.headers.Authorization, 'Bearer access-' + A);
+        return json({ user_id: A, first_name: 'Synthetic', last_name: 'Private', display_name: 'Public', complete: true });
+      }
+      return normal(url, init);
+    } });
+  await login(provider); const context = provider.getContext();
+  const read = await provider.readProfile(); assert.equal(read.ok, true); assert.equal(provider.isCurrent(read), true);
+  const saved = await provider.saveProfile({ first_name: 'Synthetic', last_name: 'Private', display_name: 'Public' });
+  assert.equal(saved.ok, true); assert.deepEqual(provider.getContext(), context);
+  assert.equal(calls.filter(call => call.url.includes('grant_type=password')).length, 1);
+  await provider.signOut(); assert.equal((await provider.readProfile()).code, 'session-required');
+});
 test('reads require a verified session', async () => {
   const provider = create(async () => assert.fail('Unexpected network request'));
   assert.equal((await provider.listCalendars()).code, 'session-required');

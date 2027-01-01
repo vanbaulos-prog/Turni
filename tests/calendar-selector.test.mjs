@@ -139,8 +139,17 @@ class Element {
     return false;
   }
   closest(selector) {
-    assert.equal(selector, 'button[data-calendar-id]');
-    for (let node = this; node; node = node.parent) if (node.dataset.calendarId && node.type === 'button') return node;
+    const matches = (node, part) => {
+      if (part.startsWith('#')) return node.id === part.slice(1);
+      const attribute = /^(button)?\[data-([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+      if (attribute) {
+        const key = attribute[2].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        return (!attribute[1] || node.type === 'button') && node.dataset[key] !== undefined
+          && (attribute[3] === undefined || node.dataset[key] === attribute[3]);
+      }
+      assert.fail('Unexpected closest selector: ' + part);
+    };
+    for (let node = this; node; node = node.parent) if (selector.split(',').some(part => matches(node, part.trim()))) return node;
     return null;
   }
   querySelectorAll(selector) {
@@ -1478,28 +1487,70 @@ test('v90 catalog: an empty cloud selection shows creation and cannot enter the 
   assert.equal(state.activeCalendarId, null); assert.equal(state.canWrite, false); assert.equal(renders, 1);
 });
 
-test('v90 cloud catalog: reader sheet keeps rename/delete disabled and restores focus', async t => {
-  const mobile = new EventTarget(); mobile.matches = true;
+for (const role of ['owner', 'editor', 'viewer']) {
+test('v91 calendar: clear then publish restores day-detail visibility without widening permissions for ' + role, async t => {
+  const element = installBrowser(t, new FakeIndexedDB());
+  const { applyCalendarPermissions, canInsertCloudShift, canEditCloudShift } = await import('../src/services/calendar-permissions.js');
+  const { updateDayDetail } = await import('../src/components/calendar.js');
+  const context = { backend: 'supabase', userId: 'synthetic', calendarId: null, role: null, canWrite: false };
+  const state = { ...createInitialState(), activeCalendarId: null, calendarRevision: null, selectedKey: '2026-12-01', shifts: {} };
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const show = app.slice(app.indexOf('function showCalendar()'), app.indexOf('function activePanelId()'));
+  const showCalendar = new Function('document', 'state', 'capturePersistenceContext', 'syncCalendarPermissions', 'renderCalendarView', 'showPanel',
+    `${show}; return showCalendar;`)(document, state, () => context,
+      () => applyCalendarPermissions(state, context, document), () => updateDayDetail(state), () => {});
+  showCalendar(); assert.equal(element('dayDetail').hidden, true, 'Context clear displays cloud empty state');
+  context.calendarId = state.activeCalendarId = 'synthetic-calendar'; context.role = role; state.calendarRevision = 0;
+  showCalendar();
+  assert.equal(element('cloudEmptyCalendar').hidden, true);
+  assert.equal(element('dayDetail').hidden, false, 'Publishing an active calendar must undo the previous empty-state hidden flag');
+  const add = detailAdd(element);
+  assert.equal(!!add, role !== 'viewer'); assert.equal(canInsertCloudShift(state, context), role !== 'viewer');
+  const guard = app.slice(app.indexOf('function guardCalendarInterface('), app.indexOf('function blockInconsistentCalendarInterface('));
+  const capture = new Function('document', 'capturePersistenceContext', 'canInsertActiveCloudShift', 'canEditActiveCloudShift', `
+    const calendarInterfaceBlocked = false, calendarInterfaceSuspended = false, coordinator = { busy: false };
+    const canMutateCalendar = () => false, manualRecoveryController = null, editRecoveryController = null;
+    ${guard}; return guardCalendarInterface;
+  `)(document, () => context, () => canInsertCloudShift(state, context), () => canEditCloudShift(state, context));
+  document.querySelector('.app').addEventListener('click', capture, true);
+  if (add) assert.equal((await add.dispatch('click')).stopped, false, 'Ordinary owner/editor Add reaches the existing navigation handler');
+  assert.equal(state.canWrite, false, 'Other cloud mutations stay disabled');
+});
+}
+
+for (const modal of [false, true]) {
+test('v91 cloud catalog: capture guard permits ' + (modal ? 'mobile sheet' : 'desktop menu') + ' and blocks writes', async t => {
+  const mobile = new EventTarget(); mobile.matches = modal;
   const element = installBrowser(t, new FakeIndexedDB(), undefined, undefined, undefined, mobile);
   const { createMaterialMenuMotion } = await import('../src/services/surface-motion.js');
   const { createDaySheetMotion } = await import('../src/services/sheet-motion.js');
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
   const source = app.slice(app.indexOf('function renderCalendarManagement('), app.indexOf('async function confirmPendingCalendarChange('));
+  const guard = app.slice(app.indexOf('function guardCalendarInterface('), app.indexOf('function blockInconsistentCalendarInterface('));
   const render = new Function('document', 'window', 'createMaterialMenuMotion', 'createDaySheetMotion', `
     let calendarActions;
     const state = { activeCalendarId: 'other' }, coordinator = { busy: false }, calendarInterfaceBlocked = false;
+    const calendarInterfaceSuspended = false, manualRecoveryController = null, editRecoveryController = null;
+    const canMutateCalendar = () => false, canInsertActiveCloudShift = () => false, canEditActiveCloudShift = () => false;
     const capturePersistenceContext = () => ({ backend: 'supabase', userId: 'reader', canWrite: false });
     const closeCalendarActions = () => { calendarActions?.close(true); calendarActions = undefined; };
+    ${guard}
+    document.querySelector('.app').addEventListener('click', guardCalendarInterface, true);
     ${source}
     renderCalendarManagement([{ id: 'synthetic', name: 'Condiviso', ownerId: 'owner', ownerDisplayName: 'Owner', role: 'viewer' }]);
     return closeCalendarActions;
   `)(document, window, createMaterialMenuMotion, createDaySheetMotion);
   const { toggle, menu, rename, remove } = calendarMenu({ element, localId: 'synthetic' });
   await toggle.dispatch('click');
-  assert.equal(menu.parent.open, true); assert.equal(rename.disabled, true); assert.equal(remove.disabled, true);
-  assert.equal(menu.children.some(control => control.dataset.calendarId === 'synthetic' && !control.dataset.calendarAction), true);
+  assert.equal(menu.hidden, false); assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  if (modal) assert.equal(menu.parent.open, true);
+  assert.equal(rename.disabled, true); assert.equal(remove.disabled, true);
+  assert.equal((await rename.dispatch('click')).stopped, true, 'Capture guard still denies cloud writes even if disabled presentation is bypassed');
+  const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
+  assert.equal(descendants(menu).some(control => control.dataset.calendarId === 'synthetic' && !control.dataset.calendarAction), true);
   render(); assert.equal(document.activeElement, toggle);
 });
+}
 
 test('v90 catalog: a single command opens a mobile sheet and restores focus without changing local data', async t => {
   const mobile = new EventTarget(); mobile.matches = true;

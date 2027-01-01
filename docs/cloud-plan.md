@@ -2942,3 +2942,48 @@ node --test
 Solo dopo approvazione/applicazione remota della 016, in un nuovo incarico: `node supabase/tests/run-api.mjs $supabaseCli --profile-only`. Nessun token, chiave o password nei file o nel resoconto.
 
 Prove browser ancora aperte: header durante refresh/cambio account, campi profilo incompleto e conferma email reale (dopo gate autorizzato); navigazione con bozza Tipologie, layout mobile/desktop e forced colors; catalogo vuoto e creazione del primo calendario, opzioni dopo successo/rilettura fallita, bozze all'apertura; sheet/menu con tastiera, Esc/backdrop, rotazione e sovrapposizioni native, screen reader e PWA. Usare soltanto la fixture sintetica dei §§54/62 e la relativa pulizia circoscritta: nessuna fixture creata da questo intervento. Limiti dichiarati, nessuna verifica automatica o visiva attribuita a codice soltanto scritto.
+
+## 65. Correzioni v90 e attivazione profilo — v91
+
+Stato comunicato dall'utente: **016 applicata e allineata su turni-dev**, **498 test mirati, 1433 applicativi, 1150 controlli SQL locali e 582 Data API superati**, build v90 riuscita. La prova browser ha poi rilevato Salva profilo disabilitato, ⋮ senza apertura e Inserimento cloud non accessibile. Questi esiti sono riferiti alla v90, non certificano la correzione. Branch verificato `5.-feature/sviluppo-cloud`, HEAD `074a2d345b0e0ecaf9dda50dd8fe6f01e9f465cd`, working tree inizialmente pulito. Letti AGENTS e fonti progettuali, conservate le modifiche locali. Nessun test/build/browser/server, account, fixture o comando remoto eseguito dall'assistente.
+
+### Cause individuate dal codice, prima dei fix
+
+1. **Profilo:** il gate per progetto profileEnabled era rimasto assente/false, coerente con lo stato non distribuito del §64. La sola applicazione SQL non cambia la configurazione del client: readProfile usava ancora il fallback alle colonne pubbliche, mentre registrazione con profilo e Salva profilo erano intenzionalmente bloccati.
+2. **Azioni:** guardCalendarInterface intercettava in cattura il data-calendar-menu come una mutazione cloud. Il nuovo renderer v90 costruiva il toggle anche per gli utenti cloud, ma non era stata predisposta l'eccezione di sola lettura per aprire il catalogo. Il click non raggiungeva il listener di apertura; i test del renderer isolato non installavano questa guardia e non coprivano l'integrazione.
+3. **Inserimento:** showCalendar imponeva dayDetail.hidden=true nello stato cloud senza calendari, ma non lo ripristinava quando il contesto veniva pubblicato con un calendario. Durante login/restore il clear transitorio passa proprio per lo stato vuoto: dopo il caricamento l'owner/editor aveva permessi validi e Aggiungi renderizzato, ma il dettaglio restava nascosto. La v89 sul lock di Completa non era la causa di questa regressione. Anche Modifica nel dettaglio può essere interessata dalla stessa visibilità.
+
+I nuovi test riproducono le sequenze e sono stati scritti prima delle correzioni, **senza eseguirli**. Non dichiarata riproduzione eseguita nel browser o tramite runner.
+
+### Correzioni effettive e confini
+
+- cloudPublicConfig abilita profileEnabled:true per il progetto di sviluppo già configurato. La composizione passa lo stesso flag a provider, profilo e UI registrazione: nessun disabled=false forzato e nessuna nuova sessione Auth. Gli altri costruttori isolati mantengono il default false per configurazioni non esplicitamente autorizzate.
+- Registrazione email richiede nome/cognome/nome visualizzato e ripeti password. Dopo signup, la conferma email rimane sul servizio Auth; il client non installa eventuali credenziali restituite da signup. Dopo conferma e accesso esplicito, la 016 ripropone al solo autore i dati di preparazione; Completa profilo li salva con conferma esplicita nella propria sessione verificata. Account esistenti compilano gli stessi campi. Header pubblico e iniziali derivano dal DB, mai automaticamente dai metadata Auth; nome/cognome sono soltanto nella tabella privata o nella preparazione Auth dell'autore. Errori conservano i campi, risposte tardive non pubblicano dati vecchi e logout/cambio account ripulisce immediatamente. Il refresh in background viene rinviato se ci sono modifiche di profilo o un salvataggio pendenti, come già avviene per le bozze dei calendari; la scadenza effettiva resta un confine forte con pulizia dei dati del vecchio contesto.
+- La guardia ammette l'apertura del solo pulsante nativo data-calendar-menu, senza data-calendar-action, appartenente al catalogo renderizzato, con utente cloud presente e coordinatore libero. Non concede canWrite né abilita Rinomina/Elimina: click su quelle azioni continuano a essere negati anche se si aggira la sola presentazione disabled. Sheet, menu, chiusura, tastiera, backdrop e ritorno al toggle restano i servizi già approvati.
+- showCalendar assegna sempre dayDetail.hidden allo stato vuoto corrente, ripristinando così la visibilità dopo clear → publish, anche al primo calendario creato e al cambio account/calendario. Nessuna modifica alle condizioni owner/editor/viewer o alla RPC save_calendar_snapshot. Le guardie di Inserimento, il completamento v89/v87, la scelta delle bozze e il ritorno al calendario rimangono in vigore.
+
+**Nessuna migrazione 017 necessaria. La 016 e tutte le precedenti restano invariate.** Non servono dry run o push SQL per questo fix. Registrazione con profilo e Salva profilo sono ora abilitati nel codice per la 016 già applicata. Le azioni cloud Rinomina/Elimina rimangono disabilitate secondo §64: necessitano dei rispettivi percorsi API/adattatore/UI completi e di autorizzazione separata; nessun successo simulato. IndexedDB, Crea e sessione temporanea del recupero invariati.
+
+### Test predisposti
+
+- Applicativi: gate pubblico attivo; provider ordinario che legge/salva il profilo senza nuova sessione Auth; profilo esistente salvato/header aggiornato, bozza pendente e risposte dopo logout. Conservati i casi già presenti su registrazione, conferma tramite accesso successivo, profilo incompleto, campi privati di preparazione non promossi nell'header, errori e account cambiato.
+- Calendario: clear cloud vuoto → publish calendario owner/editor/viewer sullo **stesso DOM**; ripristino di dayDetail, Aggiungi soltanto per owner/editor e attraversamento della guardia reale in cattura. Menu mobile e desktop provati nei test controllati con renderer **e guardia reali**, non solo chiamando il listener direttamente; Rinomina/Elimina restano negate, focus ritorna al toggle. Il mock closest ora supporta le forme di selettori usate dalla guardia, per non saltarla nei test cloud. Suite manual-types conserva i percorsi effettivi di Inserimento e completamento/ritorno con coordinatore reale.
+- SQL locale: estesi i test della 016, non la migrazione, con limite pubblico esistente, scritture dirette negate e service_role senza EXECUTE.
+- Data API: --profile-only e suite completa verificano il preflight 016 prima delle fixture. JWT ordinari per owner/editor/lettore, propria RPC e minima visibilità condivisa, estraneo/anonimo, wildcard/timestamp negati, scrittura diretta negata, tentativo di target arbitrario respinto. Controllo RLS/grant effettivi e tabella privata non esposta; verifica email rimossa temporaneamente solo dalla fixture Auth e ripristinata: lo stesso JWT non può aggirare la verifica nel DB. Seconda relazione e revoca dell'ultima cambiano le righe pubbliche visibili senza influire sull'accesso al proprio profilo. L'amministratore serve solo per preparazione/verifiche metadati/pulizia, mai come prova dei permessi ordinari. Il runner elimina le fixture e controlla anche l'assenza dei dettagli privati dopo cancellazione degli account sintetici.
+
+**Nessun test eseguito**, nemmeno mirato o sintattico. Nessuna build e nessuna operazione remota. Cache **turni-gloria-v91**, sempre **63 risorse**; nessun modulo o parametro motion nuovo.
+
+```powershell
+node --test tests/account-interface.test.mjs tests/cloud-profile.test.mjs tests/cloud-session-provider.test.mjs tests/cloud-create-bootstrap.test.mjs tests/calendar-selector.test.mjs tests/manual-types.test.mjs tests/service-worker.test.mjs tests/static-artifact.test.mjs
+node supabase/tests/run-local.mjs $sqlTools 016_user_profile.sql
+node supabase/tests/run-local.mjs $sqlTools
+node supabase/tests/run-api.mjs $supabaseCli --profile-only
+node supabase/tests/run-api.mjs $supabaseCli
+node --test
+```
+
+I comandi Data API sono da eseguire dall'utente sul progetto di sviluppo già collegato, con configurazione esterna e soli dati sintetici del runner. Non incollare JWT/chiavi/password. La regressione completa ora include il profilo; un errore nel preflight blocca la creazione delle fixture.
+
+### Sequenza di verifica e limiti
+
+Dopo i risultati dell'utente, una sola build/pubblicazione frontend della v91, senza cambi dashboard o SQL. Riprovare insieme: account esistente → Salva profilo → header/reload/logout/cambio account; nuova registrazione sintetica → email confermata → accesso esplicito → profilo incompleto precompilato → conferma; ⋮ desktop/mobile → chiusura con Chiudi/Esc/backdrop e focus → azioni locali, cloud scritture ancora disabilitate; login cloud/restore o primo calendario dopo stato vuoto → Aggiungi owner/editor → prima/seconda giornata → Completa → ritorno. Usare solo fixture sintetiche e pulizia dei §§54/62 secondo dati e conteggi realmente prodotti. Non dichiarare effettuati email reale, browser/PWA, screen reader, prove di rete fisica, focus nativo o prestazioni finché non confermati. Nessun deploy, commit o push effettuato dall'assistente.

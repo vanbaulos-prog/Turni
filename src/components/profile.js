@@ -58,5 +58,5 @@ export function createProfileInterface({ document, cloud, available = () => fals
     } finally { if (cloud.isCurrent({ ok: true, context })) { busy = false; save.disabled = !available(); } }
   });
   clear();
-  return { clear, refresh };
+  return { clear, refresh, hasPendingChanges: () => !!cloud.getContext() && (dirty || busy) };
 }

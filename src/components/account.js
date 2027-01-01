@@ -310,7 +310,7 @@ export function createAccountInterface({ document, getCloudContext, getPersisten
     if (getPersistenceContext()?.backend === 'local' && !isSuspended()) hide();
     else void run(signOut);
   });
-  return { show, refreshProfile: () => profile?.refresh(), contextChanged() {
+  return { show, refreshProfile: () => profile?.refresh(), hasPendingProfileChanges: () => profile?.hasPendingChanges() === true, contextChanged() {
     profile?.clear();
     registrationFields.forEach(control => { control.value = ''; });
     stopRegistration();

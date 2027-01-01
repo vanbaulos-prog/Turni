@@ -1,6 +1,12 @@
 # TURNI — Schema cloud, passo 2
 
-## Migrazione 016 — profilo pubblico/privato, NON applicata
+## Stato 016 comunicato e attivazione client v91
+
+L'utente conferma **016 applicata e allineata su turni-dev**: 498 test mirati, 1433 applicativi, 1150 controlli SQL locali e 582 Data API superati per v90. Le istruzioni precedenti che mantenevano il profilo bloccato descrivono lo stato storico prima della distribuzione SQL. Il client v91 abilita profileEnabled per quel progetto; **nessuna modifica a 016 né nuova 017**, nessun push SQL necessario per la correzione.
+
+Estesi `016_user_profile.sql` e `support/profile-api-cases.mjs`: JWT ordinari, grant effettivi/colonne minime, tabella privata non esposta, RLS/revoche, errori atomici e verifica Auth DB. L'opzione `--profile-only` e la suite Data API completa richiedono ora il preflight della 016; entrambe verificano la pulizia anche dei profili privati sintetici. Il runner completo esegue il profilo prima dei test che revocano membership/sessioni, ripristinando le relazioni di fixture utilizzate. Auth email_confirmed_at viene cambiato solo su una fixture sintetica per la prova negativa e ripristinato, mai su account reali. Amministrazione solo per fixture e verifica metadati/pulizia, non per dimostrare i permessi degli utenti. Nessun test o comando remoto eseguito dall'assistente. Comandi e sequenza frontend unica nel piano cloud §65.
+
+## Stato storico v90 — migrazione 016 predisposta, prima dell’applicazione
 
 `20261222001600_user_profile.sql` aggiunge la tabella privata RLS `turni_private.profile_details` e le sole RPC autenticate `read_my_profile`/`complete_my_profile`. Nessuna modifica alle migrazioni applicate o ai grant/policy di `public.profiles`: collaboratori solo user_id/display_name. Verifica email contro Auth DB; i metadata di registrazione sono una bozza privata recuperabile dopo accesso, mai un'etichetta pubblica automatica. `profileEnabled` rimane false nel client: nuova registrazione con profilo e Salva profilo non disponibili fino a distribuzione/attivazione esplicitamente autorizzate. Login e vecchie letture restano operativi.
 

@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { createCloudProfile } from '../src/services/cloud-profile.js';
 import { createProfileInterface } from '../src/components/profile.js';
 import { createCloudAuthTransport } from '../src/services/cloud-auth-transport.js';
+import { cloudPublicConfig } from '../src/services/cloud-public-config.js';
 const A = '11111111-1111-4111-8111-111111111111';
+test('v91 deployment: the development client enables only the already applied profile contract', () => {
+  assert.equal(cloudPublicConfig.profileEnabled, true, 'Migration 016 is applied; the client gate must no longer disable registration and profile save');
+});
 function fixture(enabled = false) {
   let context = { userId: A, generation: 1 }, respond;
   const calls = [];
@@ -83,5 +87,54 @@ test('profile UI clears account data before a late read can republish it', async
   f.setContext(null); view.api.clear();
   release(new Response(JSON.stringify({ user_id: A, display_name: 'Old name', complete: true }), { status: 200 }));
   await pending; assert.equal(view.get('openAccount').textContent, 'Account');
+  assert.equal(view.get('profileFirstName').value, '');
+});
+
+test('v91 profile UI: an existing verified account saves names and updates its public header', async () => {
+  const f = fixture(true);
+  let stored = { user_id: A, display_name: 'Nome pubblico', first_name: 'Privato', last_name: 'Persona', complete: true };
+  f.setResponse(async () => {
+    const request = f.calls.at(-1);
+    if (request.path.endsWith('complete_my_profile')) {
+      const body = JSON.parse(request.body);
+      stored = { ...stored, first_name: body.p_first_name, last_name: body.p_last_name, display_name: body.p_display_name };
+    }
+    return new Response(JSON.stringify(stored), { status: 200 });
+  });
+  const view = ui(f.cloud, true); await view.api.refresh();
+  assert.equal(view.get('profileSave').disabled, false);
+  view.get('profileDisplayName').value = 'Nuovo nome'; view.get('profileDisplayName').handlers.input();
+  assert.equal(view.api.hasPendingChanges(), true);
+  await view.get('accountProfileForm').handlers.submit({ preventDefault() {} });
+  assert.equal(view.get('openAccount').textContent, 'NN · Nuovo nome');
+  assert.equal(view.get('profileFirstName').value, 'Privato');
+  assert.equal(view.get('profileSave').disabled, false);
+  assert.equal(view.api.hasPendingChanges(), false);
+  assert.equal(f.calls.filter(call => call.path.endsWith('complete_my_profile')).length, 1);
+});
+
+test('v91 profile: late write after logout cannot publish private data', async () => {
+  const f = fixture(true); let release;
+  f.setResponse(() => new Promise(resolve => { release = resolve; }));
+  const task = f.profile.save({ first_name: 'Nome', last_name: 'Privato', display_name: 'Label' });
+  f.setContext(null);
+  release(new Response(JSON.stringify({ user_id: A, display_name: 'Label', complete: true }), { status: 200 }));
+  const result = await task; assert.equal(result.code, 'stale-request'); assert.equal(result.data, undefined);
+});
+
+test('v91 profile UI: a rejected save preserves private edits and permits an explicit retry', async () => {
+  const f = fixture(true), view = ui(f.cloud, true);
+  await view.api.refresh();
+  view.get('profileFirstName').value = 'Modifica privata';
+  view.get('profileFirstName').handlers.input();
+  f.setResponse(async () => new Response('{}', { status: 403 }));
+  await view.get('accountProfileForm').handlers.submit({ preventDefault() {} });
+  assert.equal(view.get('profileFirstName').value, 'Modifica privata');
+  assert.equal(view.get('profileSave').disabled, false);
+  assert.equal(view.api.hasPendingChanges(), true);
+  assert.match(view.get('profileNotice').textContent, /Esito non confermato/);
+  assert.equal(view.get('openAccount').textContent, 'NP · Nome pubblico');
+  f.setContext(null); view.api.clear();
+  assert.equal(view.api.hasPendingChanges(), false);
   assert.equal(view.get('profileFirstName').value, '');
 });

@@ -8,6 +8,8 @@ select pg_temp.ok(not (public.read_my_profile()->>'complete')::boolean,'existing
 select pg_temp.ok(public.complete_my_profile('Nome','Cognome','Visibile')->>'display_name'='Visibile','verified self completes profile') as check;
 select pg_temp.ok((public.read_my_profile()->>'complete')::boolean,'profile completion is recorded') as check;
 select pg_temp.expect_sqlstate($q$select public.complete_my_profile('','Cognome','Altro')$q$,'22023','empty name rejected') as check;
+select pg_temp.expect_sqlstate($q$select public.complete_my_profile('Nome','Cognome',repeat('x',101))$q$,'22023','existing public display-name limit remains enforced') as check;
+select pg_temp.expect_sqlstate($q$update public.profiles set display_name='Bypass' where user_id=auth.uid()$q$,'42501','own direct profile writes remain denied') as check;
 select pg_temp.ok(public.read_my_profile()->>'display_name'='Visibile','validation failure rolled back both versions') as check;
 select pg_temp.expect_sqlstate('select * from turni_private.profile_details','42501','no direct private table access') as check;
 set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000002"}';
@@ -19,6 +21,9 @@ select pg_temp.ok((select count(*)=0 from public.profiles where user_id='0000000
 reset role;
 set local role anon;
 select pg_temp.expect_sqlstate('select public.read_my_profile()','42501','anonymous RPC denied') as check;
+reset role;
+set local role service_role;
+select pg_temp.expect_sqlstate('select public.read_my_profile()','42501','service role has no profile RPC grant') as check;
 reset role;
 select pg_temp.ok((select relrowsecurity from pg_class where oid='turni_private.profile_details'::regclass),'private RLS enabled') as check;
 select pg_temp.ok((select first_name='Nome' from turni_private.profile_details where user_id='00000000-0000-4000-8000-000000000001'),'private names kept separately') as check;

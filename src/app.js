@@ -81,6 +81,7 @@ export async function authenticateCloud(email, password) {
 }
 export async function refreshCloudSession() {
   // Background refresh must not silently discard a cloud draft or its replay context.
+  if (accountUi?.hasPendingProfileChanges?.()) return { ok: false, code: 'operation-pending' };
   if (manualRecoveryController?.cloudInsert.needsExitConfirmation() || cloudCreateUi?.needsExit() || editRecoveryController?.cloudEdit.hasUncertainOutcome() || editRecoveryController?.cloudEdit.needsExitConfirmation()) return { ok: false, code: 'operation-pending' };
   return authenticationAvailable() ? authenticationLifecycle.refresh() : { ok: false, code: 'operation-pending' };
 }
@@ -202,6 +203,14 @@ const stateOperationCoordinator = {
 function guardCalendarInterface(event) {
   if (!calendarInterfaceBlocked && !calendarInterfaceSuspended) {
     if (canMutateCalendar()) return;
+    // Opening the already authorized catalog is a read action, not a calendar
+    // mutation. Keep the exception on its real toggle inside the rendered list.
+    const catalogToggle = event.target.closest?.('[data-calendar-menu]');
+    const catalogContext = capturePersistenceContext();
+    if (catalogToggle?.type === 'button' && catalogToggle.dataset.calendarAction === undefined
+      && catalogContext?.backend === 'supabase' && typeof catalogContext.userId === 'string' && catalogContext.userId
+      && !coordinator.busy && !catalogToggle.disabled
+      && document.getElementById('calendarManagementList').contains(catalogToggle)) return;
     const creation = event.target.closest?.('#createCalendarFromSettings, #cloudCreateOutcome');
     if (creation && capturePersistenceContext()?.backend === 'supabase') return;
     if (canInsertActiveCloudShift()) {
@@ -353,7 +362,7 @@ function showCalendar() {
   document.getElementById('cloudEmptyCalendar').hidden = !empty;
   document.getElementById('calendarContentCard').hidden = empty;
   document.getElementById('calendar').hidden = empty;
-  if (empty) document.getElementById('dayDetail').hidden = true;
+  document.getElementById('dayDetail').hidden = empty;
 }
 
 function activePanelId() {

@@ -23,6 +23,7 @@ const saveAdapterOnly = process.argv[3] === '--save-adapter-only';
 const createOnly = process.argv[3] === '--create-only';
 const createAdapterOnly = process.argv[3] === '--create-adapter-only';
 const profileOnly = process.argv[3] === '--profile-only';
+const profileChecks = profileOnly || !process.argv[3];
 if (process.argv[3] && !renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly && !profileOnly) throw new Error('Unsupported test selection.');
 const root = new URL('../../', import.meta.url);
 const runId = randomUUID();
@@ -545,7 +546,7 @@ async function cleanup() {
       (select count(*) from public.operation_receipts where actor_id in (${actorList})))::int as remaining`);
     verify(remaining[0]?.remaining === 0, 'All seven tables cleared of this run fixtures');
   }
-  if (profileOnly && users.length) {
+  if (profileChecks && users.length) {
     const remaining = await sql(`select count(*)::int as remaining from turni_private.profile_details
       where user_id in (${users.map(user => `'${user.id}'`).join(',')})`, true);
     verify(remaining[0]?.remaining === 0, 'Private synthetic profiles removed by account cleanup');
@@ -555,14 +556,14 @@ async function cleanup() {
 
 try {
   await prepare();
-  if (profileOnly) {
+  if (profileChecks) {
     const installed = await sql("select exists(select 1 from supabase_migrations.schema_migrations where version='20261222001600') as ready", true);
     verify(installed[0]?.ready === true, 'Profile migration 016 must be applied before profile fixtures');
   }
   await testUnicodeCompatibility();
   await createUsersAndFixtures();
   if (profileOnly) {
-    await testUserProfileApi({ request, users, verify });
+    await testUserProfileApi({ request, sql, users, calendars, verify });
   } else {
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly) {
     phase = 'isolated create adapter with ordinary JWTs';
@@ -601,6 +602,8 @@ try {
     await testUserPermissions();
     await testCloudReadAdapter();
     await testProfileColumnsAndRelationships();
+    phase = 'ordinary JWT private/public profile';
+    await testUserProfileApi({ request, sql, users, calendars, verify });
     await testAnonymousAndSessions();
     await testCloudSessionProvider();
     await testConsistencyAndRevocation();
