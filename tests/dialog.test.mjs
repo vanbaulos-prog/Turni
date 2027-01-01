@@ -25,6 +25,7 @@ async function setup(t) {
     removeAttribute(name) { this.attributes.delete(name); }
     focus() { document.activeElement = this; }
     showModal() { assert.ok(!this.open); this.open = true; }
+    getBoundingClientRect() { return { left: 100, right: 500, top: 100, bottom: 400 }; }
     close() {
       assert.ok(this.open);
       this.open = false;
@@ -251,4 +252,44 @@ test('annullare durante la validazione lascia funzionare la conferma successiva'
   cancel.click();
   assert.equal(await confirmation, false);
   assert.equal(ui.document.activeElement, ui.opener);
+});
+
+function backdropEvent(ui,type,x=0,y=0) {
+  const event=new Event(type,{cancelable:true});Object.assign(event,{clientX:x,clientY:y});
+  ui.modal.dispatchEvent(event);
+}
+for (const dismiss of ['secondary','escape','backdrop']) {
+  test('post-create Material dialog: '+dismiss+' closes as Stay and restores focus',async t=>{
+    const ui=await setup(t);
+    const result=ui.dialog.confirm({title:'Calendario creato. Vuoi aprirlo adesso?',primaryText:'Apri nuovo calendario',
+      secondaryText:'Resta nel calendario attuale',dismissOnBackdrop:true});
+    assert.deepEqual(ui.actions.children.map(button=>button.textContent),['Resta nel calendario attuale','Apri nuovo calendario']);
+    assert.equal(ui.document.activeElement,ui.actions.children[0]);
+    if(dismiss==='secondary')ui.actions.children[0].click();
+    if(dismiss==='escape')ui.pressEscape();
+    if(dismiss==='backdrop'){backdropEvent(ui,'pointerdown');backdropEvent(ui,'click');}
+    assert.equal(ui.modal.open,false);assert.equal(await result,false);
+    assert.equal(ui.document.activeElement,ui.opener);assert.equal(ui.modal.closeCount,1);
+  });
+}
+test('post-create backdrop requires an outside press and release for the same queued request',async t=>{
+  const ui=await setup(t);
+  const first=ui.dialog.confirm({dismissOnBackdrop:true});
+  backdropEvent(ui,'pointerdown',200,200);backdropEvent(ui,'click');assert.equal(ui.modal.open,true,'Inside-to-outside drag is not dismissal');
+  backdropEvent(ui,'pointerdown');backdropEvent(ui,'pointercancel');backdropEvent(ui,'click');assert.equal(ui.modal.open,true);
+  const second=ui.dialog.confirm({title:'Second request',dismissOnBackdrop:true});
+  backdropEvent(ui,'pointerdown');ui.pressEscape();assert.equal(await first,false);
+  backdropEvent(ui,'click');assert.equal(ui.modal.open,true);assert.equal(ui.title.textContent,'Second request');
+  backdropEvent(ui,'pointerdown');backdropEvent(ui,'click');assert.equal(await second,false);
+});
+test('general dialogs retain the previous backdrop contract unless explicitly opted in',async t=>{
+  const ui=await setup(t),result=ui.dialog.confirm({title:'Unchanged confirmation'});
+  backdropEvent(ui,'pointerdown');backdropEvent(ui,'click');assert.equal(ui.modal.open,true);
+  ui.pressEscape();assert.equal(await result,false);
+});
+test('post-create Open resolves only after native close and forwards a single primary result',async t=>{
+  const ui=await setup(t),result=ui.dialog.confirm({title:'Calendario creato. Vuoi aprirlo adesso?',
+    primaryText:'Apri nuovo calendario',secondaryText:'Resta nell’elenco',dismissOnBackdrop:true});
+  ui.actions.children[1].click();ui.actions.children[1].click();assert.equal(ui.modal.open,false);assert.equal(await result,true);
+  assert.equal(ui.modal.closeCount,1);
 });

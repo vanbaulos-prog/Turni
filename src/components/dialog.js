@@ -25,6 +25,7 @@ if (!dialogElement || !titleElement || !messageElement || !iconElement || !actio
 const requests = [];
 const motion = createMaterialDialogMotion(dialogElement);
 let activeRequest = null;
+let pressedBackdropRequest = null;
 
 function isConfirmation(type) {
   return CONFIRM_TYPES.has(type);
@@ -38,6 +39,7 @@ function completeActive(value) {
   if (!activeRequest) return;
 
   const request = activeRequest;
+  pressedBackdropRequest = null;
   activeRequest = null;
   request.resolve(value);
 
@@ -51,6 +53,7 @@ function cancellationResult(request) {
 
 function finish(value, request = activeRequest) {
   if (!request || activeRequest !== request || request.settling) return;
+  pressedBackdropRequest = null;
   const cancelled = cancellationResult(request);
 
   // If external code has already closed the dialog, its close event owns the
@@ -198,6 +201,21 @@ function processQueue() {
   }
 }
 
+function isRequestedBackdrop(event, request = activeRequest) {
+  if (!request || request.options.dismissOnBackdrop !== true || !dialogElement.open || event.target !== dialogElement
+    || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return false;
+  const rect = dialogElement.getBoundingClientRect?.();
+  return !!rect && (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom);
+}
+dialogElement.addEventListener('pointerdown', event => {
+  pressedBackdropRequest = isRequestedBackdrop(event) ? activeRequest : null;
+});
+dialogElement.addEventListener('pointercancel', () => { pressedBackdropRequest = null; });
+dialogElement.addEventListener('click', event => {
+  const request = pressedBackdropRequest; pressedBackdropRequest = null;
+  if (request && request === activeRequest && isRequestedBackdrop(event, request)) finish(undefined, request);
+});
+
 dialogElement.addEventListener('cancel', event => {
   event.preventDefault();
   finish();
@@ -214,7 +232,7 @@ dialogElement.addEventListener('close', () => {
 
 /**
  * Opens a queued Turni dialog.
- * @param {{type?: string, title?: string, message?: string, primaryText?: string, secondaryText?: string}} options
+ * @param {{type?: string, title?: string, message?: string, primaryText?: string, secondaryText?: string, dismissOnBackdrop?: boolean}} options
  * @returns {Promise<boolean>} true for the primary action, false for cancel/close.
  */
 export function showDialog(options = {}) {

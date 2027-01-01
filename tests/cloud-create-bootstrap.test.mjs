@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createApplicationCloud } from '../src/services/application-cloud.js';
 import { createApplicationPersistence } from '../src/services/persistence.js';
 import { applyCalendarPermissions, canEditCloudShift } from '../src/services/calendar-permissions.js';
 import { createCloudCalendarInterface } from '../src/components/cloud-calendar-create.js';
 import { createDefaultShiftTypes } from '../src/services/storage.js';
+import { createOperationCoordinator } from '../src/services/operation-coordinator.js';
+import { activateCloudCalendar } from '../src/services/context-publication.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -240,7 +243,9 @@ test('create facade: unconfigured provider fails closed; absent optional router 
   assert.equal((await boundary.cloudCreate.prepareCreateAttempt({ name: 'No adapter' })).code, 'cloud-create-unavailable');
 });
 
-function attachCreationUI(f, { prompt = async () => 'UI synthetic', confirm = async () => false, publish, openCreatedCalendar, hasActiveCalendar } = {}) {
+const createdQuestion = 'Calendario creato. Vuoi aprirlo adesso?';
+const creationChoices = ui => ui.dialogs.filter(options => options.title === createdQuestion);
+function attachCreationUI(f, { prompt = async () => 'UI synthetic', confirm = async () => false, publish, openCreatedCalendar, hasActiveCalendar, run, canStart } = {}) {
   const nodes = new Map(), events = new Map(), catalog = [];
   const document = { activeElement: null, getElementById(id) {
     if (!nodes.has(id)) nodes.set(id, { id, hidden: false, disabled: false, isConnected: true, textContent: '',
@@ -250,6 +255,7 @@ function attachCreationUI(f, { prompt = async () => 'UI synthetic', confirm = as
   const dialogs = [], ui = createCloudCalendarInterface({ document, boundary: f.boundary,
     initialTypes: createDefaultShiftTypes,
     openCreatedCalendar, hasActiveCalendar,
+    run, canStart,
     dialog: { prompt: options => { dialogs.push(options); return prompt(options); }, confirm: options => { dialogs.push(options); return confirm(options); } },
     publishCatalog: value => { if (publish) publish(value); catalog.splice(0, catalog.length, ...value); },
     pageTarget: { addEventListener: (type, fn) => events.set(type, fn) }
@@ -270,38 +276,122 @@ test('create UI: real provider/router receipt and rereads publish catalog only, 
   assert.match(u.node('cloudCreateMessage').textContent, /Calendario creato/);
 });
 
-test('create UI: confirmed reread offers opening or staying; opening never repeats creation', async () => {
+test('create UI: confirmed reread opens a one-shot dialog; Open immediately invokes safe switching without another creation', async () => {
   const f = fixture(); await f.login(); f.select(D); const opened = [];
-  const u = attachCreationUI(f, { openCreatedCalendar: async id => { opened.push(id); }, hasActiveCalendar: () => true });
-  await u.ui.start(); assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, false);
-  assert.equal(u.node('cloudCreateStay').textContent, 'Resta nel calendario attuale');
-  assert.deepEqual(opened, [], 'A second calendar must never auto-open after creation');
+  const u = attachCreationUI(f, { confirm: async () => true,
+    openCreatedCalendar: async id => { opened.push(id); }, hasActiveCalendar: () => true });
+  await u.ui.start();
+  assert.deepEqual(opened, [C]);
+  assert.equal(creationChoices(u).length, 1);
+  assert.equal(creationChoices(u)[0].primaryText, 'Apri nuovo calendario');
+  assert.equal(creationChoices(u)[0].secondaryText, 'Resta nel calendario attuale');
   const count = f.writes.length;
-  await u.node('cloudCreateOpen').click(); assert.deepEqual(opened, [C]); assert.equal(f.writes.length, count);
-  u.node('cloudCreateStay').click(); assert.equal(u.node('cloudCreateOpen').hidden, true);
+  await u.ui.read(); await u.ui.verify(); await u.ui.refreshCatalog(); u.ui.sync();
+  assert.equal(creationChoices(u).length, 1); assert.equal(f.writes.length, count);
+  assert.equal(u.nodes.has('cloudCreateOpen'), false); assert.equal(u.nodes.has('cloudCreateStay'), false);
 });
 
-test('create UI: first calendar offers opening only after receipt and successful reread', async () => {
+test('create UI: first calendar Stay in list dismisses the dialog and never selects automatically', async () => {
   const f = fixture(); await f.login();
-  const u = attachCreationUI(f, { openCreatedCalendar: async () => {}, hasActiveCalendar: () => false });
-  assert.equal(u.node('cloudCreateOpen').hidden, true); await u.ui.start();
-  assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(u.node('cloudCreateStay').hidden, false);
-  assert.equal(u.node('cloudCreateStay').textContent, 'Resta nell’elenco');
-  const before = f.boundary.applicationContext.getContext();
-  u.node('cloudCreateStay').click();
+  let opens = 0;
+  const u = attachCreationUI(f, { openCreatedCalendar: async () => { opens++; }, hasActiveCalendar: () => false });
+  const before = f.boundary.applicationContext.getContext(); await u.ui.start();
+  assert.equal(creationChoices(u).length, 1); assert.equal(creationChoices(u)[0].secondaryText, 'Resta nell’elenco');
   assert.deepEqual(f.boundary.applicationContext.getContext(), before);
-  assert.equal(u.node('cloudCreateOpen').hidden, true);
+  assert.equal(opens, 0); assert.equal(u.node('createCalendarFromSettings').disabled, false);
+});
+
+test('create UI: each confirmed creation, including the second, asks once; markup has no permanent choice', async () => {
+  const f = fixture(); await f.login(); f.select(D); let opens = 0;
+  const u = attachCreationUI(f, { openCreatedCalendar: async () => { opens++; } });
+  const before = f.boundary.applicationContext.getContext();
+  await u.ui.start(); await u.ui.refreshCatalog(); await u.ui.start(); await u.ui.refreshCatalog();
+  assert.equal(creationChoices(u).length, 2); assert.equal(f.writes.length, 2); assert.equal(opens, 0);
+  assert.deepEqual(f.boundary.applicationContext.getContext(), before);
+  assert.doesNotMatch(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), /id="cloudCreate(?:Open|Stay)"/);
+});
+
+test('create UI: Open releases the creation coordinator before the actual guarded activation', async () => {
+  const f = fixture(); await f.login(); f.select(D);
+  const coordinator = createOperationCoordinator(), state = { activeCalendarId: D, shifts: {}, shiftTypes: [] }, catalog = [];
+  let u, switches = 0;
+  u = attachCreationUI(f, { run: work => coordinator.run(work), canStart: () => !coordinator.busy,
+    confirm: async options => { assert.equal(options.title, createdQuestion); assert.equal(coordinator.busy, false); return true; },
+    openCreatedCalendar: async id => {
+      assert.equal(coordinator.busy, false);
+      const operation = await coordinator.run(async () => {
+        assert.equal(await u.ui.confirmExit(), true, 'Opening must not veto its own draft/context guards');
+        await activateCloudCalendar({state,catalog,boundary:f.boundary,calendarId:id}); switches++;
+      });
+      assert.equal(operation.started, true);
+      u.document.activeElement = {isConnected:true,id:'activeCalendarName'};
+    } });
+  await u.ui.start();
+  assert.equal(state.activeCalendarId, C); assert.equal(state.calendarRevision, 0); assert.equal(switches, 1);
+  assert.equal(f.writes.length, 1); assert.equal(u.document.activeElement.id, 'activeCalendarName');
+});
+
+test('create UI: an explicit Open may be canceled by the draft guard without losing the draft or repeating the choice', async () => {
+  const f = fixture(); await f.login(); f.select(D); const draft = { '2026-12-01': ['pending'] }, before = structuredClone(draft);
+  const original = f.boundary.applicationContext.getContext(); let attempts = 0, discarded = 0, guard, u;
+  u = attachCreationUI(f, {confirm:async()=>true,openCreatedCalendar:async()=>{
+    attempts++;
+    if (await guard([{hasPendingChanges:()=>draft['2026-12-01'].length>0}],{})) f.select(C);
+  }});
+  const app = readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
+  const source = app.slice(app.indexOf('async function confirmPendingCalendarChange('),app.indexOf('async function activateCalendar('));
+  guard = new Function('cloudCreateUi','confirmDiscardChanges',`${source}; return confirmPendingCalendarChange;`)
+    (u.ui,async()=>{discarded++;return false;});
+  await u.ui.start(); await u.ui.refreshCatalog();
+  assert.equal(attempts,1);assert.equal(discarded,1);assert.equal(creationChoices(u).length,1);assert.deepEqual(draft,before);
+  assert.deepEqual(f.boundary.applicationContext.getContext(),original);assert.equal(f.writes.length,1);
+});
+
+for (const change of ['account','calendar','provider','logout']) {
+  test('create UI: '+change+' while the choice is open cannot activate the old calendar', async()=>{
+    const f=fixture();await f.login();f.select(D);const entered=deferred(),decision=deferred();let opens=0;
+    const u=attachCreationUI(f,{confirm:async()=>{entered.resolve();return decision.promise;},openCreatedCalendar:async()=>{opens++;}});
+    const pending=u.ui.start();await entered.promise;
+    if(change==='account')await f.login('b');
+    if(change==='calendar')f.select(D);
+    if(change==='provider')f.boundary.applicationContext.useLocal();
+    if(change==='logout')await f.cloud.signOut();
+    u.ui.contextChanged();const nextFocus={isConnected:true,id:'new-context'};u.document.activeElement=nextFocus;
+    decision.resolve(true);await pending;
+    assert.equal(opens,0);assert.equal(f.writes.length,1);assert.equal(creationChoices(u).length,1);
+    assert.equal(u.document.activeElement,nextFocus,'Late choice must not restore focus into the previous account');
+  });
+}
+
+test('create UI: pending choice deduplicates clicks and keeps Stay focus while preserving the original session',async()=>{
+  const f=fixture();await f.login();f.select(D);const entered=deferred(),decision=deferred();let opens=0;
+  const u=attachCreationUI(f,{confirm:async()=>{entered.resolve();return decision.promise;},openCreatedCalendar:async()=>{opens++;}});
+  const original=f.boundary.applicationContext.getContext(),pending=u.ui.start();await entered.promise;
+  assert.equal(u.node('createCalendarFromSettings').disabled,true);
+  await u.ui.start();await u.ui.read();await u.ui.verify();await u.ui.refreshCatalog();
+  assert.equal(f.writes.length,1);assert.equal(creationChoices(u).length,1);
+  decision.resolve(false);await pending;
+  assert.equal(opens,0);assert.deepEqual(f.boundary.applicationContext.getContext(),original);
+  assert.equal(u.document.activeElement,u.node('createCalendarFromSettings'));assert.equal(u.node('createCalendarFromSettings').disabled,false);
+});
+
+test('create UI: a dialog presentation failure keeps confirmed creation and never repeats RPC or choice',async()=>{
+  const f=fixture();await f.login();let opens=0;
+  const u=attachCreationUI(f,{confirm:async()=>{throw new Error('controlled dialog failure');},openCreatedCalendar:async()=>{opens++;}});
+  await u.ui.start();assert.equal(u.ui.getStatus(),'success');assert.equal(opens,0);
+  assert.match(u.node('cloudCreateMessage').textContent,/dall’elenco/);
+  await u.ui.refreshCatalog();await u.ui.read();assert.equal(f.writes.length,1);assert.equal(creationChoices(u).length,1);
 });
 
 test('create UI: unread receipt and changed account cannot open a stale new calendar', async () => {
   const f = fixture(); await f.login(); f.select(D); let opens = 0;
   f.controls.catalog = () => { throw new Error('simulated read failure'); };
   const u = attachCreationUI(f, { openCreatedCalendar: async () => { opens++; } });
-  await u.ui.start(); assert.equal(u.ui.getStatus(), 'unread'); assert.equal(u.node('cloudCreateOpen').hidden, true);
+  await u.ui.start(); assert.equal(u.ui.getStatus(), 'unread'); assert.equal(creationChoices(u).length, 0);
   const count = f.writes.length; f.controls.catalog = null; await u.ui.read();
-  assert.equal(u.node('cloudCreateOpen').hidden, false); assert.equal(f.writes.length, count);
-  await f.login('b'); u.ui.contextChanged(); await u.node('cloudCreateOpen').click();
-  assert.equal(opens, 0); assert.equal(u.node('cloudCreateOpen').hidden, true); assert.equal(f.writes.length, count);
+  assert.equal(creationChoices(u).length, 1); assert.equal(f.writes.length, count);
+  await f.login('b'); u.ui.contextChanged(); await u.ui.read();
+  assert.equal(opens, 0); assert.equal(creationChoices(u).length, 1); assert.equal(f.writes.length, count);
 });
 
 test('create UI: canceled prompt never allocates or sends; certain duplicate offers explicit corrected name', async () => {
@@ -329,13 +419,16 @@ test('create UI: uncertain outcome has only original replay; catalog refresh and
   await u.ui.start(); assert.equal(f.writes.length, 1);
   gate.resolve(); await pending;
   assert.equal(u.ui.getStatus(), 'uncertain'); assert.equal(u.catalog.length, 0);
+  assert.equal(creationChoices(u).length, 0);
   assert.equal(u.node('createCalendarFromSettings').disabled, true); assert.equal(u.node('cloudCreateVerify').hidden, false);
   const unload = { preventDefault() { this.prevented = true; } }; u.events.get('beforeunload')(unload);
   assert.equal(unload.prevented, true);
   await u.ui.refreshCatalog(); assert.equal(u.catalog[0].id, C);
+  assert.equal(creationChoices(u).length, 0, 'Catalog presence alone must not trigger the success question');
   assert.equal(u.ui.getStatus(), 'uncertain'); await u.ui.start(); assert.equal(f.writes.length, 1);
   await u.ui.verify(); assert.equal(u.ui.getStatus(), 'success');
   assert.equal(f.writes.length, 2); assert.equal(f.writes[0].body, f.writes[1].body); assert.equal(f.ids(), 1);
+  assert.equal(creationChoices(u).length, 1);
   assert.equal(u.document.activeElement, u.node('createCalendarFromSettings'));
 });
 
@@ -343,12 +436,16 @@ test('create UI: confirmed but unread permits only read recovery, never a second
   const f = fixture(); await f.login(); const u = attachCreationUI(f);
   f.controls.catalog = () => { throw new Error('controlled read failure'); };
   await u.ui.start(); assert.equal(u.ui.getStatus(), 'unread');
+  assert.equal(creationChoices(u).length, 0);
   assert.match(u.node('cloudCreateMessage').textContent, /Calendario creato/);
   assert.equal(u.node('cloudCreateVerify').hidden, true); assert.equal(u.node('cloudCreateRead').hidden, false);
   assert.equal(u.node('createCalendarFromSettings').disabled, true);
   await u.ui.start(); await u.ui.read(); assert.equal(f.writes.length, 1); assert.equal(u.ui.getStatus(), 'unread');
+  assert.equal(creationChoices(u).length, 0);
   f.controls.catalog = null; await u.ui.read();
   assert.equal(u.ui.getStatus(), 'success'); assert.equal(f.writes.length, 1); assert.equal(u.catalog[0].id, C);
+  assert.equal(creationChoices(u).length, 1);
+  await u.ui.read(); await u.ui.refreshCatalog(); assert.equal(creationChoices(u).length, 1);
 });
 
 test('create UI: exit explains possible remote commit, cancel preserves replay and panel navigation retains it', async () => {

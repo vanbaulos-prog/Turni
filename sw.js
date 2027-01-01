@@ -1,4 +1,4 @@
-const CACHE_NAME = 'turni-gloria-v92';
+const CACHE_NAME = 'turni-gloria-v93';
 const APP_SCOPE = new URL(self.registration.scope);
 const APP_DOCUMENT = new URL('./', APP_SCOPE);
 const APP_DOCUMENT_ALIAS = new URL('./index.html', APP_SCOPE);
