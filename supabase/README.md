@@ -795,3 +795,29 @@ Restano UI di autenticazione, collaudo browser/Android/PWA, scadenza naturale, r
 ### Verifica Account v61
 
 Regressione riferita dall'utente: 871/871, zero fallimenti. Aggiunti cinque casi mirati alla registrazione (trasporto, input, errori sanitizzati, doppio invio, validazione form). Esecuzione pendente. Prima di abilitare il recupero occorre definire callback PKCE o token hash monouso, URL consentiti, gestione sessione di recupero isolata e aggiornamento password; non usare token in cache o log. Google e Apple differiti. Collaudo reale: verificare conferma email, login, logout, tema, tastiera, focus, reduced motion e PWA installata. Non dichiarare completato il recupero o il collaudo senza esito.
+### Tipologie ed eliminazione turno — client v94
+
+Non richiedono una migrazione aggiuntiva: riutilizzano `save_calendar_snapshot` (014) e i validatori privati 007–012. Nessuna modifica alle migrazioni applicate 001–017. Il test locale `014a_type_and_delete_flows.sql` verifica creazione/versione/archiviazione/riattivazione/rimozione di tipologie, eliminazione per ID, storia invariata, rollback e replay; viene incluso automaticamente dal runner completo.
+
+Il runner Data API include `support/type-delete-api-cases.mjs` nel percorso `--snapshot-save-only` e nella regressione completa. Tutte le prove di accesso usano JWT ordinari; SQL amministrativo solo per relazioni sintetiche, revoca e pulizia tramite il runner esistente. La risposta persa è simulata scartando una risposta HTTP reale, non è un guasto fisico di rete. Questi nuovi test sono predisposti, **non eseguiti**. Nessun dry run o push SQL necessario per distribuire il client v94. Contratto e procedura manuale in `docs/cloud-plan.md`, §68.
+
+Correzione del collaudo v94: l’utente riferisce arresto nella matrice permessi su `owner reads expected operation_receipts scope`, con 370 controlli precedenti e `cleanupComplete:true`; non è un esito positivo dell’intera suite. Il nuovo flusso tipi/turni lascia fino al cleanup finale ricevute proprie degli account sintetici creati nella stessa esecuzione. La vecchia query actor-only le contava insieme alla ricevuta riservata della matrice. Ora lettura e tentativi DML della matrice usano l’ID operazione riservato e tutti gli attori di fixture; la risposta deve contenere esattamente una riga, con autore uguale al JWT e ID operazione atteso. Non si filtrano righe lato client: un leak RLS continua a fallire. Grant, policy, controlli delle colonne private, cleanup e dati applicativi invariati; nessuna cancellazione aggiunta. Regressione locale senza rete in `tests/api-receipt-scope.test.mjs`, scritta senza eseguirla. Il collaudo remoto resta da ripetere a cura dell’utente.
+
+### Audit integrale del runner v94, dopo il secondo arresto
+
+Esiti comunicati prima dell’audit: 185 mirati, 1507 applicativi e 1247 SQL locali superati; seconda suite Data API interrotta su `owner adapter catalog scope`, fase read adapter, con 483 controlli precedenti e cleanup riuscito. Nessuna pubblicazione della v94 ancora confermata. La causa è la composizione delle fasi sullo stesso gruppo di nuovi account sintetici: calendari/ricevute lasciati dalle fasi precedenti, non dati preesistenti di utenti reali. Audit completo e tabella delle fasi in `docs/cloud-plan.md`, §69.
+
+I cataloghi di read adapter, provider, create adapter/RPC e azioni ora sono confrontati integralmente per ID e accesso atteso su tutte le fixture tracciate. Non si ignorano righe estranee o proprietari non autorizzati; omonimi selezionati per ID solo dopo il confronto completo. Revoca non significa catalogo necessariamente vuoto, cambio account non significa necessariamente una sola riga. Matrice base rafforzata con identità esatte oltre ai conteggi; snapshot principale vincolato a ID/origine. Nessuna modifica alle policy o alle migrazioni.
+
+Il cleanup finale verifica marcatore Auth/email/ID del run e proprietà degli ID tracciati prima dei DELETE; rifiuta account precedenti, calendari altrui o calendari posseduti ma non tracciati. Ripete la guardia nella transazione di cancellazione. Non rimuove dati reali o ricevute di altri autori. Nessun comando remoto eseguito dall’assistente; nuovo cleanup e suite completa ancora da collaudare. Nessuna nuova cache o build necessaria per questo audit del solo runner.
+
+Nuovo supporto puro `tests/support/api-fixture-scope.mjs` e regressione locale `../tests/api-fixture-scope.test.mjs`, inclusa la fase read del runner con adattatore effettivo e trasporto controllato. Test scritti **senza eseguirli**. Un solo ciclo locale e poi una sola suite completa sul progetto già collegato, senza ripetizioni dei selettori:
+
+```powershell
+node --test tests/api-fixture-scope.test.mjs tests/api-receipt-scope.test.mjs tests/cloud-create-adapter-probe.test.mjs tests/cloud-save-adapter-probe.test.mjs
+node --test
+# Solo dopo risultati locali positivi; $supabaseCli è il binario già configurato.
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Esito atteso: `result:passed` **e** `cleanupComplete:true`; il totale dei controlli cambia per le nuove asserzioni e non va confrontato con una costante. Nessuna migrazione o dry run richiesti. Le simulazioni locali non dimostrano RLS ospitata, fault fisici di rete o assenza di residui nel database remoto.

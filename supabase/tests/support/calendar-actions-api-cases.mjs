@@ -3,7 +3,7 @@ import { createCloudReadAdapter } from '../../../src/services/cloud-read-adapter
 import { createCloudCalendarActions } from '../../../src/services/cloud-calendar-actions.js';
 
 /** Ordinary JWTs prove all access. SQL only prepares scoped synthetic fixtures/faults and checks cleanup. */
-export async function testCalendarActionsApi({ request, sql, users, verify, trackCalendar, adapterOptions }) {
+export async function testCalendarActionsApi({ request, sql, users, verify, trackCalendar, adapterOptions, assertCatalog }) {
   const [owner,editor,viewer,stranger] = users;
   const create = await request('/rest/v1/rpc/create_calendar',{method:'POST',token:owner.token,
     body:{p_operation_id:randomUUID(),p_name:'Actions '+randomUUID(),p_shift_types:[{id:'D',code:'D',description:'Synthetic',color:'#123456'}]}});
@@ -61,6 +61,8 @@ export async function testCalendarActionsApi({ request, sql, users, verify, trac
   verify(bodies.length===mutationCount,'Real confirmed action recovers only reads, not another mutation');
   verify(recovered.ok && recovered.refresh.ok && recovered.revision===3 && bodies.at(-1)===bodies.at(-2),'Adapter rename replay keeps identical payload and rereads');
   verify(recovered.data.snapshot.calendar.name==='Adapter '+id,'Catalog and snapshot agree after rename');
+  verify(recovered.data.snapshot.calendar.id===id,'Renamed snapshot retains the requested fixture identity');
+  await assertCatalog(recovered.data.catalog, owner.id, 'Rename recovery full catalog has exact tracked access');
   adapter.releaseCalendarAction(renamed);
   const changedPayload=await mutation('rename',owner,renamed.operationId,2,'Different');
   verify(changedPayload.status===409,'Operation ID cannot be reused with another rename payload');
@@ -89,6 +91,7 @@ export async function testCalendarActionsApi({ request, sql, users, verify, trac
   const deleted=await adapter.replayCalendarAction(deletion);
   verify(deleted.ok && deleted.revision===4 && deleted.refresh.ok && bodies.at(-1)===bodies.at(-2),'Delete replay confirms once and reads a remaining calendar');
   verify(!deleted.data.catalog.some(row=>row.id===id),'Deleted calendar absent from refreshed catalog');
+  await assertCatalog(deleted.data.catalog, owner.id, 'Delete recovery catalog preserves other authorized fixtures only');
   verify((await mutation('delete',owner,deletion.operationId,4)).status===409,'Delete ID payload mismatch denied');
   const erased=await sql(`select
     (select count(*)::int from public.shifts where calendar_id='${id}') as shifts,

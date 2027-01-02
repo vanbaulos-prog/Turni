@@ -8,7 +8,7 @@ export function createCreateAdapterProbeTransport(options) {
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 
 // Test-only composition. Real Auth/JWT/adapter/Data API; no admin client in adapter.
-export async function testCloudCreateAdapterApi({ request, sql, users, verify, trackCalendar, adapterOptions }) {
+export async function testCloudCreateAdapterApi({ request, sql, users, verify, trackCalendar, adapterOptions, assertCatalog }) {
   verify(adapterOptions.publishableKey.startsWith('sb_publishable_'), 'Create adapter receives a publishable key only');
   verify(users.every(user => uuid(user.id)), 'Create-adapter synthetic actor IDs validated');
   const [owner, editor, viewer, stranger] = users;
@@ -35,7 +35,15 @@ export async function testCloudCreateAdapterApi({ request, sql, users, verify, t
     return prepared.attempt;
   };
   const send = (adapter, attempt, replay = false) => {
-    const task = replay ? adapter.replayCreateAttempt(attempt) : adapter.createCalendar(attempt);
+    const task = (async () => {
+      const result = await (replay ? adapter.replayCreateAttempt(attempt) : adapter.createCalendar(attempt));
+      if (result.ok && result.outcome === 'confirmed') {
+        trackCalendar(result.calendarId);
+        if (result.refresh?.ok) await assertCatalog(result.data.catalog, adapter.getContext().userId,
+          'Creator full catalog matches all tracked fixture access');
+      }
+      return result;
+    })();
     writes.push(task); return task;
   };
   const confirmed = (adapter, result) => result.ok && result.outcome === 'confirmed' && adapter.isCurrent(result)
@@ -45,6 +53,7 @@ export async function testCloudCreateAdapterApi({ request, sql, users, verify, t
     const response = await request(`/rest/v1/operation_receipts?select=calendar_id,result&actor_id=eq.${user.id}&operation_id=eq.${operation}`, { token: user.token });
     verify(response.status === 200 && Array.isArray(response.data) && response.data.length === 1
       && uuid(response.data[0].calendar_id), 'Ordinary actor reads exactly one committed operation receipt');
+    trackCalendar(response.data[0].calendar_id);
     return response.data[0];
   };
   const snapshot = (user, id) => request('/rest/v1/rpc/read_calendar_snapshot', {
@@ -88,8 +97,10 @@ export async function testCloudCreateAdapterApi({ request, sql, users, verify, t
     verify(!mismatch.ok && mismatch.code === 'operation-id-reused' && mismatch.outcome === 'rejected'
       && mismatch.receipt === undefined, 'Another adapter instance cannot reuse a committed ID with a different payload');
     verify((await receiptFor(owner, main.operationId)).calendar_id === id, 'Payload collision did not alter the original receipt');
+    const ownHomonyms = new Map();
     for (const user of [editor, viewer, stranger]) {
       const adapter = byRole.get(user.role), own = await send(adapter, prepare(adapter, name, []));
+      ownHomonyms.set(user.id, own.calendarId);
       verify(confirmed(adapter, own) && own.refresh.ok && own.calendarId !== id
         && own.data.catalog.some(row => row.id === own.calendarId && row.ownerId === user.id && row.role === 'owner'),
         `${user.role} on another calendar creates a separately owned homonym through the actual adapter`);
@@ -104,9 +115,11 @@ export async function testCloudCreateAdapterApi({ request, sql, users, verify, t
     await sql(`insert into public.calendar_members(calendar_id,user_id,role) values('${id}','${editor.id}','viewer'); select true as synthetic_sharing_ready;`);
     const sharedReader = makeAdapter(); await link(sharedReader, editor);
     const visible = await send(sharedReader, prepare(sharedReader, 'Catalog ' + run, []));
+    const homonymIds = new Set([id, ownHomonyms.get(editor.id)]);
+    const twins = visible.data?.catalog.filter(row => homonymIds.has(row.id)) ?? [];
     verify(confirmed(sharedReader, visible) && visible.refresh.ok
-      && visible.data.catalog.filter(row => row.name === name).length === 2
-      && new Set(visible.data.catalog.filter(row => row.name === name).map(row => row.ownerId)).size === 2,
+      && twins.length === 2 && twins.every(row => row.name === name)
+      && new Set(twins.map(row => row.ownerId)).size === 2,
       'Reread catalog preserves same-name calendars of different owners after sharing');
 
     const lost = prepare(ownerAdapter, 'Loss ' + run), issuedBeforeLoss = operations.size;
@@ -120,13 +133,16 @@ export async function testCloudCreateAdapterApi({ request, sql, users, verify, t
       && probe.sentBodies(lost.operationId).length === 1, 'Initial send method cannot silently retry an uncertain create');
     const committed = await receiptFor(owner, lost.operationId);
     const persisted = await snapshot(owner, committed.calendar_id);
-    verify(persisted.status === 200 && persisted.data?.revision === 0, 'Ordinary JWT sees committed revision zero before client replay');
+    verify(persisted.status === 200 && persisted.data?.calendar.id === committed.calendar_id && persisted.data.revision === 0, 'Ordinary JWT sees committed revision zero before client replay');
     const replay = await send(ownerAdapter, lost, true);
     verify(confirmed(ownerAdapter, replay) && replay.refresh.ok && replay.calendarId === committed.calendar_id,
       'Explicit adapter replay recovers the historical receipt and reads the actual created calendar');
     const bodies = probe.sentBodies(lost.operationId);
     verify(bodies.length === 2 && bodies[0] === bodies[1] && operations.size === issuedBeforeLoss, 'Replay preserved exact serialized body and operation ID');
-    await send(ownerAdapter, lost, true); await ownerAdapter.readCreatedCalendar(lost);
+    await send(ownerAdapter, lost, true);
+    const readAgain = await ownerAdapter.readCreatedCalendar(lost);
+    verify(readAgain.ok && readAgain.refresh.ok, 'Confirmed create can repeat only its rereads');
+    await assertCatalog(readAgain.data.catalog, owner.id, 'Repeated create reread preserves exact catalog scope');
     verify(probe.sentBodies(lost.operationId).length === 2, 'Confirmed attempt never dispatches another creation RPC');
     verify((await receiptFor(owner, lost.operationId)).calendar_id === committed.calendar_id, 'One historical receipt remains after repeated recovery reads');
 
@@ -146,6 +162,7 @@ export async function testCloudCreateAdapterApi({ request, sql, users, verify, t
     const reread = await readFailureAdapter.readCreatedCalendar(readAttempt);
     verify(confirmed(readFailureAdapter, reread) && reread.refresh.ok && reread.calendarId === createdButUnread.calendarId
       && probe.sentBodies(readAttempt.operationId).length === 1, 'Read-only recovery succeeds without repeating the committed RPC');
+    await assertCatalog(reread.data.catalog, owner.id, 'Recovered create reread retains unrelated authorized fixtures only');
 
     const switching = makeAdapter(); await link(switching, owner);
     const late = prepare(switching, 'Switch ' + run), gate = probe.holdResponseFor(late.operationId);

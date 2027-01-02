@@ -278,6 +278,14 @@
     </section>
 
     <section id="editPanel" class="panel" aria-label="Modifica turno">
+      <div id="deleteCloudOutcome" class="card" hidden role="group" aria-label="Proposta eliminazione turno cloud">
+        <p id="deleteCloudStatus" role="status" aria-live="polite" tabindex="-1"></p>
+        <button id="deleteCloudVerify" class="outline-btn" type="button" hidden>Verifica esito</button>
+        <button id="deleteCloudRealign" class="outline-btn" type="button" hidden>Riallinea proposta</button>
+        <button id="deleteCloudSend" class="danger-btn" type="button" hidden>Elimina turno proposto</button>
+        <button id="deleteCloudCancel" class="secondary-btn" type="button" hidden>Annulla proposta</button>
+        <button id="deleteCloudReload" class="outline-btn" type="button" hidden>Ricarica e rileggi calendario</button>
+      </div>
       <div class="card" id="editCloudOutcome" hidden>
         <h3 id="editCloudOutcomeTitle" tabindex="-1">Esito del salvataggio cloud</h3>
         <p id="editCloudOutcomeStatus" role="status" aria-live="polite" aria-atomic="true"></p>
@@ -350,6 +358,14 @@
     </section>
 
     <section id="configPanel" class="panel" aria-label="Configurazione turnistica">
+      <div id="typeCloudOutcome" class="card" hidden role="group" aria-label="Proposta tipologie cloud">
+        <p id="typeCloudStatus" role="status" aria-live="polite" tabindex="-1"></p>
+        <button id="typeCloudVerify" class="outline-btn" type="button" hidden>Verifica esito</button>
+        <button id="typeCloudRealign" class="outline-btn" type="button" hidden>Riallinea proposta</button>
+        <button id="typeCloudSend" class="primary-btn" type="button" hidden>Salva proposta</button>
+        <button id="typeCloudCancel" class="secondary-btn" type="button" hidden>Annulla proposta</button>
+        <button id="typeCloudReload" class="outline-btn" type="button" hidden>Ricarica e rileggi calendario</button>
+      </div>
       <div class="card">
         <h2 id="configTitle" tabindex="-1">Configura turnistica</h2>
         <p class="panel-intro">Crea e gestisci le tipologie di turno. Puoi scegliere una sigla, una descrizione e un colore, eliminare quelle mai utilizzate oppure archiviare quelle già usate.</p>

@@ -169,7 +169,7 @@ function createApplicationStateCoordinator(getController) {
   };
   return new Function('document', 'createOperationCoordinator', 'getController', `
     const calendarInterfaceBlocked = false, calendarInterfaceSuspended = false;
-    const editRecoveryController = null, cloudCreateUi = null, backupUi = null;
+    const editRecoveryController = null, configRecoveryController = null, cloudCreateUi = null, backupUi = null;
     const manualRecoveryController = { cloudInsert: { syncOutcome: () => getController()?.cloudInsert.syncOutcome() } };
     const closeDayDetail = () => {};
     ${source}
@@ -1210,7 +1210,7 @@ async function beginConfirmedManualFinish() {
   return { finishing };
 }
 
-function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {}, cloudBoundaryFactory, pageTarget, reloadPage, enableCloudEdit = false } = {}) {
+function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {}, cloudBoundaryFactory, pageTarget, reloadPage, enableCloudEdit = false, enableCloudChanges=false } = {}) {
   resetTestDom();
   const date = '2026-12-01';
   const state = {
@@ -1229,7 +1229,7 @@ function setupEdit({ persistCalendar, recoverConflict, showCalendar = () => {}, 
   const coordinator = createOperationCoordinator();
   const saveActiveCalendar = createActiveCalendarSaver(state, persistCalendar);
   const cloudBoundary = cloudBoundaryFactory?.(state);
-  const controller = createEditController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict, { cloudBoundary, pageTarget, reloadPage, enableCloudEdit });
+  const controller = createEditController(state, saveActiveCalendar, showCalendar, coordinator, recoverConflict, { cloudBoundary, pageTarget, reloadPage, enableCloudEdit, enableCloudChanges });
   return { state, coordinator, date, controller, saveActiveCalendar, cloudBoundary };
 }
 
@@ -4182,7 +4182,7 @@ test('una conferma di inserimento manuale di A non salva la nuova bozza di B', a
 });
 
 // v71: controller integration only; no cloud command is bound to the UI.
-async function setupCloudEditController({ rpc, role = 'owner', pageTarget, reloadPage, readSnapshot, enableCloudEdit = false } = {}) {
+async function setupCloudEditController({ rpc, role = 'owner', pageTarget, reloadPage, readSnapshot, enableCloudEdit = false, enableCloudChanges=false, showCalendar } = {}) {
   const user = '11111111-1111-4111-8111-111111111111';
   const otherUser = '22222222-2222-4222-8222-222222222222';
   const calendar = '33333333-3333-4333-8333-333333333333';
@@ -4196,14 +4196,14 @@ async function setupCloudEditController({ rpc, role = 'owner', pageTarget, reloa
       return rpc ? rpc(reply) : reply({ ok: true, revision: 1 });
     } });
   await adapter.setSession({ accessToken: 'a', userId: user });
-  const context = setupEdit({ persistCalendar: () => assert.fail('Legacy/local save must not receive cloud draft'), pageTarget, reloadPage, enableCloudEdit,
+  const context = setupEdit({ persistCalendar: () => assert.fail('Legacy/local save must not receive cloud draft'), pageTarget, reloadPage, enableCloudEdit, enableCloudChanges, showCalendar,
     cloudBoundaryFactory(state) {
       state.activeCalendarId = calendar; state.calendarRevision = 0;
       const applicationContext = createApplicationContext({ cloudProvider: adapter });
       const router = createPersistenceRouter({ applicationContext, local: {}, cloud: {}, cloudSaveAdapter: adapter });
       router.transition('supabase'); applicationContext.selectCalendar(applicationContext.getContext(), calendar, role);
       return { applicationContext, cloudSave: router.cloudSave,
-        persistence: { loadCalendarState: id => readSnapshot ? readSnapshot({ state, id }) : Promise.resolve(null) } };
+        persistence: { listCalendars:async()=>[{id:calendar,role}], loadCalendarState: id => readSnapshot ? readSnapshot({ state, id }) : Promise.resolve(null) } };
     } });
   context.controller.open(); await element('loadEdit').click();
   element('editStartTime').value = '09:00';
@@ -4942,4 +4942,96 @@ test('v76: choice after conflict realignment preserves the newly read baseline a
   assert.equal(prepared.proposed.startTime, '10:00'); assert.equal(element('editStartTime').value, '10:00');
   assert.equal(f.state.calendarRevision, 2); assert.equal(f.state.shifts[f.date][0].startTime, '08:00');
   assert.equal(f.bodies.length, 1); assert.equal(f.issued(), 3); assert.equal(element('saveEdit').disabled, true);
+});
+
+for(const role of ['owner','editor'])test('v94 delete controller: '+role+' confirms stable identity and returns only after receipt',async()=>{
+  let returned=0;const f=await setupCloudEditController({role,enableCloudEdit:true,enableCloudChanges:true,showCalendar:()=>{returned++;}});
+  element('editStartTime').value='08:00';f.controller.cloudEdit.syncOutcome();
+  assert.equal(element('deleteSelectedShift').hidden,false);
+  const pending=element('deleteSelectedShift').click();await confirmDangerDialog();await pending;
+  assert.equal(f.bodies.length,1);assert.deepEqual(JSON.parse(f.bodies[0]).p_shifts,{});
+  assert.equal(f.state.calendarRevision,1);assert.equal(f.state.shiftTypes.length,2);assert.equal(returned,1);
+});
+
+test('v94 delete controller: uncertainty retains selection and fields; replay deduplicates and never uses local saver',async()=>{
+  let calls=0,returned=0;
+  const f=await setupCloudEditController({enableCloudChanges:true,showCalendar:()=>{returned++;},rpc:reply=>{
+    if(++calls===1)throw new Error('simulated delivered response loss');return reply({ok:true,revision:1});
+  }});
+  element('editStartTime').value='08:00';f.controller.cloudEdit.syncOutcome();
+  const pending=element('deleteSelectedShift').click();await confirmDangerDialog();await pending;
+  assert.equal(f.controller.cloudDelete.getProposal().status,'uncertain');assert.equal(f.state.shifts[f.date][0].id,'shift-edit');
+  assert.equal(f.controller.resetTransientState(),false);assert.equal(element('deleteCloudVerify').hidden,false);
+  await Promise.all([element('deleteCloudVerify').click(),element('deleteCloudVerify').click()]);
+  assert.equal(f.bodies[0],f.bodies[1]);assert.equal(f.bodies.length,2);assert.equal(returned,1);
+});
+
+test('v94 delete controller: viewer and missing selection cannot invoke mutation',async()=>{
+  const f=await setupCloudEditController({role:'viewer',enableCloudChanges:true});
+  assert.equal(element('deleteSelectedShift').hidden,true);await element('deleteSelectedShift').click();assert.equal(f.bodies.length,0);
+});
+
+async function setupCloudTypes(options={}){
+  let f;f=await setupCloudEditController({...options,rpc:options.rpc??(reply=>reply({ok:true,revision:JSON.parse(f.bodies.at(-1)).p_expected_revision+1}))});
+  element('editStartTime').value='08:00';
+  const controller=createConfigController(f.state,()=>assert.fail('IndexedDB/local saver must not receive cloud types'),f.coordinator,undefined,{cloudBoundary:f.cloudBoundary});
+  controller.open();return {...f,config:controller};
+}
+test('v94 types controller: create/version/remove preserve referenced historical records',async()=>{
+  const f=await setupCloudTypes();
+  element('typeCode').value='X';element('typeDescription').value='Nuovo';element('typeColor').value='#abcdef';
+  await element('saveType').click();assert.equal(f.state.calendarRevision,1);assert.equal(f.state.shiftTypes.at(-1).code,'X');
+  const original=structuredClone(f.state.shiftTypes.find(t=>t.id==='M2'));
+  const edit=findButton(element('configList'),'Modifica');await edit.click();element('typeDescription').value='Nuova versione';
+  const version=element('saveType').click();await confirmPrimaryDialog('Crea una nuova versione');await version;
+  assert.deepEqual(f.state.shiftTypes.find(t=>t.id==='M2'),{...original,archived:true});
+  assert.equal(f.state.shifts[f.date][0].typeId,'M2');assert.equal(f.state.calendarRevision,2);
+  const unused=f.state.shiftTypes.find(t=>t.id==='M3');
+  const before=f.state.shiftTypes.length;
+  // Find by contextual accessible name, not the first action in the list.
+  const buttons=()=>element('configList').querySelectorAll('[data-focus-id]');
+  const remove=buttons().find(b=>b.getAttribute('data-focus-id')===unused.id && b.getAttribute('data-focus-action')==='delete');
+  const deletion=remove.click();await confirmPrimaryDialog('Elimina tipologia');await deletion;
+  assert.equal(f.state.shiftTypes.length,before-1);assert.equal(f.state.calendarRevision,3);
+  assert.equal(f.bodies.length,3);assert.equal(element('typeCloudVerify').hidden,true);
+});
+test('v94 types controller: replay preserves subsequent fields and blocks another save',async()=>{
+  let count=0;const f=await setupCloudTypes({rpc:reply=>{if(++count===1)throw new Error('controlled uncertainty');return reply({ok:true,revision:1});}});
+  element('typeCode').value='X';element('typeDescription').value='Tentativo';element('typeColor').value='#abcdef';
+  await element('saveType').click();assert.equal(f.config.cloudTypes.getProposal().status,'uncertain');
+  element('typeDescription').value='Modifica successiva';await element('saveType').click();assert.equal(f.bodies.length,1);
+  await element('typeCloudVerify').click();assert.equal(f.state.calendarRevision,1);assert.equal(element('typeDescription').value,'Modifica successiva');
+  assert.equal(f.config.hasPendingChanges(),true);assert.equal(f.bodies[0],f.bodies[1]);
+});
+
+test('v94 types controller/router: conflict cancel preserves fields; explicit rebase keeps remote shifts without automatic send',async()=>{
+  let calls=0;
+  const f=await setupCloudTypes({rpc:reply=>++calls===1?controllerConflict(reply):reply({ok:true,revision:3}),
+    readSnapshot:input=>{
+      const snapshot=controllerRemoteSnapshot(input);
+      snapshot.shifts['2026-12-03']=[{id:'remote-only',kind:'all-day',typeId:'M3'}];return snapshot;
+    }});
+  element('typeCode').value='X';element('typeDescription').value='Proposta';element('typeColor').value='#abcdef';
+  await element('saveType').click();assert.equal(f.config.cloudTypes.getProposal().status,'conflict');
+  const before=structuredClone(f.state),old=f.config.cloudTypes.getProposal().operationId;
+  const cancelled=f.config.cloudTypes.realign();await waitForDialogTitle('Riallinea proposta');
+  await element('appDialogActions').children[0].click();await cancelled;
+  assert.deepEqual(f.state,before);assert.equal(element('typeDescription').value,'Proposta');
+  const rebase=f.config.cloudTypes.realign();await confirmPrimaryDialog('Riallinea proposta');await rebase;
+  assert.notEqual(f.config.cloudTypes.getProposal().operationId,old);assert.equal(f.bodies.length,1);
+  assert.equal(f.state.calendarRevision,2);assert.equal(f.state.shifts['2026-12-03'][0].id,'remote-only');
+  await element('typeCloudSend').click();assert.equal(f.state.calendarRevision,3);
+  assert.equal(f.state.shifts['2026-12-03'][0].id,'remote-only');assert.equal(f.state.shiftTypes.at(-1).code,'X');
+});
+
+test('v94 types controller/router: late receipt after account change cannot publish types or revision',async()=>{
+  let release;
+  const f=await setupCloudTypes({rpc:reply=>new Promise(resolve=>{release=()=>resolve(reply({ok:true,revision:1}));})});
+  element('typeCode').value='X';element('typeDescription').value='Old account';element('typeColor').value='#abcdef';
+  const before=structuredClone(f.state.shiftTypes),saving=element('saveType').click();
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof release,'function');
+  await f.adapter.setSession({accessToken:'b',userId:f.otherUser});
+  release();await saving;
+  assert.deepEqual(f.state.shiftTypes,before);assert.equal(f.state.calendarRevision,0);
+  assert.equal(f.config.cloudTypes.getProposal(),null);
 });

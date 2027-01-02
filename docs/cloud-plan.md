@@ -3090,3 +3090,105 @@ node --test
 ```
 
 Prova browser dopo build/pubblicazione dell’utente: primo calendario senza selezione → attendere ricevuta/rilettura → Resta nell’elenco; seconda creazione con calendario attivo → Resta mantiene attivo/bozza, Apri esegue il cambio e le eventuali conferme. Ripetere Esc e click sul backdrop, pressione dentro/trascinamento fuori, doppio clic sulla primaria, tastiera, smartphone/PWA e reduced motion. Su errore di lettura non deve esserci domanda di apertura finché Riprova caricamento non riesce; su incertezza solo Verifica esito. Cambio account durante una richiesta non deve mostrare o aprire dati vecchi. Non devono rimanere bottoni Apri/Resta nella pagina. Queste prove, focus nativo e screen reader restano non eseguiti dall’assistente; usare soltanto calendari sintetici e pulizia circoscritta del §66.
+
+## 68. Tipologie cloud ed eliminazione di turni esistenti — v94
+
+### Stato e audit del contratto
+
+Si parte da v93 approvata dall’utente, branch `5.-feature/sviluppo-cloud`, HEAD `9756761`; checkout inizialmente pulito. Nessun nuovo esito numerico attribuito alla v93. Questo intervento scrive test ma non li esegue: nessuna build, controllo sintattico, browser/server, email, fixture remota, migrazione remota, commit o push.
+
+**Non serve una migrazione 018.** La RPC `save_calendar_snapshot` della 014, tramite preparazione 013, legge il vecchio snapshot sotto lock e applica 007–012 prima della scrittura atomica con revisione/ricevuta. La 011 protegge contenuti e identità delle tipologie referenziate dal vecchio/nuovo snapshot e le versioni archiviate; consente archiviazione/riattivazione compatibile e nuove versioni con ID distinto. La 012 permette la rimozione di voci e la compattazione dell’ordine senza trasformare turni storici invariati in nuovi candidati di sovrapposizione. Nessuna modifica alle migrazioni 001–017, ai grant o alle scritture dirette negate.
+
+Precisazione importante: nel contratto locale `isUsed` significa presenza di riferimenti nei turni attuali, non “utilizzata almeno una volta nella vita”. La 011 segue questo perimetro. Dopo l’eliminazione dell’ultimo riferimento, una tipologia attiva può risultare inutilizzata in una successiva operazione; una versione archiviata resta protetta. Non viene inventato un registro storico permanente né una migrazione dei dati.
+
+Prima dell’intervento il controller Tipologie passava dal salvataggio locale e assegnava temporaneamente la lista allo stato; Elimina turno era nascosto nel cloud e usava la cancellazione locale. Ora i rami cloud costruiscono l’intento senza mutare lo stato prima della ricevuta. I rami IndexedDB conservano le API e le regole esistenti.
+
+### Contratto implementato
+
+- Capability specifiche owner/editor, identità account/calendario attivo e revisione valida; `canWrite` generico resta falso. Viewer, sessione assente e catalogo senza selezione non accedono alle azioni. Tipologie nelle Impostazioni conserva il controller e le protezioni del modulo.
+- Creazione, modifica in loco se non referenziata, nuova versione se usata, archiviazione, riattivazione se sigla disponibile e rimozione di tipologia attiva inutilizzata seguono le scelte locali. ID della nuova versione stabile nel tentativo; gli altri tipi e i turni restano nello snapshot completo. Le versioni archiviate non sono rimosse o riscritte.
+- Elimina turno conferma data/tipologia/orario e conserva ID/data dell’elemento. Toglie soltanto quell’ID, elimina la chiave del giorno solo se vuota, conserva tipologie e altre giornate (anche notturni adiacenti). Il server decide il conflitto sulla revisione, non il client.
+- Custode comune `cloud-snapshot-change`: intento e snapshot clonati, revisione e handle immutabili in memoria, invio deduplicato. Dati/revisione vengono pubblicati una volta sola solo con ricevuta valida e contesto/base ancora correnti. Una ricevuta confermata con base locale cambiata richiede lettura esplicita, senza riscrittura.
+- Incertezza: disponibili solo Verifica esito con ID/payload originali e uscita protetta. Nessun nuovo tentativo, annullamento della richiesta remota o successo presunto. Campi successivi conservati; il replay non li incorpora. Anche Elimina è bloccato se la modifica dello stesso turno è già incerta.
+- Conflitto certo: Riallinea proposta rilegge catalogo/ruolo e snapshot, descrive base, dati remoti e intento nel dialogo esistente. Annulla non adotta nulla. Conferma adotta la base letta e prepara un nuovo ID, senza invio. Turno eliminato/spostato, tipologia divenuta usata/archiviata, ID o sigla incompatibili bloccano la proposta invece di ricreare dati. L’utente annulla la proposta conservando i campi e la corregge. Un turno cambiato ma ancora nello stesso giorno può essere eliminato solo dopo il confronto e una successiva azione esplicita “Elimina turno proposto”.
+- Cambi di contesto invalidano pubblicazione, confronto e risposte tardive. Il custode controlla anche la firma della base durante le letture. Un’altra bozza aperta in Inserimento/Modifica/Tipologie blocca l’avvio delle nuove azioni finché non viene risolta esplicitamente; non è scartata in silenzio.
+- Campi modificati durante l’attesa restano disponibili. Le tipologie non cambiano questi valori al completamento; la loro baseline viene aggiornata al record confermato. Elimina non riporta automaticamente al calendario se nel frattempo sono cambiati i campi. Altrimenti riusa il ritorno contestuale/focus già presente.
+- Uscita, cambio calendario/account e logout richiedono le guardie esistenti. Uscire da un’incertezza perde l’handle in memoria ma non annulla un possibile commit: rimane un recupero Ricarica nello stesso contesto e non si prepara un nuovo intento da quel recupero. Reload non persiste bozza, handle o ricevute client; richiede rilettura prima di proseguire. Nessuna nuova persistenza di dati o credenziali.
+
+### Interfaccia, focus e motion
+
+Due regioni statiche di recupero per Tipologie ed Elimina, stato live e comandi nativi: Verifica esito, Riallinea proposta, Salva proposta/Elimina turno proposto, Annulla proposta, Ricarica. Niente nuova animazione: conferme e confronti usano W-D del §8.11 della specifica motion al pin Material Web esistente. Blur, tinte, tastiera, reduced motion e Shared Axis/Fade Through degli editor conservati. Se un comando di recupero scompare dopo risposta valida, focus sullo stato visibile, salvo dialogo aperto; ricostruzione delle tipologie conserva il servizio di focus esistente. Verifica nativa ancora necessaria.
+
+Cache `turni-gloria-v94`, 69 risorse precache: aggiunti i soli moduli servizio/componente comuni. Attivazione differita, esclusioni Auth/recovery e strategia rete/cache non cambiano.
+
+### Test predisposti e unico ciclo locale
+
+`tests/cloud-snapshot-change.test.mjs`: builder, storia, identità, input invariato, ricevuta/replay/doppio clic, conflitto e adozione esplicita, target scomparso/divenuto usato, revisione/base cambiata, ruolo/account/logout, recupero dopo uscita incerta e perdita handle. `tests/manual-types.test.mjs`: controller effettivi con router/adattatore e trasporto controllato per gestione tipi e cancellazione, conferma, selezione, ritorno, replay e campi successivi. Permessi e Service Worker aggiornati; la regressione calendar-selector resta nel ciclo.
+
+`supabase/tests/014a_type_and_delete_flows.sql` è un **test, non una migrazione**: flussi di tipi/turni sulla RPC esistente, riferimenti storici, vecchie sovrapposizioni invariate, revisione, rollback, replay e DML negato. Auto-incluso nel runner completo. `support/type-delete-api-cases.mjs` è incluso nel runner Data API completo e in `--snapshot-save-only`, con JWT ordinari, owner/editor/viewer/estraneo/anonimo, revoca e ricevuta storica, ID riusato con payload diverso e pulizia tramite il runner esistente. La risposta persa viene simulata dal consumatore dopo HTTP riuscito; non misura un guasto fisico di rete né contesa fra transazioni indipendenti.
+
+Eseguire una volta in locale, con `$sqlTools` già configurato come nei collaudi precedenti:
+
+```powershell
+node --test tests/cloud-snapshot-change.test.mjs tests/manual-types.test.mjs tests/calendar-permissions.test.mjs tests/calendar-selector.test.mjs tests/service-worker.test.mjs
+node supabase/tests/run-local.mjs $sqlTools
+node --test
+```
+
+Per isolare un eventuale errore SQL: `node supabase/tests/run-local.mjs $sqlTools 014a_type_and_delete_flows.sql`. Non occorrono dry run o push SQL: nessuna migrazione nuova. Il collaudo Data API predisposto resta da eseguire a cura dell’utente sul progetto di sviluppo con la configurazione esterna già esistente; nessun esito remoto nuovo dichiarato.
+
+### Prova browser ancora necessaria e limiti
+
+Usare solo un calendario sintetico dedicato. Owner/editor: creare un tipo, usarlo in un turno (anche notturno), modificarlo confermando nuova versione, verificare il riferimento storico, archiviare/riattivare liberando prima la sigla, eliminare un tipo attivo non usato. Eliminare un turno fra più voci e l’ultimo del giorno: gli altri ID/giorni e i tipi devono restare. Provare annullamento, focus e ritorno al giorno. Viewer/nessun calendario non devono avere comandi mutativi.
+
+Con due account autorizzati, avanzare la revisione sull’altro client prima dell’invio: confronto esplicito, annullamento senza perdita e nuovo tentativo solo dopo conferma. Se il target remoto è scomparso non deve essere ricreato. Verificare incertezza solo con fault controllato: stesso ID/body, nessun invio nuovo, campi successivi conservati, uscita/reload con avviso di possibile commit. Non equiparare DevTools offline a perdita certa della sola risposta dopo commit.
+
+Ripetere doppio clic, cambio account/calendario/logout durante attesa, tastiera e focus nativo, smartphone/PWA, reduced motion e annunci con screen reader. Queste prove e le misure di prestazione non sono eseguite dall’assistente. Pulire solo il calendario sintetico con il percorso cloud autorizzato; la tombstone/ricevute minime restano secondo 017, nessuna pulizia fisica dei dati reali. Confronti di dati e campi restano in memoria: chiusura/reload non promettono recupero della proposta. Le revoche effettive sono fatte rispettare dalla RPC; la UI non riceve notifiche realtime dei cambi di ruolo.
+
+## 69. Audit completo del runner Data API v94 — fixture composte e cleanup
+
+### Esiti comunicati e causa
+
+La v94 non è ancora pubblicata. L’utente comunica **185 test mirati, 1507 applicativi e 1247 controlli SQL locali superati** prima di questo audit. La suite Data API completa si è interrotta prima su `owner reads expected operation_receipts scope` (370 controlli precedenti), poi su `owner adapter catalog scope` nella fase `isolated cloud adapter with ordinary user JWTs` (483 controlli precedenti); entrambe le esecuzioni hanno riferito `cleanupComplete:true`. Sono esiti parziali, non un collaudo completo positivo. I nuovi test di questo audit non sono stati eseguiti dall’assistente.
+
+Gli account non sono riutilizzati: ogni run crea quattro identità con email sintetica contenente un run UUID e marcatore Auth `turni_step2_run`. Il nuovo helper tipi/eliminazione lascia fino alla pulizia finale un calendario proprietario con relazione viewer e ricevute di create/save; revoca invece la relazione editor prima di terminare. Le precedenti fasi di creazione, snapshot, adattatori e rinomina hanno pulizie intermedie proprie, ma la loro presenza non autorizza il runner successivo a presumere cataloghi di dimensioni fisse. I dati aggiuntivi individuati sono della **stessa esecuzione**, non ricevute o calendari di utenti preesistenti. Non occorre cancellarli prima della matrice.
+
+### Audit della sequenza e correzioni
+
+| Fase | Ambito e verifica |
+| --- | --- |
+| Preflight / ICU | Conteggi di metadati (RLS, migrazioni specifiche, grant, confronti Unicode), non assunzioni sul numero totale di dati. Conservati. |
+| Adattatore creazione / RPC create | Operazioni e nomi casuali propri; snapshot e ricevute già indirizzati per ID. Tracciamento anticipato dei calendari confermati; tutti i cataloghi riletti confrontati integralmente, anche dopo replay e recupero delle sole letture. Omonimi individuati per i due ID attesi, non per il solo nome. |
+| Adattatore save / RPC snapshot / rename | Target UUID propri, revisioni e ricevute per operazione, fault con nomi e condizioni sintetici; pulizie intermedie per target generati o calendario scoperto da ricevuta propria e proprietario sintetico. Nessuna assunzione di database globalmente vuoto trovata. Conservati. |
+| Tipologie/eliminazione v94 | Calendario tracciato e ricevute legittimamente conservati fino al finally del runner. Nessuna cancellazione preventiva per adattarsi ai vecchi conteggi. |
+| Matrice JWT | Filtri sui quattro calendari/account di base; ricevute sul solo ID operazione riservato della matrice mantenendo tutti gli autori nel filtro. Oltre ai conteggi esatti, confronto di identità per profili, calendari, membri, tipi, turni e inviti; autore/operazione per le ricevute. Una sostituzione con una riga altrui dello stesso numero fallisce. |
+| Adattatore read | Rimossi conteggi globali fissi di owner/editor/viewer/estraneo. Confronto dell’intero catalogo con tutte le fixture tracciate e gli accessi correnti. Omonimi: confronto completo prima della selezione dei due ID; revoca: deve sparire il target revocato, non gli eventuali calendari propri indipendenti. Cambio account: confronto completo del nuovo contesto. Snapshot coerente deve avere anche ID e origine ICS della fixture richiesta. |
+| Profili/relazioni | Query per user ID; revoche e seconde relazioni sui soli calendari base, con ripristino esplicito. La nuova fase tipi ha già revocato l’editor, quindi non falsifica la prova dell’ultima relazione. Nessun conteggio globale da ampliare. |
+| Azioni calendario | Target, rollback, ricevute, tombstone e revisioni propri. Cataloghi delle riletture di rinomina/cancellazione controllati integralmente; snapshot rinominato deve mantenere l’ID richiesto. |
+| Anonimo / lifecycle Auth | Privilegi negati conservati; filtri della matrice allineati anche per le prove anonime. Cataloghi del provider prima/dopo refresh confrontati integralmente. Login/logout e invalidazione delle risposte tardive non cambiano. |
+| Coerenza snapshot / revoca finale | Scritture amministrative solo sulla fixture base per una revisione atomica; letture con JWT viewer. Query dei turni dopo revoca già limitata ai calendari base. Conservata. |
+
+Il controllo comune legge via SQL **solo i metadati delle fixture tracciate** (proprietario, nome, revisione, tombstone e membri) e calcola in JavaScript l’accesso atteso: proprietario corrente oppure membership corrente, escludendo tombstone. Non chiama il helper RLS per costruire la risposta attesa. Le prove sono le risposte ottenute con JWT ordinari, confrontate senza filtraggio lato client: tutti gli ID, ruoli, proprietari, nomi e revisioni devono coincidere, senza duplicati. La matrice base mantiene inoltre aspettative indipendenti esplicite sulle fixture seminate. Un calendario estraneo alla prova restituito a un account appena creato è un errore, non una riga ignorata. Il database può contenere dati preesistenti, ma tali account sintetici non hanno relazioni legittime verso di essi.
+
+### Sicurezza della pulizia
+
+Il tracciamento accetta solo UUID e non usa nomi per autorizzare la cancellazione. Prima di qualunque DELETE finale, il runner rilegge gli account Auth e verifica ID, email sintetica esatta e marcatore del run; verifica poi che ogni calendario esistente tracciato appartenga agli attori sintetici e che non vi siano calendari posseduti da essi fuori dal registro. Un ID HTTP errato di un proprietario reale, un account di un altro run o un calendario non tracciato **blocca** la pulizia; non viene eliminato automaticamente.
+
+La transazione di cleanup blocca le righe candidate e ripete la guardia di ambito prima dei DELETE. Turni, tipi, membri, inviti e calendari sono limitati agli ID tracciati; le ricevute sono limitate agli autori appena verificati come sintetici (incluse quelle delle fasi precedenti). Auth viene eliminato soltanto per gli account verificati; controlli successivi confermano assenza nelle tabelle pubbliche, Auth e, dove previsto, profili privati. I finally degli helper mantengono le pulizie ristrette ai propri target generati o alle ricevute/operazioni sintetiche. Non vengono cancellati ricevute, account o calendari reali per far tornare un’asserzione.
+
+Se l’accesso amministrativo manca, un’origine non è verificabile o la guardia trova un ambito inatteso, `cleanupComplete` deve restare falso e il resoconto indica soltanto il run ID per un’ispezione circoscritta. Non viene promesso un recupero automatico di fixture non tracciate dopo guasti arbitrari. Non è stato eseguito alcun comando remoto durante l’audit.
+
+### Regressioni predisposte e ciclo unico
+
+`tests/api-fixture-scope.test.mjs`: sequenza composta con calendari di fasi precedenti, omonimi fra proprietari, revoca con calendario proprio ancora valido, cambio account, ricevute pregresse, cataloghi con righe esterne o sostituite a conteggio invariato, matrice base, tombstone, controllo del piano/SQL di cleanup e rifiuto di account vecchi/ID esterni/dati non tracciati. Un caso attraversa il codice effettivo di `testCloudReadAdapter` con il vero adattatore e trasporto locale controllato; non importa né avvia il runner remoto. Restano le regressioni di `tests/api-receipt-scope.test.mjs` e dei probe di rete simulati.
+
+Un solo ciclo locale, poi **una sola esecuzione completa Data API**, senza ripetere separatamente i selettori:
+
+```powershell
+node --test tests/api-fixture-scope.test.mjs tests/api-receipt-scope.test.mjs tests/cloud-create-adapter-probe.test.mjs tests/cloud-save-adapter-probe.test.mjs
+node --test
+# Solo dopo esiti locali positivi, con il percorso CLI già configurato:
+node supabase/tests/run-api.mjs $supabaseCli
+```
+
+Non serve ripetere migrazioni/dry run o build: nessun cambiamento SQL/RLS, applicativo, precache o cache v94. I precedenti 1247 controlli SQL restano l’esito riferito, non una nuova esecuzione. Il numero Data API aumenterà per le nuove asserzioni: atteso `result:passed` insieme a `cleanupComplete:true`, non un totale fisso. I test locali controllati non certificano la risposta effettiva del server, la concorrenza fisica di rete o il nuovo cleanup remoto: questi restano da confermare nel singolo collaudo completo a cura dell’utente. Nessun test, build, controllo sintattico, server/browser, comando remoto, commit o push eseguito dall’assistente.

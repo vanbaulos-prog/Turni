@@ -3047,6 +3047,8 @@ for (const mode of ['light', 'dark', 'system']) {
 }
 
 test('elenco ordina i turni senza modificare lo snapshot e offre inserimento nel mese vuoto', async t => {
+  // January 2027 must be a non-current month for this first-day assertion.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 15, 12).getTime() });
   const { element } = await setupCalendarCreation(t, 'monthly-list');
   const { renderCalendarView, changeMonth } = await import('../src/components/calendar.js');
   const state = {
@@ -3080,6 +3082,30 @@ test('elenco ordina i turni senza modificare lo snapshot e offre inserimento nel
   assert.equal(element('calendar').children[1].dataset.emptyAdd, '');
   assert.deepEqual(state.shifts, before);
 });
+
+for (const view of ['month', 'list']) {
+test(`periodi: ${view} entrando nel mese corrente seleziona oggi, non il primo giorno`, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2027, 0, 2, 12).getTime() });
+  const { element } = await setupCalendarCreation(t, `current-month-${view}`);
+  const { renderCalendarView, changeMonth } = await import('../src/components/calendar.js');
+  const state = {
+    calendarView: view, selectedKey: '2026-12-15', shownYear: 2026, shownMonth: 11,
+    shifts: {}, shiftTypes: createDefaultShiftTypes()
+  };
+  renderCalendarView(state);
+  if (view === 'month') calendarDayButtons(element('calendar')).find(day => day.dataset.calendarDate === state.selectedKey).focus();
+  else element('next').focus();
+  changeMonth(state, 1);
+  assert.equal(state.selectedKey, '2027-01-02');
+  assert.equal(state.shownYear, 2027); assert.equal(state.shownMonth, 0);
+  if (view === 'month') assert.equal(document.activeElement.dataset.calendarDate, '2027-01-02');
+  else {
+    assert.equal(element('calendar').children[1].dataset.calendarDate, '2027-01-02');
+    assert.equal(document.activeElement, element('next'));
+  }
+  assert.deepEqual(state.shifts, {});
+});
+}
 
 test('la vista settimanale mostra i turni e naviga senza modificare lo snapshot', async t => {
   const { element } = await setupCalendarCreation(t, 'weekly-render');
@@ -3167,6 +3193,7 @@ test('il dettaglio conserva identità, orari e tipologie storiche dei singoli tu
 });
 
 test('la griglia mantiene selezione e focus distinti e aggiorna solo il dettaglio', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 15, 12).getTime() });
   const { element, localId, before } = await setupCalendarCreation(t, 'grid-keyboard');
   const { renderCalendar, changeMonth } = await import('../src/components/calendar.js');
   const state = {
@@ -3656,6 +3683,7 @@ for (const view of ['month', 'week', 'list']) {
 }
 
 test('periodi: confini anno, febbraio bisestile e ritorno al mese corrente conservano le regole esistenti', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 15, 12).getTime() });
   const { element, prepared: motion } = await setupCalendarCreation(t, 'period-date-boundaries', {
     prepare: element => enableViewAndIndicatorMotion(t, element)
   });

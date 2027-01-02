@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 // Ordinary JWTs exercise every RPC/ACL assertion. SQL is fixture/rollback/cleanup only.
-export async function testCreateCalendarApi({ request, sql, users, verify, trackCalendar, reservedOperationId }) {
+export async function testCreateCalendarApi({ request, sql, users, verify, trackCalendar, reservedOperationId, assertCatalog }) {
   const [owner, editor, viewer, stranger] = users;
   const run = randomUUID(), operations = new Set(), created = new Set();
   const trigger = 'turni_create_fail_' + run.replaceAll('-', '');
@@ -12,6 +12,7 @@ export async function testCreateCalendarApi({ request, sql, users, verify, track
   const remember = response => {
     if (response.status === 200 && uuid(response.data?.calendarId)) {
       created.add(response.data.calendarId);
+      trackCalendar(response.data.calendarId);
     }
     return response;
   };
@@ -38,6 +39,7 @@ export async function testCreateCalendarApi({ request, sql, users, verify, track
     const catalog = await request('/rest/v1/rpc/read_calendar_catalog', { method: 'POST', token: owner.token, body: {} });
     verify(catalog.status === 200 && catalog.data.some(row => row.id === id && row.ownerId === owner.id
       && row.role === 'owner' && row.revision === 0 && row.name === name), 'Explicit catalog read discovers committed creator-owned calendar');
+    await assertCatalog(catalog.data, owner.id, 'Creation catalog excludes all unauthorized tracked calendars');
     for (const user of [editor, viewer, stranger]) {
       const inaccessible = await snapshot(user, id);
       verify(inaccessible.status === 200 && inaccessible.data === null, `${user.role} cannot read a newly private calendar`);
@@ -59,6 +61,7 @@ export async function testCreateCalendarApi({ request, sql, users, verify, track
       const ownCatalog = await request('/rest/v1/rpc/read_calendar_catalog', { method: 'POST', token: user.token, body: {} });
       verify(ownCatalog.status === 200 && ownCatalog.data.some(row => row.id === own.data.calendarId
         && row.ownerId === user.id && row.role === 'owner'), `${user.role} creation derives ownership from the ordinary JWT`);
+      await assertCatalog(ownCatalog.data, user.id, `${user.role} full creation catalog has exact fixture access`);
     }
     const anonymous = await create(null, newOperation(), 'Anon ' + run);
     verify([401,403].includes(anonymous.status) && anonymous.data?.code === '42501', 'Anonymous creation EXECUTE denied');

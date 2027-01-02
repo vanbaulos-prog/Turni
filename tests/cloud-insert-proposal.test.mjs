@@ -5,6 +5,7 @@ import { createCloudInsertProposal } from '../src/services/cloud-insert-proposal
 import { createCloudSaveAdapter } from '../src/services/cloud-save-adapter.js';
 import { createApplicationContext } from '../src/services/application-context.js';
 import { createPersistenceRouter } from '../src/services/persistence-router.js';
+import { canManageCloudTypes, canInsertCloudShift } from '../src/services/calendar-permissions.js';
 
 const user = '11111111-1111-4111-8111-111111111111';
 const otherUser = '22222222-2222-4222-8222-222222222222';
@@ -300,7 +301,24 @@ test('insert custodian remains isolated from legacy writes; UI activation is nar
   }
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
   assert.match(app, /to === 'manualPanel' && !canMutateCalendar\(\) && !canInsertActiveCloudShift\(\)/);
-  assert.match(app, /\['editPanel', 'configPanel'\]\.includes\(to\) && !canMutateCalendar\(\)/);
+  // v94 separates type-management access from the generic edit-panel entry.
+  // Exercise the real entry guards instead of requiring their former spelling.
+  const entryStart = app.indexOf('async function move(control, to, requiredFrom, origin) {');
+  const entryEnd = app.indexOf('const from = activePanelId();', entryStart);
+  assert.ok(entryStart >= 0 && entryEnd > entryStart, 'Panel-entry guards must exist');
+  const guards = app.slice(app.indexOf('{', entryStart) + 1, entryEnd);
+  const canEnter = new Function('to', 'state', 'canMutateCalendar', 'canInsertActiveCloudShift', `${guards}\nreturn true;`);
+  for (const local of [false, true]) for (const role of ['owner', 'editor', 'viewer', null]) for (const active of [false, true]) {
+    const state = { activeCalendarId: active ? calendar : null, calendarRevision: active ? 0 : null };
+    const context = { backend: 'supabase', userId: user, calendarId: active ? calendar : null, role };
+    state.canManageTypes = canManageCloudTypes(state, context);
+    const insertAllowed = canInsertCloudShift(state, context);
+    assert.equal(canEnter('manualPanel', state, () => local, () => insertAllowed) === true, local || insertAllowed);
+    assert.equal(canEnter('editPanel', state, () => local, () => insertAllowed) === true, local,
+      'Generic Modifica entry stays guarded; opening an existing cloud shift uses its distinct path');
+    assert.equal(canEnter('configPanel', state, () => local, () => insertAllowed) === true,
+      local || (active && ['owner', 'editor'].includes(role)), 'Cloud Tipologie requires an active owner/editor capability');
+  }
   assert.match(app, /cloudBoundary: applicationPersistence, enableCloudInsert: true/);
   const manual = readFileSync(new URL('../src/components/manual.js', import.meta.url), 'utf8');
   assert.match(manual, /createCloudInsertProposal/);

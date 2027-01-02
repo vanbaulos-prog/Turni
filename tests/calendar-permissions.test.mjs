@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApplicationPersistence } from '../src/services/persistence.js';
-import { applyCalendarPermissions, canEditCloudShift, canInsertCloudShift } from '../src/services/calendar-permissions.js';
+import { applyCalendarPermissions, canEditCloudShift, canInsertCloudShift, canManageCloudTypes, canDeleteCloudShift } from '../src/services/calendar-permissions.js';
 import { loadContextData } from '../src/services/context-data.js';
 import { publishContextData } from '../src/services/context-publication.js';
 
@@ -77,6 +77,20 @@ test('missing context hides write controls', () => {
   assert.equal(controls.saveEdit.disabled, true);
   assert.equal(controls.backupCard.hidden, true);
   assert.equal(controls.createCalendarFromSettings.hidden, true);
+});
+
+test('v94 types and deletion capabilities are scoped to active owner/editor and never enable general mutations',()=>{
+  for(const role of ['owner','editor','viewer']){
+    const state={activeCalendarId:'calendar',calendarRevision:0},context={backend:'supabase',userId:'actor',calendarId:'calendar',role,canWrite:false};
+    const controls={openConfig:{},calendarActionsSlot:{},backupCard:{}};
+    applyCalendarPermissions(state,context,{getElementById:id=>controls[id]});
+    assert.equal(canManageCloudTypes(state,context),role!=='viewer');assert.equal(canDeleteCloudShift(state,context),role!=='viewer');
+    assert.equal(controls.openConfig.hidden,role==='viewer');assert.equal(state.canWrite,false);
+    assert.equal(controls.backupCard.hidden,true);assert.equal(controls.calendarActionsSlot.hidden,true);
+    assert.equal(canManageCloudTypes({...state,activeCalendarId:null},context),false);
+    assert.equal(canDeleteCloudShift(state,{...context,userId:null}),false);
+    assert.equal(canInsertCloudShift({...state,cloudSnapshotChangePending:true},context),false);
+  }
 });
 
 test('empty cloud catalog publishes no previous local calendar', async () => {

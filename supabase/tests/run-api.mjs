@@ -12,6 +12,9 @@ import { testCreateCalendarApi } from './support/create-api-cases.mjs';
 import { testCloudCreateAdapterApi } from './support/cloud-create-adapter-api-cases.mjs';
 import { testUserProfileApi } from './support/profile-api-cases.mjs';
 import { testCalendarActionsApi } from './support/calendar-actions-api-cases.mjs';
+import { testTypeDeleteApi } from './support/type-delete-api-cases.mjs';
+import { receiptFixtureFilter, matchesReceiptFixtureScope } from './support/receipt-fixture-scope.mjs';
+import { fixtureIds, expectedFixtureCatalog, matchesFixtureCatalog, matchesBasePermissionRows, prepareFixtureCleanup, fixtureCleanupSql } from './support/api-fixture-scope.mjs';
 
 const executeFile = promisify(execFile);
 const projectRef = 'duksuhxqrdbzqojnbjku';
@@ -34,6 +37,7 @@ const roles = ['owner', 'editor', 'viewer', 'stranger'];
 const users = [];
 const calendars = Array.from({ length: 4 }, () => randomUUID());
 const extraFixtureCalendars = [];
+const trackCalendar = id => { fixtureIds([id]); if (!extraFixtureCalendars.includes(id)) extraFixtureCalendars.push(id); };
 const origins = Array.from({ length: 4 }, () => randomUUID());
 const operationId = randomUUID();
 const checks = [];
@@ -107,6 +111,28 @@ function scope(table) {
     ? `in.(${users.map(user => user.id).join(',')})` : calendarScope;
 }
 
+function permissionFixtureFilter(table) {
+  return table.name === 'operation_receipts'
+    ? receiptFixtureFilter(users.map(user => user.id), operationId)
+    : `${table.key}=${scope(table)}`;
+}
+
+async function catalogFixtureMetadata() {
+  const ids = fixtureIds([...calendars, ...extraFixtureCalendars]).map(id => `'${id}'`).join(',');
+  // Only test IDs; no production catalog scan, no policy helper as an oracle.
+  const rows = await sql(`select id,name,owner_id as "ownerId",revision::double precision as revision,deleted_at as "deletedAt"
+    from public.calendars where id in (${ids})`, true);
+  const members = await sql(`select calendar_id as "calendarId",user_id as "userId",role
+    from public.calendar_members where calendar_id in (${ids})`, true);
+  return { calendars: rows, members };
+}
+
+async function assertCatalogScope(data, userId, label) {
+  const fixture = await catalogFixtureMetadata();
+  const expected = expectedFixtureCatalog(fixture.calendars, fixture.members, userId);
+  verify(matchesFixtureCatalog(data, expected), label);
+}
+
 async function snapshot(user, calendar = calendars[0]) {
   return request('/rest/v1/rpc/read_calendar_snapshot', {
     method: 'POST', token: user?.token, body: { calendar }
@@ -116,7 +142,8 @@ async function snapshot(user, calendar = calendars[0]) {
 function coherent(data) {
   const revision = data?.revision;
   const description = data?.shiftTypes?.find(type => type.id === 'N')?.description;
-  return data?.calendar?.revision === revision
+  return !!data?.calendar && data.calendar.revision === revision
+    && data.calendar.id === calendars[0] && data.calendar.originId === origins[0]
     && ((revision === 7 && description === 'Notte') || description === `Notte ${revision}`);
 }
 
@@ -223,9 +250,12 @@ async function testUserPermissions() {
   console.log(JSON.stringify({ phase }));
   for (const [index, user] of users.entries()) {
     for (const table of tables) {
-      const path = `/rest/v1/${table.name}?select=${table.columns}&${table.key}=${scope(table)}`;
+      const filter = permissionFixtureFilter(table);
+      const path = `/rest/v1/${table.name}?select=${table.columns}&${filter}`;
       const response = await request(path, { token: user.token });
-      verify(response.status === 200 && Array.isArray(response.data) && response.data.length === table.counts[index],
+      verify(response.status === 200 && Array.isArray(response.data) && response.data.length === table.counts[index]
+        && (table.name === 'operation_receipts' ? matchesReceiptFixtureScope(response, user.id, operationId)
+          : matchesBasePermissionRows(table.name, response.data, users.map(actor => actor.id), calendars, index)),
         `${user.role} reads expected ${table.name} scope`);
       const changes = {
         profiles: { display_name: 'Unexpected write' }, calendars: { name: 'Unexpected write' },
@@ -233,7 +263,7 @@ async function testUserPermissions() {
         shifts: { position: 99 }, calendar_invitations: { role: 'editor' }, operation_receipts: { result: {} }
       };
       for (const method of ['POST', 'PATCH', 'DELETE']) {
-        const result = await request(`/rest/v1/${table.name}?${table.key}=${scope(table)}`, {
+        const result = await request(`/rest/v1/${table.name}?${filter}`, {
           method, token: user.token, body: method === 'DELETE' ? undefined : changes[table.name]
         });
         verify(denied(result), `${user.role} ${method} ${table.name} denied`);
@@ -274,8 +304,8 @@ async function testCloudReadAdapter() {
     const identity = await adapter.setSession({ accessToken: user.token, userId: user.id });
     verify(identity.ok && identity.data.userId === user.id, `${user.role} adapter verifies ordinary Auth identity`);
     const catalog = await adapter.listCalendars();
-    verify(catalog.ok && adapter.isCurrent(catalog) && catalog.data.length === [2, 1, 1, 1][index],
-      `${user.role} adapter catalog scope`);
+    verify(catalog.ok && adapter.isCurrent(catalog), `${user.role} adapter catalog is current`);
+    await assertCatalogScope(catalog.data, user.id, `${user.role} adapter catalog scope`);
     const entry = catalog.data.find(item => item.id === (index === 3 ? calendars[2] : calendars[0]));
     verify(entry?.ownerId === users[index === 3 ? 3 : 0].id
       && typeof entry.ownerDisplayName === 'string'
@@ -295,10 +325,12 @@ async function testCloudReadAdapter() {
     where id='${calendars[2]}'; insert into public.calendar_members(calendar_id,user_id,role)
     values ('${calendars[2]}','${users[2].id}','viewer'); select true as homonyms_ready;`);
   const homonyms = await adapters[2].listCalendars();
-  verify(homonyms.ok && homonyms.data.length === 2
-    && homonyms.data[0].name === homonyms.data[1].name
-    && new Set(homonyms.data.map(item => item.id)).size === 2
-    && new Set(homonyms.data.map(item => item.ownerId)).size === 2,
+  verify(homonyms.ok, 'Viewer homonym catalog read succeeds');
+  await assertCatalogScope(homonyms.data, users[2].id, 'Viewer complete catalog matches all tracked relationships during homonym probe');
+  const twins = homonyms.data.filter(row => [calendars[0], calendars[2]].includes(row.id));
+  verify(twins.length === 2 && twins[0].name === twins[1].name
+    && new Set(twins.map(item => item.id)).size === 2
+    && new Set(twins.map(item => item.ownerId)).size === 2,
   'Viewer adapter preserves two equal names belonging to different owners');
   await sql(`delete from public.calendar_members where calendar_id='${calendars[2]}' and user_id='${users[2].id}';
     update public.calendars set name='${originalName[0].name.replaceAll("'", "''")}' where id='${calendars[2]}';
@@ -311,8 +343,10 @@ async function testCloudReadAdapter() {
   verify(!adapters[1].isCurrent(previous), 'Known revocation invalidates previously delivered result context');
   const revokedCatalog = await adapters[1].listCalendars();
   const revokedState = await adapters[1].loadCalendarState(calendars[0]);
-  verify(revokedCatalog.ok && revokedCatalog.data.length === 0 && revokedState.ok && revokedState.data === null,
-    'Same ordinary JWT loses catalog and snapshot after membership revocation');
+  verify(revokedCatalog.ok && revokedState.ok && revokedState.data === null
+    && !revokedCatalog.data.some(row => row.id === calendars[0]),
+    'Same ordinary JWT loses revoked calendar and snapshot, retaining independently authorized calendars');
+  await assertCatalogScope(revokedCatalog.data, users[1].id, 'Revoked editor catalog retains only other authorized tracked fixtures');
   await sql(`insert into public.calendar_members(calendar_id,user_id,role)
     values ('${calendars[0]}','${users[1].id}','editor'); select true as adapter_membership_restored;`);
 
@@ -343,8 +377,8 @@ async function testCloudReadAdapter() {
   verify(!oldResult.ok && oldResult.code === 'stale-request' && !('data' in oldResult),
     'Buffered real previous-account catalog cannot publish after account switch');
   const next = await switching.listCalendars();
-  verify(next.ok && next.context.userId === users[3].id && next.data.length === 1
-    && next.data[0].ownerId === users[3].id, 'Next catalog belongs only to new real session');
+  verify(next.ok && next.context.userId === users[3].id, 'Next catalog belongs to new real session');
+  await assertCatalogScope(next.data, users[3].id, 'Next full catalog excludes previous-account and inaccessible fixtures');
   await switching.setSession(null);
   verify(!switching.isCurrent(next) && (await switching.loadCalendarState(calendars[2])).code === 'session-required',
     'Logout clears adapter context without persistent results');
@@ -418,10 +452,11 @@ async function testProfileColumnsAndRelationships() {
 async function testAnonymousAndSessions() {
   phase = 'anonymous requests and sessions';
   for (const table of tables) {
-    const response = await request(`/rest/v1/${table.name}?select=${table.columns}&${table.key}=${scope(table)}`);
+    const filter = permissionFixtureFilter(table);
+    const response = await request(`/rest/v1/${table.name}?select=${table.columns}&${filter}`);
     verify(denied(response), `anonymous ${table.name} read denied`);
     for (const method of ['POST', 'PATCH', 'DELETE']) {
-      const result = await request(`/rest/v1/${table.name}?${table.key}=${scope(table)}`, {
+      const result = await request(`/rest/v1/${table.name}?${filter}`, {
         method, body: method === 'DELETE' ? undefined : {}
       });
       verify(denied(result), `anonymous ${method} ${table.name} denied`);
@@ -494,11 +529,14 @@ async function testCloudSessionProvider() {
     verify(login.ok && login.context.userId === owner.id, 'Provider verified owner login');
     const catalog = await provider.listCalendars();
     verify(catalog.ok && catalog.data.some(row => row.id === calendars[0]), 'Provider owner catalog');
+    await assertCatalogScope(catalog.data, owner.id, 'Provider full owner catalog matches tracked fixture access');
     const state = await provider.loadCalendarState(calendars[0]);
     verify(state.ok && coherent(state.data), 'Provider owner snapshot');
     const refreshed = await provider.refresh();
     verify(refreshed.ok && refreshed.context.userId === owner.id && !provider.isCurrent(catalog), 'Real refresh invalidates old context');
-    verify(provider.isCurrent(await provider.listCalendars()), 'Refreshed session reads catalog');
+    const refreshedCatalog = await provider.listCalendars();
+    verify(provider.isCurrent(refreshedCatalog), 'Refreshed session reads catalog');
+    await assertCatalogScope(refreshedCatalog.data, owner.id, 'Refreshed catalog excludes unauthorized fixture identities');
     const ownerLogout = await provider.signOut();
     verify(ownerLogout.ok && ownerLogout.remoteRevoked, 'Provider owner logout');
     const switched = await provider.signIn(stranger.email, stranger.password);
@@ -520,15 +558,21 @@ async function testCloudSessionProvider() {
 
 async function cleanup() {
   phase = 'synthetic fixture cleanup';
+  // Verify origin before any DELETE, including Auth's cascading deletion.
+  const authUsers = [];
+  for (const user of users) {
+    const response = await request(`/auth/v1/admin/users/${user.id}`, { admin: true });
+    if (response.status !== 200) throw new Error('Cleanup refused: synthetic account identity unavailable');
+    authUsers.push(response.data?.user ?? response.data);
+  }
+  const tracked = fixtureIds([...calendars, ...extraFixtureCalendars]);
+  const fixtureCalendars = users.length ? await sql(`select id,owner_id as "ownerId" from public.calendars
+    where id in (${tracked.map(id => `'${id}'`).join(',')})
+      or owner_id in (${fixtureIds(users.map(user => user.id)).map(id => `'${id}'`).join(',')})`, true) : [];
+  const cleanupPlan = prepareFixtureCleanup({ runId, users, authUsers, trackedCalendars: tracked, calendars: fixtureCalendars });
+  if (!seeded && fixtureCalendars.length) throw new Error('Cleanup refused: unexpected calendars before fixture seed');
   if (seeded) {
-    const actorList = users.map(user => `'${user.id}'`).join(',');
-    const calendarList = [...calendars, ...extraFixtureCalendars].map(id => `'${id}'`).join(',');
-    await sql(`begin; delete from public.operation_receipts where actor_id in (${actorList});
-      delete from public.shifts where calendar_id in (${calendarList});
-      delete from public.shift_types where calendar_id in (${calendarList});
-      delete from public.calendar_members where calendar_id in (${calendarList});
-      delete from public.calendar_invitations where calendar_id in (${calendarList});
-      delete from public.calendars where id in (${calendarList}); commit; select true as cleaned;`);
+    await sql(fixtureCleanupSql(cleanupPlan));
   }
   for (const user of users) {
     const removed = await request(`/auth/v1/admin/users/${user.id}`, { method: 'DELETE', admin: true });
@@ -573,29 +617,31 @@ try {
     await testUserProfileApi({ request, sql, users, calendars, verify });
   } else if (calendarActionsOnly) {
     phase = 'ordinary JWT calendar action adapters and deletion';
-    await testCalendarActionsApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id), adapterOptions: { url: baseUrl, publishableKey: publicKey } });
+    await testCalendarActionsApi({ request, sql, users, verify, trackCalendar, assertCatalog: assertCatalogScope, adapterOptions: { url: baseUrl, publishableKey: publicKey } });
   } else {
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly) {
     phase = 'isolated create adapter with ordinary JWTs';
     console.log(JSON.stringify({ phase }));
-    await testCloudCreateAdapterApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id),
+    await testCloudCreateAdapterApi({ request, sql, users, verify, trackCalendar, assertCatalog: assertCatalogScope,
       adapterOptions: { url: baseUrl, publishableKey: publicKey } });
   }
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createAdapterOnly) {
     phase = 'ordinary JWT atomic calendar creation';
     console.log(JSON.stringify({ phase }));
-    await testCreateCalendarApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id), reservedOperationId: operationId });
+    await testCreateCalendarApi({ request, sql, users, verify, trackCalendar, assertCatalog: assertCatalogScope, reservedOperationId: operationId });
   }
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !createOnly && !createAdapterOnly) {
     phase = 'isolated save adapter with ordinary JWTs';
     console.log(JSON.stringify({ phase }));
-    await testCloudSaveAdapterApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id),
+    await testCloudSaveAdapterApi({ request, sql, users, verify, trackCalendar,
       adapterOptions: { url: baseUrl, publishableKey: publicKey } });
   }
   if (!renameOnly && !saveAttemptOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     phase = 'ordinary JWT atomic snapshot save';
     console.log(JSON.stringify({ phase }));
-    await testSnapshotSaveApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id) });
+    await testSnapshotSaveApi({ request, sql, users, verify, trackCalendar });
+    phase = 'ordinary JWT type/version/shift deletion flows';
+    await testTypeDeleteApi({ request, sql, users, verify, trackCalendar });
   }
   if (!renameOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     phase = 'ordinary JWT save preparation isolation';
@@ -606,14 +652,14 @@ try {
     phase = 'ordinary JWT atomic rename';
     console.log(JSON.stringify({ phase }));
     await testRenameApi({ request, sql, users, verify,
-      trackCalendar: id => extraFixtureCalendars.push(id), reservedOperationId: operationId });
+      trackCalendar, reservedOperationId: operationId });
   }
   if (!renameOnly && !saveAttemptOnly && !snapshotSaveOnly && !saveAdapterOnly && !createOnly && !createAdapterOnly) {
     await testUserPermissions();
     await testCloudReadAdapter();
     await testProfileColumnsAndRelationships();
     phase = 'ordinary JWT calendar action adapters and deletion';
-    await testCalendarActionsApi({ request, sql, users, verify, trackCalendar: id => extraFixtureCalendars.push(id), adapterOptions: { url: baseUrl, publishableKey: publicKey } });
+    await testCalendarActionsApi({ request, sql, users, verify, trackCalendar, assertCatalog: assertCatalogScope, adapterOptions: { url: baseUrl, publishableKey: publicKey } });
     phase = 'ordinary JWT private/public profile';
     await testUserProfileApi({ request, sql, users, calendars, verify });
     await testAnonymousAndSessions();

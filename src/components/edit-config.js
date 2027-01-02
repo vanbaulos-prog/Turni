@@ -4,7 +4,8 @@ import { createSharedAxisStepTransition, createFadeThroughTransition } from '../
 import { findShiftConflicts, getShiftInterval } from '../services/shift-utils.js';
 import { findActiveTypeCodeDuplicate, getUsableActiveTypes, isUsableTypeRecord, isValidTypeColor } from '../services/type-utils.js';
 import { createCloudEditProposal } from '../services/cloud-edit-proposal.js';
-import { canEditCloudShift } from '../services/calendar-permissions.js';
+import { canEditCloudShift, canManageCloudTypes, canDeleteCloudShift } from '../services/calendar-permissions.js';
+import { createCloudSnapshotChangeInterface } from './cloud-snapshot-change.js';
 
 function isTypeRecord(type) {
   return type !== null && typeof type === 'object' && !Array.isArray(type);
@@ -63,10 +64,12 @@ function trackCalendarOperations(state) {
 }
 
 export function createEditController(state, saveState, returnAfterDeletion, operationCoordinator, recoverConflict, {
-  cloudBoundary = null, enableCloudEdit = false, pageTarget = globalThis.window, reloadPage = () => globalThis.location?.reload()
+  cloudBoundary = null, enableCloudEdit = false, enableCloudChanges = false, beforeSnapshotChange = async()=>true,onCloudStateChange=()=>{},
+  pageTarget = globalThis.window, reloadPage = () => globalThis.location?.reload()
 } = {}) {
   const calendarOperations = trackCalendarOperations(state);
   const cloudProposal = cloudBoundary ? createCloudEditProposal({ state, boundary: cloudBoundary }) : null;
+  let cloudDelete=null;
   let cloudTask = null;
   let cloudUiTask = null;
   let confirmedCloudOperation = null;
@@ -92,12 +95,12 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   const restorePrepared = document.getElementById('restoreCloudEditProposal');
   const revisePrepared = document.getElementById('reviseCloudEditProposal');
   function hasUncertainOutcome() {
-    return cloudProposal?.getProposal()?.status === 'uncertain'
+    return cloudDelete?.hasUncertainOutcome() || cloudProposal?.getProposal()?.status === 'uncertain'
       || (!!cloudTask && wasUncertain);
   }
   function needsCloudExitConfirmation() {
     return cloudBoundary?.applicationContext.getContext()?.backend === 'supabase'
-      && (cloudProposal?.hasPendingChanges() || hasPendingEditFields());
+      && (cloudDelete?.needsExitConfirmation() || cloudProposal?.hasPendingChanges() || hasPendingEditFields());
   }
   function fieldsMatchProposal(proposal) {
     return !!proposal && proposal.date === editDateKey && proposal.shiftId === editEntryId
@@ -126,6 +129,12 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       document.getElementById('editStartTime').value, document.getElementById('editEndTime').value]);
   }
   function syncOutcome() {
+    cloudDelete?.sync();
+    const remove=document.getElementById('deleteSelectedShift');
+    if(cloudUiBlocked()) {
+      remove.hidden=!enableCloudChanges || !canDeleteCloudShift(state,cloudBoundary?.applicationContext.getContext()) || !editEntryId;
+      remove.disabled=!cloudDelete?.canStart() || !!cloudTask || ['saving','uncertain'].includes(cloudProposal?.getProposal()?.status);
+    }
     syncSaveGuard();
     if (!outcomePanel) return;
     const proposal = cloudProposal?.getProposal();
@@ -190,6 +199,10 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     syncOutcome();
   }
   function confirmCloudExit() {
+    if(cloudDelete?.needsExitConfirmation())return cloudDelete.confirmExit().then(accepted=>accepted?confirmCloudEditExitOnly():false);
+    return confirmCloudEditExitOnly();
+  }
+  function confirmCloudEditExitOnly() {
     if (cloudUiTask || cloudTask || conflictTask || proposalChoiceTask) return Promise.resolve(false);
     if (!needsCloudExitConfirmation()) return Promise.resolve(true);
     if (exitTask) return exitTask;
@@ -238,7 +251,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   const pendingDeletionIds = new Set();
 
   function hasPendingChanges() {
-    return cloudProposal?.hasPendingChanges() || pendingDeletionIds.size > 0 || hasPendingEditFields();
+    return cloudDelete?.needsExitConfirmation() || cloudProposal?.hasPendingChanges() || pendingDeletionIds.size > 0 || hasPendingEditFields();
   }
 
   function hasPendingEditFields() {
@@ -252,6 +265,8 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   function resetTransientState() {
+    if(cloudDelete?.getProposal() && cloudDelete.needsExitConfirmation())return false;
+    cloudDelete?.reset();
     // Generic same-context navigation cannot discard an unresolved cloud handle.
     if (cloudProposal?.hasPendingChanges()) return false;
     if (cloudTask || wasUncertain) outcomeLost = true;
@@ -325,7 +340,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     const fields = document.getElementById('editTimedFields');
     const isTimed = entry?.kind === 'timed';
     fields.hidden = !isTimed;
-    document.getElementById('deleteSelectedShift').hidden = !entry || cloudUiBlocked();
+    document.getElementById('deleteSelectedShift').hidden = !entry || (cloudUiBlocked() && (!enableCloudChanges || !canDeleteCloudShift(state,cloudBoundary?.applicationContext.getContext())));
     const startTime = document.getElementById('editStartTime');
     const endTime = document.getElementById('editEndTime');
     startTime.value = isTimed ? entry.startTime || '' : '';
@@ -704,7 +719,7 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
   }
 
   document.getElementById('deleteSelectedShift').addEventListener('click', async () => {
-    if (cloudUiBlocked()) return;
+    if (cloudUiBlocked()) return deleteCloudShift();
     const isCurrent = calendarOperations.capture();
     const operation = await operationCoordinator.run(async () => {
     if (!isCurrent()) return;
@@ -1189,6 +1204,35 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
     });
     pageTarget.addEventListener('pageshow', syncOutcome);
   }
+  if(cloudBoundary && enableCloudChanges) cloudDelete=createCloudSnapshotChangeInterface({document,state,boundary:cloudBoundary,prefix:'deleteCloud',dialog,
+    coordinator:operationCoordinator,pageTarget,reloadPage,beforeBegin:beforeSnapshotChange,fingerprint:fieldFingerprint,onStateChange:onCloudStateChange,
+    onRebase:()=>{
+      renderShiftEntries(state.shifts[editDateKey]??[]);
+      const current=getEntriesById(editEntryId);
+      document.getElementById('currentShift').textContent=current.length===1 && current[0].date===editDateKey
+        ? `Turno attuale: ${describeEntry(current[0].entry)}`:'Il turno selezionato non è più disponibile nella giornata aggiornata.';
+    },
+    onConfirmed:({intent,preserveFields})=>{
+      pendingDeletionIds.delete(intent.shiftId);
+      state.selectedKey=intent.date;const date=parseKey(intent.date);state.shownYear=date.getFullYear();state.shownMonth=date.getMonth();
+      if(preserveFields){syncOutcome();return;}
+      loadedEditFields=null;resetTransientState();returnAfterDeletion();
+    }});
+  async function deleteCloudShift() {
+    if(!cloudDelete?.canStart() || cloudTask || ['saving','uncertain'].includes(cloudProposal?.getProposal()?.status)
+      || !canDeleteCloudShift(state,cloudBoundary?.applicationContext.getContext()))return;
+    if(!await confirmCloudExit())return;
+    const context=cloudBoundary.applicationContext.getContext(),isCurrent=calendarOperations.capture();
+    const operation=await operationCoordinator.run(async()=>{
+      const selected=await getSelectedEntryForDeletion();if(!selected || !isCurrent())return;
+      const type=state.shiftTypes.find(item=>item.id===selected.entry.typeId);
+      if(!await dialog.danger({title:'Conferma eliminazione turno',message:`Vuoi eliminare il turno ${type?.code??selected.entry.typeId} – ${type?.description??''}, ${selected.entry.kind==='timed'?selected.entry.startTime+'–'+selected.entry.endTime:'intera giornata'} del ${formatDate(editDateKey)}?`}))return;
+      if(!isCurrent() || !cloudBoundary.applicationContext.isCurrent(context))return;
+      return {domain:'shift-delete',date:editDateKey,shiftId:selected.entry.id,beforeEntry:{...selected.entry}};
+    });
+    if(operation.result && isCurrent() && cloudBoundary.applicationContext.isCurrent(context))await cloudDelete.begin(operation.result);
+    syncOutcome();
+  }
   syncOutcome();
   const cloudEdit = Object.freeze({ prepare: prepareCloudEdit,
     save: () => sendCloudEdit(false), replay: () => sendCloudEdit(true),
@@ -1214,15 +1258,18 @@ export function createEditController(state, saveState, returnAfterDeletion, oper
       return restored;
     }
   });
-  return { open, openForShift, hasPendingChanges, resetTransientState, cloudEdit };
+  return { open, openForShift, hasPendingChanges, resetTransientState, cloudEdit, cloudDelete };
 }
 
-export function createConfigController(state, saveState, operationCoordinator, recoverConflict) {
+export function createConfigController(state, saveState, operationCoordinator, recoverConflict, {cloudBoundary=null,beforeSnapshotChange=async()=>true,onCloudStateChange=()=>{},pageTarget=globalThis.window}={}) {
   const calendarOperations = trackCalendarOperations(state);
   let editingTypeId = null;
   let loadedTypeFields = null;
   let pendingTypeIntent = null;
   let retryingPendingTypeIntent = false;
+  let cloudTypes=null;
+  const cloudMode=()=>!!cloudBoundary && cloudBoundary.applicationContext.getContext()?.backend!=='local';
+  const allowed=()=>!cloudMode() || (canManageCloudTypes(state,cloudBoundary.applicationContext.getContext()) && cloudTypes?.canStart());
 
   function readTypeFields() {
     return {
@@ -1233,7 +1280,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   function hasPendingChanges() {
-    return pendingTypeIntent !== null || hasPendingTypeFields();
+    return cloudTypes?.needsExitConfirmation() || pendingTypeIntent !== null || hasPendingTypeFields();
   }
 
   function sameTypeFields(first, second) {
@@ -1245,6 +1292,8 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   function resetTransientState() {
+    if(cloudTypes?.getProposal() && cloudTypes.needsExitConfirmation())return false;
+    cloudTypes?.reset();
     calendarOperations.reset();
     pendingTypeIntent = null;
     retryingPendingTypeIntent = false;
@@ -1450,6 +1499,16 @@ export function createConfigController(state, saveState, operationCoordinator, r
     const focusOrigin = document.activeElement;
     const focused = captureControlFocus(container);
     try {
+      if(cloudMode()) {
+        if(!allowed())return false;
+        if(intent.proposed) {
+          const visible=readTypeFields();
+          if(intent.proposed.code!==visible.code.trim() || intent.proposed.description!==visible.description.trim() || intent.proposed.color!==visible.color)return false;
+        }
+        const newType=nextTypes.find(type=>!state.shiftTypes.some(previous=>previous.id===type.id));
+        const result=await cloudTypes.begin({...intent,domain:'types',newId:newType?.id});
+        return result?.applied===true;
+      }
       const coordinated = await operationCoordinator.run(async () => {
         if (!isCurrent()) return false;
         const previousTypes = state.shiftTypes;
@@ -1626,6 +1685,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
       }
 
       item.append(color, info, actions);
+      if(cloudMode())for(const button of actions.children)button.disabled=!allowed();
       container.appendChild(item);
     });
   }
@@ -1640,6 +1700,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
     appendTypeGroup(container, 'Tipologie attive', activeTypes, false);
     appendTypeGroup(container, 'Tipologie archiviate', archivedTypes, true);
     restoreControlFocus(focused, container, document.getElementById('configTitle'));
+    if(cloudMode())document.getElementById('saveType').disabled=!allowed();
   }
 
   async function resolveEditableType(id) {
@@ -1656,6 +1717,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   async function editType(id, trigger) {
+    if(!allowed())return;
     const focusOrigin = document.activeElement;
     let isCurrent = calendarOperations.capture();
     const codeField = document.getElementById('typeCode');
@@ -1701,6 +1763,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   async function archiveType(id, isCurrent = calendarOperations.capture()) {
+    if(!allowed())return;
     if (pendingTypeIntent && !retryingPendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
@@ -1749,6 +1812,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   async function deleteUnusedType(id, isCurrent = calendarOperations.capture()) {
+    if(!allowed())return;
     if (pendingTypeIntent && !retryingPendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
@@ -1780,6 +1844,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   async function reactivateType(id, isCurrent = calendarOperations.capture()) {
+    if(!allowed())return;
     if (pendingTypeIntent && !retryingPendingTypeIntent) {
       await warnPendingTypeIntent();
       return;
@@ -1815,6 +1880,7 @@ export function createConfigController(state, saveState, operationCoordinator, r
   }
 
   document.getElementById('saveType').addEventListener('click', async () => {
+    if(!allowed())return;
     const isCurrent = calendarOperations.capture();
     if (pendingTypeIntent) {
       await warnPendingTypeIntent();
@@ -1908,5 +1974,33 @@ export function createConfigController(state, saveState, operationCoordinator, r
     await persistTypes(nextTypes, { isCurrent, errorTitle: 'Tipologia non salvata', successTitle, successMessage, intent });
   });
 
-  return { open, hasPendingChanges, resetTransientState };
+  if(cloudBoundary)cloudTypes=createCloudSnapshotChangeInterface({document,state,boundary:cloudBoundary,prefix:'typeCloud',dialog,coordinator:operationCoordinator,
+    beforeBegin:beforeSnapshotChange,pageTarget,onStateChange:onCloudStateChange,fingerprint:()=>JSON.stringify([editingTypeId,readTypeFields()]),
+    onRebase:renderList,onConfirmed:({intent,preserveFields})=>{
+      if(['create','edit','version'].includes(intent.kind)) {
+        if(!preserveFields)resetForm();
+        else {
+          editingTypeId=intent.kind==='edit'?intent.typeId:intent.newId;loadedTypeFields={...intent.proposed};
+          document.getElementById('configFormTitle').textContent='Modifica turno';
+          document.getElementById('saveType').textContent='Salva modifiche';
+        }
+      } else if(!hasPendingTypeFields())resetForm();
+      renderList();
+    }});
+  const cloudTypesApi=cloudTypes?Object.freeze({...cloudTypes,
+    needsExitConfirmation:()=>cloudTypes.needsExitConfirmation() || (cloudMode() && hasPendingTypeFields()),
+    async confirmExit(){
+      if(cloudTypes.needsExitConfirmation())return cloudTypes.confirmExit();
+      if(!cloudMode() || !hasPendingTypeFields())return true;
+      const context=cloudBoundary.applicationContext.getContext();
+      return await dialog.confirm({title:'Scartare le modifiche alle tipologie?',message:'I valori non salvati nel modulo andranno persi.',primaryText:'Scarta e continua',secondaryText:'Resta qui'})===true
+        && cloudBoundary.applicationContext.isCurrent(context);
+    },
+    sync(){cloudTypes.sync();if(cloudMode()){
+      document.getElementById('saveType').disabled=!allowed();
+      for(const button of document.getElementById('configList').querySelectorAll('[data-focus-id]'))button.disabled=!allowed();
+    }}
+  }):null;
+  if(cloudTypesApi)pageTarget?.addEventListener?.('beforeunload',event=>{if(cloudTypesApi.needsExitConfirmation()){event.preventDefault();event.returnValue='';}});
+  return { open, hasPendingChanges, resetTransientState, cloudTypes:cloudTypesApi };
 }
